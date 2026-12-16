@@ -1,37 +1,344 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320" viewBox="0 0 960 320" role="img" aria-labelledby="title desc">
-  <title id="title">瓦语字幕布局示意</title>
-  <desc id="desc">常显最近三条，最新一条同时保留英文。按住回看快捷键可查看最近八条。关闭「锁定位置」后可拖动字幕框。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1152" height="648" viewBox="0 0 1152 648" role="img" aria-labelledby="title desc">
+  <title id="title">瓦语在游戏中的字幕效果示意</title>
+  <desc id="desc">模拟对局。左下角英文聊天上方是瓦语字幕。白字是文字聊天，浅蓝字是队友语音。最新一条“小心绕后”下方保留原文 Watch flank。</desc>
+  <style>
+    @media (max-width: 560px) {
+      #captions { transform: translate(14px, 266px) scale(1.35); }
+      #chat { transform: translate(14px, 535px) scale(1.35); }
+    }
+  </style>
   <defs>
-    <linearGradient id="sky" x2="1" y2=".65">
-      <stop stop-color="#f6f4eb"/><stop offset=".7" stop-color="#d9f5f5"/><stop offset="1" stop-color="#acdfe5"/>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#4598cf"/><stop offset=".52" stop-color="#92dbe8"/><stop offset="1" stop-color="#ffefcf"/>
     </linearGradient>
-    <clipPath id="bounds"><rect width="960" height="320" rx="24"/></clipPath>
+    <linearGradient id="sun" x1="0" y1="1" x2=".32" y2="0">
+      <stop stop-color="#ca7963"/><stop offset=".48" stop-color="#eca16a"/><stop offset="1" stop-color="#ffcf8d"/>
+    </linearGradient>
+    <linearGradient id="plaster" x2=".2" y2="1">
+      <stop stop-color="#fff3c6"/><stop offset=".6" stop-color="#ffce94"/><stop offset="1" stop-color="#d68e72"/>
+    </linearGradient>
+    <linearGradient id="shade" x2=".7" y2="1">
+      <stop stop-color="#4b506b"/><stop offset=".6" stop-color="#706282"/><stop offset="1" stop-color="#9d788b"/>
+    </linearGradient>
+    <linearGradient id="alley" x2="0" y2="1">
+      <stop stop-color="#413d5f"/><stop offset="1" stop-color="#977e99"/>
+    </linearGradient>
+    <linearGradient id="street" x1=".24" y1="0" x2=".53" y2="1">
+      <stop stop-color="#f3bf90"/><stop offset=".35" stop-color="#d59077"/><stop offset="1" stop-color="#8c6674"/>
+    </linearGradient>
+    <linearGradient id="paving" x2=".3" y2="1">
+      <stop stop-color="#928299"/><stop offset="1" stop-color="#4c5068"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".82" y2="1">
+      <stop stop-color="#adffda"/><stop offset=".55" stop-color="#47d8b2"/><stop offset="1" stop-color="#178a87"/>
+    </linearGradient>
+    <linearGradient id="glove" x1=".2" y1="0" x2=".65" y2="1">
+      <stop stop-color="#385472"/><stop offset=".5" stop-color="#222942"/><stop offset="1" stop-color="#12192e"/>
+    </linearGradient>
+    <radialGradient id="sphere" cx=".35" cy=".25" r=".77">
+      <stop stop-color="#f7ffff"/><stop offset=".26" stop-color="#9cfff7"/><stop offset=".6" stop-color="#24e2e3"/>
+      <stop offset=".89" stop-color="#197bbb"/><stop offset="1" stop-color="#7358c2"/>
+    </radialGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#35fcf7" stop-opacity=".86"/><stop offset=".58" stop-color="#36d9fc" stop-opacity=".4"/><stop offset="1" stop-color="#16bdff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="falloff" x2="0" y2="1">
+      <stop stop-color="#112036" stop-opacity=".32"/><stop offset=".17" stop-color="#19233e" stop-opacity="0"/>
+      <stop offset=".64" stop-color="#19233e" stop-opacity="0"/><stop offset="1" stop-color="#0b1527" stop-opacity=".69"/>
+    </linearGradient>
+    <linearGradient id="hud">
+      <stop stop-color="#2aaf9d" stop-opacity=".55"/><stop offset=".43" stop-color="#146b6e" stop-opacity=".87"/>
+      <stop offset=".57" stop-color="#832b4d" stop-opacity=".9"/><stop offset="1" stop-color="#fd6258" stop-opacity=".66"/>
+    </linearGradient>
+    <filter id="shadow" x="-15%" y="-20%" width="130%" height="150%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="1.6" flood-opacity=".85"/>
+    </filter>
+    <clipPath id="bounds"><rect width="1152" height="648" rx="16"/></clipPath>
   </defs>
-  <g font-family="Microsoft YaHei UI, Microsoft YaHei, PingFang SC, sans-serif" clip-path="url(#bounds)">
-    <rect width="960" height="320" fill="url(#sky)"/>
-    <circle cx="840" cy="94" r="51" fill="#ffdda0"/>
-    <path d="M540 209 694 125 731 143 799 120 913 149 960 125V320H540Z" fill="#94c9ce"/>
-    <path d="M570 233 703 170 817 204 924 152 960 166V320H570Z" fill="#79adb5"/>
-    <path d="M0 282Q135 229 331 269T736 222L960 191V320H0Z" fill="#4c909e"/>
-    <path d="M786 243 796 136H830L840 243Z" fill="#fffaf0"/>
-    <path d="m791 190 44 12 2 20-48-13Z" fill="#ea8e78"/>
-    <path d="M801 123h24v15h-24z" fill="#fef8df" stroke="#235765" stroke-width="4"/>
-    <path d="M790 123 813 106 836 123Z M787 136H839V142H787Z" fill="#235765"/>
-    <path d="M595 320Q659 243 770 238T960 215V320Z" fill="#255366"/>
-    <path d="m726 77 10 4 10-7m-62 27 7 2 7-5m35 17 7 3 8-5" stroke="#397987" fill="none" stroke-width="2.5" stroke-linecap="round"/>
-    <rect x="45" y="34" width="578" height="190" rx="16" fill="#142f40" fill-opacity=".93"/>
-    <path d="M66 87H600M66 139H600" stroke="#496373"/>
-    <g fill="white" font-size="21" font-weight="600">
-      <text x="68" y="68">队友</text><text x="150" y="68">等我一下</text>
-      <text x="68" y="120" fill="#91dfef">队友</text><text x="150" y="120" fill="#91dfef">我马上到</text>
-      <text x="68" y="174">队友</text><text x="150" y="174">这回合打得漂亮</text>
+  <g clip-path="url(#bounds)" font-family="Microsoft YaHei UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+    <!-- A fictional coastal courtyard. No game captures or player data. -->
+    <path fill="url(#sky)" d="M0 0H1152V369H0z"/>
+    <path fill="#fff5dc" opacity=".82" d="M235 118l70-11 30-13 18 3 30-9 35 4 49-4-65 13-47 2-23 11zm290-15 53-15 25-21 16-3 12 7 53-11 37 9 106 1v34l-127-7-84 7 40-11zm118 22 54-10 88 8-37 4z"/>
+    <path fill="#f7fff4" opacity=".5" d="m222 88 96-26 46 2 44-8-76 17zm318 33 45-3-71 12-100 7z"/>
+    <path fill="#89a9bf" d="m223 233 114-74 112-9 93 14 60-33 58 10 97-49 100 77v128H220z"/>
+    <path fill="#6d8da6" d="M284 230l121-32 26-29 43-7 18 18 62 3 48-29 85 9 100-27v155H284z"/>
+    <path fill="#a9e5ec" d="m563 103 7-8 8 2-7 2zm179-8 12-5 8 11-10 8-11-6zm-39 25 11-8 4 12-9 3z"/>
+    <path fill="#637798" d="m741 103 11 6 10-8-8 19-6-4zm-38 17 7 7 8-3-6 15z"/>
+    <!-- Distant lighthouse, roofs and trees -->
+    <path fill="#f1daa6" d="m434 171 8-77h23l10 77z"/>
+    <path fill="#adb2c4" d="m434 171 8-77h10l-1 77z"/>
+    <path fill="#de765b" d="m439 119 28-10 2 14-32 12z"/>
+    <path fill="#9b6271" d="m439 119 13-5-1 16-14 5z"/>
+    <path fill="#53718b" d="M431 90h45l-6 6h-33zm9-14h27v15h-27zm-5-1 18-12 19 12z"/>
+    <path fill="#ffe6a1" d="M451 78h5v11h-5zm8 0h6v11h-6z"/>
+    <path d="M453 68V50m-18 41v-8h36v8" fill="none" stroke="#496985" stroke-width="2"/>
+    <path fill="#ff895e" d="M454 51l18 4-18 4z"/>
+    <path fill="#eaa477" d="M356 169h71l-12-12h-42zm81-5 53-22 30 19h40l-7 16H437z"/>
+    <path fill="#c17065" d="M428 166l60-29 35 22-34-13z"/>
+    <path fill="#f6d093" d="M440 166l49-20 32 16v49h-81z"/>
+    <path fill="#876677" d="M477 159h7v12h-7zm12-4h6v12h-6zm11 5h6v12h-6z"/>
+    <path fill="#30696b" d="M353 241q-16-40 5-102 20 42 13 91zm24-9q-9-42 8-122 24 52 9 114zm23 3q-8-49 9-61 18 29 16 49zm241-28q-9-61 10-99 24 40 11 97zm36-9q-17-31 3-64 12 27 13 55z"/>
+    <path fill="#719e73" d="m385 110 10 27-4 6 6 9 1 40-8-10zm266-2 11 23-2 7 8 13-5 30-4-22zm-242 66 8 7 6 20-10-8z"/>
+    <path d="M501 106q8-9 15 0 3-9 14-8m-6-14q6-3 10 2 2-6 9-6m-55 7q5-6 10 0 2-6 8-5" fill="none" stroke="#476b85" stroke-width="2" stroke-linecap="round"/>
+    <!-- Sunlit approach and recessed arch -->
+    <path fill="url(#street)" d="M0 343h1152v305H0z"/>
+    <path fill="url(#paving)" d="M0 354h490l-97 55 117 9-38 33 196 29-111 81 595 68v19H0z"/>
+    <path fill="#775a6b" opacity=".62" d="M589 381h346l-62 39 279 26v94l-461-58 57-32-150-11 79-23-106-13z"/>
+    <g fill="none" stroke="#4c3f5d" stroke-width="1.4" opacity=".45">
+      <path d="m571 365-300 283m328-273-66 273m103-271 233 271M676 373l389 228M539 360 90 601"/>
+      <path d="m102 556 500 30 431-34M241 482l355 16 421-21m-669-43 253 6 292-6m-476-35 177 4 188-4"/>
     </g>
-    <text x="150" y="203" fill="#bed0db" font-size="17">Nice round!</text>
-    <text x="596" y="203" text-anchor="end" fill="#d5e4e8" font-size="14">瓦语</text>
-    <g fill="#fffefb"><rect x="45" y="244" width="225" height="47" rx="13"/><rect x="282" y="244" width="225" height="47" rx="13"/></g>
-    <g fill="#185868" font-size="17" font-weight="600" text-anchor="middle">
-      <text x="157.5" y="274">按住回看键 · 最近 8 条</text><text x="394.5" y="274">解锁后可拖动字幕框</text>
+    <path fill="#ffdcac" opacity=".6" d="m602 587 250-19-190 19-57 1zm11-145 148-5-78 5zm-148 51-92-4 37-1 54 3zm102 26 36 2-42 1zm142-61 55 3-35-6z"/>
+    <path fill="#755169" d="M335 232h466v133H335z"/>
+    <path fill="url(#alley)" d="M494 384V288a89 89 0 0 1 178 0v96z"/>
+    <path fill="#bb927e" d="M543 361v-49a48 48 0 0 1 96 0v49z"/>
+    <path fill="#677da0" d="M573 351v-58l22-15 44 7v68z"/>
+    <path fill="#fed492" d="M603 350v-75l38 23v52z"/>
+    <path fill="#b57d77" d="m606 329 33 8v13h-33z"/>
+    <path fill="#554d6a" d="M546 348v-36l26-6v42zm73-43h12v18h-12z"/>
+    <path fill="#514565" d="M555 373v-57a39 39 0 0 1 78 0v43l35 5V242H534v133z"/>
+    <path fill="#cc9581" d="m555 351 77-2 27 32-130-2z"/>
+    <path fill="#96718a" d="m535 378 20-27h32l17 14-12 13z"/>
+    <path fill="url(#plaster)" d="M397 194h58v-22h245v18h90v176H660v-75a82 82 0 0 0-164 0v75h-99z"/>
+    <path fill="#df956f" d="M454 173h246v12H454zm-57 22h59v9h-59zm304-4h79v7h-79z"/>
+    <path fill="#ac615a" d="m448 172 14-11h230l15 11zm-67 21 74-12v12zm317-5v-8h53l19 8z"/>
+    <path fill="#f7b16d" d="M446 170h262v4H446zm-61 23h72v3h-72zm311-6h73v4h-73z"/>
+    <path fill="#975666" d="M483 365v-72a95 95 0 0 1 190 0v72h-17v-72a78 78 0 0 0-156 0v72z"/>
+    <path fill="#ce8060" d="M478 365v-78a100 100 0 0 1 200 0v78h-21v-74a80 80 0 0 0-160 0v74z"/>
+    <path fill="#ffca87" d="M481 286a97 97 0 0 1 193-8 97 97 0 0 0-193 8zm82-98h30l-5 28h-20zm-90 91h29v10h-29zm180 0h31v10h-31z"/>
+    <path fill="#ad665f" d="m504 225 14 12 2-2-14-13zm143-4-12 14 2 2 12-13zm-160 41 13 6 2-4-15-4zm177-4-10 5 1 4 12-6z"/>
+    <path fill="#956877" d="M391 326h88v39h-88zm287-3h111v42H678z"/>
+    <path fill="#65506b" d="m398 194 80 30 6 90 20 16v36H396z" opacity=".45"/>
+    <path fill="#58425a" d="M448 242h11v17h-11zm249 0h11v17h-11z"/>
+    <path fill="#ffedbf" d="M450 246h7v10h-7zm249 0h7v10h-7z"/>
+    <path fill="#8c5f6e" d="M462 357h229l26 29H434z"/>
+    <path fill="#f3b988" d="M462 357h229l5 4H457zm-12 11h249l6 5H444zm-12 13h271l9 6H430z"/>
+    <path fill="#745775" d="M455 360h80l-10 6h-76zm-13 12h77l-11 7h-71z"/>
+    <!-- Left wall in shade, looking down the lane -->
+    <path fill="url(#shade)" d="M0 0h222l59 75v316L0 550z"/>
+    <path fill="#39405d" d="m0 0 238 18 47 54-13 10V71L0 27zm0 187 275 30v29L0 244z"/>
+    <path fill="#b47b75" d="M260 70 422 202v185l-160 57z"/>
+    <path fill="#f9c58e" d="M260 71 422 200v187l-160 57z"/>
+    <path fill="#d9825d" d="M261 78 422 204v28L260 120z"/>
+    <path fill="#a6554a" d="m230 32 28 12 178 156-13 5-167-132z"/>
+    <path fill="#eb8050" d="m230 32 34 5 172 155v8L256 47z"/>
+    <path fill="#794352" d="m247 60 9-12 174 153-4 8z"/>
+    <path fill="#8f5760" d="M274 117l15 11v76l-15-7zm61 43 33 25v43l-33-15zm47 35 16 11v34l-16-7z"/>
+    <path fill="#44667a" d="m340 171 21 15v30l-21-9zm44 31 11 7v23l-11-4z"/>
+    <path fill="#c26452" d="m319 218 100 36v10l-100-31zm-16 83 114 7v74l-114 30z"/>
+    <path fill="#4a4864" d="m315 300 82 5v86l-82 22z"/>
+    <path fill="#77687b" d="m328 310 60 3v78l-60 13z"/>
+    <path stroke="#9f8091" fill="none" stroke-width="2" d="m328 327 58 1m-58 13 58-2m-58 16 58-6m-58 20 58-8m-58 22 58-12"/>
+    <path fill="#63435c" d="m273 249 113 34 25 29-109-3z"/>
+    <path fill="#d45944" d="M285 252 398 281l-9 19-106-12z"/>
+    <path fill="#f99059" d="m285 252 113 29-24-1-96-23z"/>
+    <path fill="#fddba4" d="m319 263 14 3-6 26-13-1zm35 8 11 3-7 22-10-2zm27 7 7 2-8 19-6-1z"/>
+    <path d="M405 219v56l7 6v105m-110-239v81l-9 6v150" fill="none" stroke="#8b4b54" stroke-width="5"/>
+    <path fill="#515974" d="M0 34 218 67v400L0 546z"/>
+    <path fill="#3a415f" d="m0 166 222 36v15L0 198zM0 318l206-8v147L0 523z"/>
+    <path fill="#93818f" d="M197 0h79v433l-78 27z"/>
+    <path fill="#706281" d="m151 0 88 6v452l-88 11z"/>
+    <path fill="#534a6b" d="M204 0h13v429h-13z"/>
+    <path fill="#bda4a1" d="m233 133 54 27v11l-54-25zm0 15 49 24v14l-49-23z"/>
+    <path fill="#454660" d="m230 221 63 13v215l-65 17z"/>
+    <path fill="#966878" d="M259 263h9v82h-9z"/>
+    <path fill="#373e56" d="M0 313h169v162H0z"/>
+    <path d="m0 296 124 11 14 6h78M0 269l182 20" stroke="#706481" fill="none" stroke-width="5"/>
+    <path fill="#c79273" d="M295 118h8v23h-8z"/>
+    <!-- Sunlit B entrance -->
+    <path fill="#99647b" d="M781 104 944 55v295l-170 32z"/>
+    <path fill="url(#sun)" d="M737 170 1152 5v491L737 383z"/>
+    <path fill="#fff0b0" d="M731 162 1152 0v27L731 174z"/>
+    <path fill="#aa584a" d="m730 143 130-54L1041 0h111v14L737 169z"/>
+    <path fill="#844354" d="m723 148 428-170v36L731 169z"/>
+    <path fill="#e68051" d="M723 144 1101 0h49L723 155z"/>
+    <path fill="#b35747" d="M736 163 1152 7v47L736 190z"/>
+    <path fill="#914358" d="M751 162v47l12-5v-48zm56-21v48l14-5v-49zm82-31v60l17-5v-61zm98-36v67l19-3V67z"/>
+    <path fill="#fff4c4" d="M739 190 1152 57v12L739 195z"/>
+    <path fill="#bd5e46" d="m738 305 414-25v30l-414 10z"/>
+    <path fill="#b05450" d="m738 344 414 20v136L738 385z"/>
+    <path fill="#6d4661" d="m908 94 244-89v478l-64-11V107L908 166z" opacity=".58"/>
+    <path fill="#8b5b6b" d="m911 327 51 1v12h-51zm60-13h38v12h-38zm125-99 56-8v18l-56 6zm-31 19 41-5v12l-41 5zm-225-40 24-8v12l-24 8z" opacity=".6"/>
+    <path fill="#814758" d="m753 192 74-25v228l-74-17z"/>
+    <path fill="#4d435e" d="m759 202 63-20v210l-63-14z"/>
+    <path fill="#fbd08d" d="m748 188 86-29v10l-86 27z"/>
+    <path fill="#573b59" d="M852 143 1152 28v8L852 149z"/>
+    <path fill="#ae6058" d="M847 193v170l-6-1V194zm6-4 5-2v177h-5z"/>
+    <path fill="#fff0bd" fill-rule="evenodd" d="m955 172 46-11q30-6 30 20v14q0 14-12 22 16 2 16 19v16q0 27-32 30l-48 3zm22 14v27l21-4q11-2 11-12v-6q0-12-12-9zm0 46v30l23-2q13-1 13-13v-6q0-13-13-11z"/>
+    <path fill="#fff0bd" d="m938 230-32 4 12-15-12 1-23 26 23 20 13-1-13-13 32-4z"/>
+    <path fill="#aa6358" d="m1009 260-26 12 22-4zm-98-27-7 9 12-8zm59-38 12-5-20 14z" opacity=".45"/>
+    <path fill="#e3a275" d="m728 159 15-5v231l-15 7z"/>
+    <path fill="#fff3b9" d="m728 159 7-1v228l-7 6z"/>
+    <path fill="#4d465e" d="m1112 0 40 1v505l-40-20z"/>
+    <path fill="#7d505e" d="m1100 0 20 1v482l-20-8z"/>
+    <path fill="#4e465e" d="M1094 114h33v11h-33zm0 122h33v8h-33z"/>
+    <path d="M0 68q129 61 302 50 95 42 232 36 256-13 383-112M0 74q132 57 299 49 207 69 444 16" stroke="#46405a" stroke-width="3" fill="none"/>
+    <path d="M281 39q166 133 467 71 123-25 228-110" stroke="#373e58" stroke-width="2.2" fill="none"/>
+    <g fill="#ffe0a4">
+      <path d="m339 76 16 7-14 16zm81 29 16 4-11 18zm84 17 16 1-8 15zm119 4 16-1-4 16zm110-14 17-3-4 18zm99-34 19-8-1 22z"/>
     </g>
-    <text x="926" y="290" text-anchor="end" fill="#e0f2f2" font-size="15" letter-spacing="2">WAYU　·　字幕示意</text>
+    <path fill="#e55f54" d="m366 89 18 6-14 17zm109 29 17 3-13 17zm119 8 16 1-9 18zm108-9 14-2-5 17zm88-22 20-7-4 24z"/>
+    <path fill="#158c8a" d="m396 101 14 3-12 16zm52 11 14 4-9 14zm89 12 17 1-11 15zm122-1 21-3-7 23zm102-17 17-5-3 19z"/>
+    <!-- Sun and shade through flowering vines -->
+    <path fill="#364c61" d="m1152 0-62 1-8 17-41-2-11 15-45 5-3 18-23 6-7 57-19-38-23 9-19 26-34-14 16-40-18-16 21-44z"/>
+    <path fill="#20736c" d="m847 40 33-23 27 8 23-25h181l-13 43-33 33-3-22-36 20-5-22-31 17-34-5-8 28-22-37-22 26-7-17-24 12z"/>
+    <path fill="#70a757" d="m919 20-13 10 6 11 14-14 6 5 5-21zm66 21 8-22-27 5-9 12 17-5zm-102-2-21 14 25-2zm166 10-5-14-8 21zm-43-22 45-23-35-4z"/>
+    <path fill="#b63b64" d="m872 0 33 8 13 18-11 12-12-12-30 8-1-17-20-8zm69 41 17-3 19 20-6 17 10 11-6 25-18-19 2-16-32-19zm55-36 36 5 15 20-14 15-14-14-21 10-11-15-13-12z"/>
+    <path fill="#f2677c" d="m854 8 18-8 12 8 20-3-6 17-31 6zm84 31 6-14 14 4 2-17 17 16-14 21-10-8-3 13zm60-24 16-14 1 16 20-4-13 17-17 2zm-29 52 5 21-12-11z"/>
+    <path fill="#ffb591" d="m891 16-14-4 2 10zm53 20 9-6v10zm29 8-5 12 12-6zm42-37-6 9 13-3z"/>
+    <path fill="#28595c" d="m1044 75 6 22 11-7-1 33 12-18-1-37zm-143 39 6 20 8-18-7-17z"/>
+    <!-- Recesses, paving and faceted cargo crates -->
+    <path fill="#44394e" d="m769 236 50-9v150l-50-8zm-393 63 23 6 10 77-10 3z"/>
+    <path fill="#ab7273" d="m702 209 18-3v11h-17zm-236 13 12 2v8h-12zm-42 61 15 5v9l-15-3zm3-11 12 4v9l-12-3zm184-76 16 8v-7l-16-6zm7 8 16 8v-5l-16-9z" opacity=".6"/>
+    <path fill="#513b58" d="m556 322 15-5v36l-15 1zm-80 20h26v14h-26zm176 0h25v15h-25z"/>
+    <path fill="#f3a574" d="m503 229 15 9 2-2-15-10zm143-6-11 13 1 2 14-14zM476 341h26v4h-26zm176 0h26v4h-26z"/>
+    <path fill="#ffd7a0" d="m391 374 13-12-1-37 5-2v44zm106 16h85l-99 3zm-35 9 35-1-9 3-34 1zm190 62 58-6-77 11-16-2z" opacity=".72"/>
+    <path fill="#474860" d="M366 390l76-12 55 4-34 7 52 5-72 5zm602 30-129-53-177 34-46 20 124 17-64 10 244 41z" opacity=".72"/>
+    <path fill="#364256" d="m399 323 28-9h37v64l-37 7-28-7z"/>
+    <path fill="#41958c" d="m403 325 21-6v58l-21-5z"/>
+    <path fill="url(#glass)" d="M431 320h28v53l-28 5z"/>
+    <path fill="none" stroke="#41515c" stroke-width="4" d="m428 318 32 55m0-56-31 63m-26-55 21 52m0-58-22 54"/>
+    <path fill="#899da4" d="m399 322 26-8h39l-9 4h-28z"/>
+    <path fill="#435450" d="m447 388-10-20 9 7 3-15 4 15 12-7-6 11 20-4-12 9zm-63 32-24-23 19 6-6-21 19 19 20-15-11 21 17-5-10 11z"/>
+    <path fill="#b6cd63" d="m453 384 9-11-10 4zm5-1 20-5-9 5z"/>
+    <path fill="#333d53" d="m682 277 128-14 92 22v138l-88 29-132-28z"/>
+    <path fill="#677487" d="m682 277 128-14 92 22-81 14z"/>
+    <path fill="#445569" d="m692 277 117-10 67 16-53 8z"/>
+    <path fill="#304254" d="m810 264 92 21v139l-92 28z"/>
+    <path fill="url(#glass)" d="m694 288 104-10v155l-104-20z"/>
+    <path fill="#28a59b" d="m823 281 65 13v117l-65 21z"/>
+    <path fill="#c6ffde" d="m694 288 104-10-56 83zm48 73-48 52 48 9z" opacity=".46"/>
+    <path fill="#8ef8c7" d="m823 281 65 13-36 55z" opacity=".55"/>
+    <path d="m691 284 110 153m0-162L691 416m128-138 72 137m0-124-72 144" fill="none" stroke="#334758" stroke-width="12"/>
+    <path d="m695 281 106 148M795 274 689 410m134-130 66 123" fill="none" stroke="#8ea1a6" stroke-width="3"/>
+    <path fill="#222f47" d="m682 277 30-3-30 29zm98-11 31-3-1 28zm-98 134 30 30-30-6zm93 45 35-29 2 36zM732 345l14-13 13 17-14 19z"/>
+    <path fill="#5b7580" d="m802 276 8-13 5 16v149l-5 22-8-22z"/>
+    <path fill="#97b7b3" d="m683 277 126-15-7 7-115 13zm132-8 81 19-2-5-84-21z"/>
+    <path fill="#dd925c" d="m803 298 11 10v11l-11-10zm0 20 11 10v11l-11-10zm-116 58 6 3v13l-6-3z"/>
+    <path fill="#5a485d" d="m500 478 82 6-38 22-85-7z"/>
+    <path d="m503 480-32 18m47-17-32 18m47-17-31 18m46-17-28 18m43-17-27 18" fill="none" stroke="#bc9392" stroke-width="4"/>
+    <path fill="#ffc085" d="m714 452 12 2-17 3zm-49-28 12-6 6 4zm-19 52-12 5-11-3zm-195-75 8 1-9 6z"/>
+    <path fill="#ca6672" d="m663 502 17-4-4 6zm66-37 7-5 13 2-11 5zM566 444l9 1-14 4z"/>
+    <!-- First-person view, right hand and floating light -->
+    <path fill="#101932" d="m1152 533-106-63-39-21-39 38-40 47 65 114h159z"/>
+    <path fill="#4c5067" d="m1017 460 135 84v70l-44-25-72-58-52-20z"/>
+    <path fill="#777f93" d="m1041 475 111 69v17l-61-38z"/>
+    <path fill="#2a354f" d="m961 523 52 9 82 115h-43z"/>
+    <path fill="#d78b55" d="m1103 520 18 11-60 78-15-27z"/>
+    <path fill="#baf6e6" d="m1052 480 28 23-38 80-31 9-14-28z"/>
+    <path fill="#338995" d="m1047 485 27 23-18 30-18-28-42 46-7-18z"/>
+    <path fill="#1c2945" d="m940 522 53-53 41-10 27 18-19 50-57 49-38-13-18-21z"/>
+    <path fill="#4f7183" d="m996 535 43-63 12 7-11 30-45 42-32 10-15-5z"/>
+    <path fill="#72f8eb" d="m995 527 51-62 4 7-31 48-37 25-27 1z"/>
+    <path fill="url(#glove)" stroke="#152237" stroke-width="4" stroke-linejoin="round" d="m1001 490-41 38-30 5-43-27-41-18-29-31-8-22 7-8 12 2 14 22 15 5-20-30-4-25 9-5 11 6 9 26 29 14-19-29-2-20 11-6 14 9 10 23 29 13 40 4 24-19 13-39 18-8 11 13-1 25-14 11-1 43z"/>
+    <path fill="#3c6575" d="m822 431 17 22 29 18-22-7-19-10zm15-28 13 5 8 24 36 21-26-5-17-17zm40-12 14 7 9 24 37 18-43-10-16-20z"/>
+    <path fill="#76929c" d="m821 425 9 7 2 8-14-4-6 5-3-10zm14-26 7-4 11 5 6 12-10-2-11 6zm36-5 11-7 12 8-14 4-6 9z"/>
+    <path fill="#29697e" d="m868 447 67-13 37 9 27-22 21-34 8-3-4 24-14 9-7 30-19 22-40 8-49-22z"/>
+    <path fill="#377d88" d="m916 442 43 7 19-4-14 15-44 4-32-16z"/>
+    <path fill="#162540" d="m911 474-47-18-41-7-18-14-12 2-6 14 24 22 46 11 44 21 27 23 27-14z"/>
+    <path fill="#3f6072" d="m799 438 21 15 44 3 44 20-24 4-27-13-40-5-27-16z"/>
+    <path fill="#9cd8ce" d="m793 436 12-1 10 7-12 2-14 7-5-3z"/>
+    <path fill="#708096" d="m890 483-21-6-11 4 25 13 43 36 12-9z"/>
+    <path fill="#2e415e" d="m918 481 32-8 31 1-15 30-14 8-20-16z"/>
+    <path fill="#8bffea" d="m934 479 23 4 9-6-7 14-16 6 8-9z"/>
+    <path fill="#9cb2bb" d="m1012 383 18-13 9 10-6 21-12 8-2-19z"/>
+    <path fill="#94fff5" d="m1010 382 16-9-15 21-10 25-4-6zm-136 12 8-6 14 11-14-5zm-37 9 7-6 8 8-9-2-6 6zm66 16 32 13 36 2-22 7-38-9z"/>
+    <circle cx="929" cy="350" r="139" fill="url(#aura)" opacity=".78"/>
+    <path d="M893 414c-49-3-75-25-63-49 12-26 72-75 136-76 51-1 65 17 41 45" fill="none" stroke="#58f2fa" stroke-width="2"/>
+    <circle cx="929" cy="350" r="62" fill="url(#sphere)" stroke="#95fff9" stroke-width="3"/>
+    <path fill="#3e6cbf" opacity=".78" d="M869 349q8 76 83 47-50 13-71-24c40 24 85-5 107-35q8 58-56 74-61-2-63-62z"/>
+    <path fill="#dbffff" d="M869 341q11-55 69-52 31 8 39 26-28-27-65-11-20 9-43 37zm14 33q70 32 103-48-13 72-84 64z"/>
+    <path fill="#f5ffff" d="m949 305-32 47 22-1-39 37 18-30-21 2zm17 8 4 10 10 3-10 3-4 13-3-13-9-2 9-4z"/>
+    <path fill="#8afff7" d="M827 382q43 37 143-17 74-42 30-68 65 25-20 81-102 57-153 4z"/>
+    <path fill="#efffff" d="M841 392q70 24 163-50-58 66-163 50zm22-101 3 11 11 4-11 2-3 12-3-12-11-3 11-3zm135 83 4 12 8 3-8 2-4 11-2-11-9-2 9-4z"/>
+    <path fill="#64fff2" d="m1011 271 14-12-5 26-16 15zm-182 55 13-8 5 14-6 9zm124-64 6-6 8 11-12 8zm-29 168 4-9 9 5-5 10z"/>
+    <path fill="#3599ce" d="m1011 271 4 9-11 20zm-182 55 9 1 3 14zm126-51 6-14 6 6z"/>
+    <path d="M0 0h1152v648H0z" fill="url(#falloff)"/>
+    <!-- Match HUD -->
+    <g font-family="Segoe UI, sans-serif">
+      <g transform="translate(24 22)">
+        <circle cx="96" cy="96" r="94" fill="#0d1c2e" fill-opacity=".68" stroke="#dcecff" stroke-opacity=".45"/>
+        <path d="M23 61 49 36h38V24h32v20h22v-8h14v15h11v14h-16v19h14v24h-17v25h-14v22h-21v15H67v-23H48v-22H21v-17h16V89H23z"
+              fill="#405365" stroke="#c7d5d5" stroke-width="1.4"/>
+        <path fill="#819196" d="M28 62 51 41h34v13H66v11h13v17H63v20h-6V81H32V68h8v-6zm61-33h26v20h22v17h-26v14H91V57h10V45H89zm63 25h9v7h-9zm-18 15h12v20h14v15h-18v24h-22v-15h8V99h-17v-9h21zm-39 37h18v18h-8v14h25v12h-22v15H74v-22H54v-23H28v-7h31v-7h8v20h17v-10h11z"/>
+        <path fill="#162639" d="M49 70h9v10h-9zm33-5h5v22h11v7H82zm15-18h9v10h-9zm23 29h8v14h-8zM66 130h17v8H66zm25 9h10v11H91zm36-31h8v7h-8zM54 50h11v9H54z"/>
+        <path d="M96 105 65 19q31-13 62-1z" fill="#dcfffb" opacity=".18"/>
+        <path d="m96 93 8 18-8-4-8 4z" fill="#fff" stroke="#112339" stroke-width="1.4"/>
+        <g stroke="#103243" stroke-width="1.4" fill="#5dffdc">
+          <circle cx="72" cy="104" r="5"/><circle cx="116" cy="100" r="5"/><circle cx="135" cy="87" r="5"/><circle cx="95" cy="156" r="5"/>
+        </g>
+        <g text-anchor="middle" fill="#fff" font-weight="700" font-size="16" filter="url(#shadow)">
+          <text x="44" y="67">A</text><text x="144" y="61">B</text>
+        </g>
+      </g>
+      <path fill="url(#hud)" d="M311 14H841l-25 34H336z"/>
+      <path fill="#1b263c" fill-opacity=".91" d="M520 0h112l-18 48-38 13-38-13z"/>
+      <path fill="none" stroke="#fff" stroke-width="1.5" stroke-opacity=".92" d="M299 12h224l15 36 38 13 38-13 15-36h224M337 49h194m90 0h194"/>
+      <g text-anchor="middle" font-size="24" fill="#fff" font-weight="700" filter="url(#shadow)">
+        <text x="506" y="39">8</text><text x="646" y="39">6</text>
+        <text x="576" y="37" font-size="27">1:12</text>
+      </g>
+      <path fill="#182a40" d="M340 18h25v26h-25zm30 0h25v26h-25zm30 0h25v26h-25zm30 0h25v26h-25zm30 0h25v26h-25zM667 18h25v26h-25zm30 0h25v26h-25zm30 0h25v26h-25zm30 0h25v26h-25zm30 0h25v26h-25z"/>
+      <g fill="#a0f9ed">
+        <path d="m341 43 3-6 4-1-2-11 8-5 5 5-3 11 6 2 2 5z"/>
+        <path fill="#efba7c" d="m371 43 4-7h3l-4-10 3-5 11 1 2 7-4 6 8 8z"/>
+        <path fill="#ebd5ff" d="m401 43 2-6 6-2-6-10 9-4 10 6-6 8 8 8z"/>
+        <path fill="#81d5ab" d="m431 43 5-6 1-11 6-7 6 8 2 10 3 6z"/>
+        <path fill="#ffdfc0" d="m461 43 5-9-3-3 2-8 7-3 7 4-3 12 6 2 2 5z"/>
+        <path fill="#e9c8f7" d="m668 43 5-6 1-10 6-7 6 8 1 8 4 7z"/>
+        <path fill="#f8d37e" d="m698 43 6-7-2-9 8-7 7 6-2 10 6 7z"/>
+        <path fill="#90dfda" d="m728 43 6-5-1-12 8-5 7 7-4 8 7 7z"/>
+        <path fill="#e08f79" d="m758 43 4-5 4-3-4-11 5-4 10 6-1 6-3 3 8 8z"/>
+        <path fill="#ede6cb" d="m788 43 2-5 4-2-2-12 8-4 6 6-2 10 6 2 1 5z"/>
+      </g>
+      <path fill="#35415b" d="m350 27 8 2-1 8-5-3zm29 1 11-1-5 7zm29 0 10 2-6 4zm31 1 9-1-5 6zm31 0 8-1-5 8zm205 0 9-1-5 6zm28-2 10 1-2 6-5-1zm31 3 8-2-5 7zm32-1 9 2-4 4zm29-1 7 2-2 5z"/>
+      <path d="M340 46h145" stroke="#72ffe3" stroke-width="2"/>
+      <path d="M668 46h144" stroke="#ff8177" stroke-width="2"/>
+    </g>
+    <g transform="translate(1014 22)">
+      <rect width="118" height="32" rx="6" fill="#122335" opacity=".73"/>
+      <text x="59" y="22" text-anchor="middle" font-size="16" fill="#fff" font-weight="600" letter-spacing="1.2">游戏画面示意</text>
+    </g>
+    <g fill="none" stroke-linecap="square" stroke-width="3.2" transform="translate(576 324)">
+      <path d="M-9 0h5m8 0h5M0-9v5m0 8v5" stroke="#102937"/>
+      <path d="M-9 0h5m8 0h5M0-9v5m0 8v5" stroke="#4dffdb" stroke-width="1.8"/>
+    </g>
+    <g font-family="Segoe UI, sans-serif" transform="translate(452 591)" fill="#fff" text-anchor="middle" font-weight="600">
+      <path d="m0-12 15 4v12l-15 10-15-10V-8z" stroke="#c9f4f7" stroke-width="2" fill="none"/>
+      <text y="6" font-size="15">50</text>
+      <text x="54" y="11" font-size="32">100</text>
+      <path d="M101-15v30m4-26v22m235-26v30m-4-26v22" stroke="#a5bccc" stroke-width="1"/>
+      <path d="m126-7 13-10-2 9 15-2-13 10v-6zm22 7-13 11 1-8-14 4 13-11v6z"/>
+      <path d="m190-15 10 16-10 12-11-12zm0 9 4 7-4 5-4-5z" fill-rule="evenodd"/>
+      <path d="M235 1q0-17 15-17l-5 7c17-9 22 15 7 20l3-7q-16 8-20-3zm5-1 10-4-3 6 9-3-10 8 1-6z" fill-rule="evenodd"/>
+      <circle cx="304" cy="-2" r="19" stroke="#6ceeca" stroke-width="2" fill="none"/>
+      <path fill-rule="evenodd" d="m304-17 5 10 9 5-9 5-5 10-5-10-9-5 9-5zm0 9-5 6 5 6 5-6z"/>
+      <path d="M120 20h35m20 0h13m4 0h13m21 0h36m26 0h31" stroke="#68fbe0" stroke-width="3"/>
+      <path d="M-77 33H92l12-5h231l12 5h76" stroke="#d3edf5" stroke-width="1" fill="none" opacity=".6"/>
+    </g>
+    <!-- In-game chat. All messages are examples. -->
+    <g id="chat" transform="translate(20 550)" filter="url(#shadow)" font-size="20" font-weight="600" fill="#fff">
+      <text x="0" y="29"><tspan fill="#7dffdf">(队伍) Mio</tspan><tspan>：Wait for me</tspan></text>
+      <text x="0" y="59"><tspan fill="#7dffdf">(队伍) Nova</tspan><tspan>：Watch flank</tspan></text>
+    </g>
+    <!-- CaptionBoard with a darker user-selected background. -->
+    <g id="captions" transform="translate(14 348)">
+      <rect width="405" height="184" rx="11" fill="#263645" fill-opacity=".85" stroke="#fff" stroke-opacity=".22"/>
+      <path d="M17 49H388M17 95H388" stroke="#fff" stroke-opacity=".14"/>
+      <g filter="url(#shadow)" font-weight="600" fill="#fff">
+        <g fill="#f2f3f5" font-size="17">
+          <text x="17" y="34">队友</text>
+          <text x="17" y="80" fill="#b6eeff">队友</text>
+          <text x="17" y="126">队友</text>
+        </g>
+        <g font-size="24">
+          <text x="63" y="34">等我一下</text>
+          <text x="63" y="80" fill="#b6eeff">中路两个，B 点一个</text>
+          <text x="63" y="126">小心绕后</text>
+        </g>
+        <text x="63" y="153" font-weight="400" font-size="20" fill="#d2d6da">Watch flank</text>
+        <text x="388" y="174" text-anchor="end" font-size="15" font-weight="700" fill="#f2f3f5">瓦语</text>
+      </g>
+    </g>
   </g>
 </svg>
