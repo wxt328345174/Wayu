@@ -83,7 +83,7 @@ public sealed class DiagnosticTests : IDisposable
         using (var writer = new LogWriter(notDirectory))
         {
             var log = writer.NewSession();
-            var translator = new Translator(new TokenHub(""), result.Add, Assert.Fail, default) { Log = log };
+            var translator = new Translator(new ModelServices(""), result.Add, Assert.Fail, default) { Log = log };
             for (int i = 0; i < 1500; ++i) log.Info("test.write");
             await translator.ChatAsync(new("TEAM", "A", "go B"), 1);
         }
@@ -354,7 +354,7 @@ public sealed class DiagnosticTests : IDisposable
         using var http = new HttpClient(new Stub());
         using (var writer = new LogWriter(folder.FullName))
         {
-            var t = new Translator(new TokenHub("private-key", client: http), messages.Add, warnings.Add, default)
+            var t = new Translator(new ModelServices("private-key", client: http), messages.Add, warnings.Add, default)
                 { Log = writer.NewSession() };
             foreach (string body in new[] { "go B", "這裡", "秘密 abc", "private chat", "private chat" })
                 await t.ChatAsync(new("TEAM", "PrivateSpeaker", body), 1);

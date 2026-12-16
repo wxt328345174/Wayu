@@ -28,7 +28,10 @@ public sealed record Options
     public int ScreenW { get; set; }
     public int ScreenH { get; set; }
     public Region? Chat { get; set; }
-    public string Model { get; set; } = "hy-mt3-lite";
+    // The old field is only a rollback preference for the official Tencent address.
+    public string Model { get; set => field = value == "hy-mt3-plus" ? value : "hy-mt3-lite"; } = "hy-mt3-lite";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ModelAccounts? Services { get; set; }
     // An absent override follows the built-in prompt, including on older installations.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EnglishPrompt
@@ -42,7 +45,8 @@ public sealed record Options
         }
     }
     // Only the public allocation identifier may be persisted here. Never accept a pasted API secret.
-    public string BillingKeyId { get; set => field = BillingClient.ValidId(value) ? value : ""; } = "";
+    public string BillingKeyId { get; set => field = value is { Length: 44 } &&
+        System.Text.RegularExpressions.Regex.IsMatch(value, @"\Aak-[0-9]{8}-[0-9a-fA-F]{32}\z") ? value : ""; } = "";
     public string TeamInput { get; set; } = "";
     public string Microphone { get; set; } = "";
     public int PushToTalk { get; set; } = DefaultTalkKey;
@@ -102,13 +106,26 @@ public sealed record Options
     public static Options Load() => Load(FileName);
     internal static Options Load(string path)
     {
-        try { return JsonSerializer.Deserialize<Options>(File.ReadAllText(path)) ?? new(); }
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            var root = document.RootElement;
+            var options = root.Deserialize<Options>() ?? throw new JsonException();
+            // Only a real pre-upgrade file may consult the shared legacy credential.
+            if (options.Services == null && (root.TryGetProperty(nameof(Services), out _) ||
+                !root.TryGetProperty(nameof(Model), out var old) || old.GetString() is not ("hy-mt3-lite" or "hy-mt3-plus")))
+                options.Services = ModelAccounts.Defaults(options.Model);
+            return options;
+        }
         // Only a fresh install preselects audio. Missing fields in older files must stay off.
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new() { TeamVoiceEnabled = true, SelfVoiceEnabled = true, DictationEnabled = true };
+            return new() { Services = ModelAccounts.Defaults(), TeamVoiceEnabled = true, SelfVoiceEnabled = true, DictationEnabled = true };
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return new() { Services = ModelAccounts.Defaults() };
+        }
     }
     public void Save()
     {
@@ -118,10 +135,14 @@ public sealed record Options
     }
 }
 
-public static class Vault
+internal interface IModelVault
 {
-    const string Name = "Wayu/TokenHub";
-    const string BillingName = "Wayu/TencentBilling";
+    string? Read(string target);
+    bool Write(string target, string key);
+}
+
+internal sealed class Vault : IModelVault
+{
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct Credential
     {
@@ -144,21 +165,9 @@ public static class Vault
     static extern bool CredDelete(string target, uint type, uint flags);
     [DllImport("advapi32.dll")] static extern void CredFree(nint ptr);
 
-    public static string Read() => ReadTarget(Name);
-
-    internal static BillingCredentials? ReadBilling()
+    public string? Read(string target)
     {
-        var parts = ReadTarget(BillingName).Split('\n');
-        return parts.Length == 2 ? new BillingCredentials(parts[0], parts[1]) : null;
-    }
-
-    internal static bool WriteBilling(BillingCredentials? credentials) => credentials == null
-        ? WriteTarget(BillingName, "")
-        : credentials.Valid && WriteTarget(BillingName, credentials.SecretId + "\n" + credentials.SecretKey);
-
-    static string ReadTarget(string target)
-    {
-        if (!CredRead(target, 1, 0, out var data)) return "";
+        if (!CredRead(target, 1, 0, out var data)) return Marshal.GetLastWin32Error() == 1168 ? "" : null;
         try
         {
             var credential = Marshal.PtrToStructure<Credential>(data);
@@ -166,16 +175,14 @@ public static class Vault
         }
         finally { CredFree(data); }
     }
-    public static bool Write(string key) => key.Length <= 1200 && key.All(c => c is >= '!' and <= '~') && WriteTarget(Name, key);
-
-    static bool WriteTarget(string target, string key)
+    public bool Write(string target, string key)
     {
         if (key.Length == 0) return CredDelete(target, 1, 0) || Marshal.GetLastWin32Error() == 1168;
         var c = new Credential
         {
             Type = 1,
             Target = target,
-            User = target == Name ? "TokenHub" : "TencentBilling",
+            User = "Wayu",
             Persist = 2,
             Size = key.Length * 2,
             Blob = Marshal.StringToCoTaskMemUni(key)

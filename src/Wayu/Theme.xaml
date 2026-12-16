@@ -122,8 +122,9 @@
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
             <Border x:Name="Body" Padding="14,0" CornerRadius="12" Background="Transparent">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="{TemplateBinding Tag}" FontFamily="{StaticResource Symbols}" Foreground="{TemplateBinding Foreground}" FontSize="17" Margin="0,0,12,0"/>
-                    <TextBlock Text="{TemplateBinding Content}" FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}"/>
+                    <TextBlock Text="{TemplateBinding Tag}" FontFamily="{StaticResource Symbols}" Foreground="{TemplateBinding Foreground}"
+                               FontWeight="Normal" FontSize="17" Width="17" TextAlignment="Center" Margin="0,0,12,0"/>
+                    <TextBlock x:Name="MenuLabel" Text="{TemplateBinding Content}" FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}"/>
                 </StackPanel>
             </Border>
             <ControlTemplate.Triggers>
@@ -217,6 +218,9 @@
                 <ContentPresenter Name="Selection" Margin="11,5,32,5" IsHitTestVisible="False" VerticalAlignment="Center" ClipToBounds="True"
                     Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                     ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+                <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="10,2,32,2"
+                         Style="{x:Null}" Background="White" BorderThickness="0" VerticalContentAlignment="Center"
+                         MaxLength="200" IsReadOnly="{TemplateBinding IsReadOnly}"/>
                 <Popup Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False">
                     <Border Name="Choices" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="5" Margin="0,3"
                             Width="{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
@@ -225,6 +229,10 @@
                 </Popup>
             </Grid>
             <ControlTemplate.Triggers>
+                <Trigger Property="IsEditable" Value="True">
+                    <Setter TargetName="Selection" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                </Trigger>
                 <Trigger Property="ItemTemplate" Value="{StaticResource KeyOption}">
                     <Setter TargetName="Selection" Property="ContentTemplate" Value="{StaticResource KeyDisplay}"/>
                     <Setter TargetName="Choices" Property="MinWidth" Value="182"/>

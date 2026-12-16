@@ -2,10 +2,10 @@ using System.Diagnostics;
 
 namespace Wayu;
 
-public sealed class LiveSession(Options settings, TokenHub hub, Action<Message> show,
+public sealed class LiveSession(Options settings, ModelServices services, Action<Message> show,
     Action<string> status, Action<string> warn, CancellationToken stop)
 {
-    public Translator Translator { get; } = new(hub, show, warn, stop) { EnglishPrompt = settings.EnglishPrompt };
+    public Translator Translator { get; } = new(services, show, warn, stop) { EnglishPrompt = settings.EnglishPrompt };
     internal LogScope Log { get => Translator.Log; init => Translator.Log = value; }
     public long OcrMs { get; private set; }
     public int Scans { get; private set; }

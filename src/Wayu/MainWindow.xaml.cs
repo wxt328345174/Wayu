@@ -11,7 +11,8 @@ public partial class MainWindow : Window
 {
     readonly Options settings;
     readonly Action<Options> save;
-    readonly Func<string> readKey;
+    readonly ModelStore models;
+    RadioButton? afterDiscard;
     readonly Func<List<AudioChoice>> listDevices;
     readonly LogScope appLog;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -26,8 +27,6 @@ public partial class MainWindow : Window
     TrayIcon? tray;
     LiveSession? live;
     CancellationTokenSource? running;
-    CancellationTokenSource? testing;
-    UsageEstimate estimate;
     Task? worker;
     Task? stopping;
     readonly Timeline timeline = new(Timeline.HistoryCapacity);
@@ -37,11 +36,8 @@ public partial class MainWindow : Window
     internal Func<int, bool> CaptionKeyHeld { get; init; } = TalkKey.Held;
     internal Func<LiveSession, CancellationToken, Task> RunSession { get; init; } = (session, _) => session.RunAsync();
     internal Func<Window, Options, (Region Box, int Width, int Height, string Device)?> PickChatArea { get; init; } = Calibration.Pick;
-    internal Func<TokenHub, bool, CancellationToken, Task<(string Text, long Ms)>> Probe { get; init; } =
-        (hub, voice, ct) => ConnectionTest.RunAsync(hub, voice, ct);
-    public MainWindow() : this(Options.Load(), options => options.Save(), Vault.Read, log: App.Log)
+    public MainWindow() : this(Options.Load(), options => options.Save(), new Vault(), log: App.Log)
     {
-        Billing.Attach(settings.BillingKeyId, SaveBillingId, Vault.ReadBilling, Vault.WriteBilling, appLog);
         ContentRendered += CheckOnFirstRender;
         SourceInitialized += (_, _) =>
         {
@@ -49,12 +45,12 @@ public partial class MainWindow : Window
             AttachPauseShortcut(PauseShortcut.Attach(source, ToggleTranslation));
         };
     }
-    internal MainWindow(Options settings, Action<Options> save, Func<string> readKey,
+    internal MainWindow(Options settings, Action<Options> save, IModelVault vault,
         Func<List<AudioChoice>>? listDevices = null, LogScope log = default, SupportFiles? supportFiles = null)
     {
         this.settings = settings;
         this.save = save;
-        this.readKey = readKey;
+        models = new ModelStore(settings, vault, save);
         this.listDevices = listDevices ?? AudioChoice.Devices;
         this.supportFiles = supportFiles ?? SupportFiles.Installed;
         appLog = log;
@@ -62,7 +58,9 @@ public partial class MainWindow : Window
         RefreshSupport();
         VersionLabel.Text = $"v{App.DisplayVersion}";
         CheckOnStartup.IsChecked = settings.AutoCheckUpdates;
-        RecordUsage(default);
+        TranslationCard.Attach(false, models, ModelSaved, log);
+        SpeechCard.Attach(true, models, ModelSaved, log);
+        if (models.Warning != null) Feedback.Text = models.Warning;
         Logs.Attach(appLog.Writer, message => Feedback.Text = message);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         MaxHeight = SystemParameters.WorkArea.Height;
@@ -71,8 +69,7 @@ public partial class MainWindow : Window
         ChatNickname.Text = settings.ChatNickname;
         TeamVoiceToggle.IsChecked = settings.TeamVoiceEnabled;
         SelfVoiceToggle.IsChecked = settings.SelfVoiceEnabled;
-        Model.SelectedIndex = settings.Model == "hy-mt3-plus" ? 1 : 0;
-        RefreshPrompt();
+        SetPromptEditing(false);
         TalkButton.ItemsSource = TalkKey.Choices;
         TalkButton.SelectedItem = TalkKey.Choices.FirstOrDefault(k => k.Code == settings.PushToTalk) ?? TalkKey.Choices[0];
         settings.PushToTalk = ((TalkKey)TalkButton.SelectedItem).Code;
@@ -122,8 +119,9 @@ public partial class MainWindow : Window
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         HideUpdates();
-        testing?.Cancel();
-        Billing.Leave();
+        TranslationCard.Reset();
+        SpeechCard.Reset();
+        ClearDiscard();
         if (!closing && tray != null)
         {
             e.Cancel = true;
@@ -165,6 +163,8 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        TranslationCard.Detach();
+        SpeechCard.Detach();
         pauseShortcut?.Dispose();
         updateLifetime.Cancel();
         updateLifetime.Dispose();
@@ -255,29 +255,60 @@ public partial class MainWindow : Window
 
     void SelectPage(RadioButton selected)
     {
-        if (selected != NavSettings) testing?.Cancel();
+        if (selected != NavModels && ModelsPanel.Visibility == Visibility.Visible)
+        {
+            TranslationCard.Cancel();
+            SpeechCard.Cancel();
+            if (TranslationCard.Changed || SpeechCard.Changed)
+            {
+                NavModels.IsChecked = true;
+                afterDiscard = selected;
+                DiscardPanel.Visibility = Visibility.Visible;
+                return;
+            }
+        }
+        ClearDiscard();
         selected.IsChecked = true;
         bool home = selected == NavHome;
         Home.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
         RefreshPauseWarning();
         PageTitle.Text = home ? "实时翻译" : selected.Content.ToString();
         SettingsPanel.Visibility = selected == NavSettings ? Visibility.Visible : Visibility.Collapsed;
-        if (selected == NavBilling)
-        {
-            if (Billing.Visibility != Visibility.Visible) Billing.Open();
-            Billing.Visibility = Visibility.Visible;
-        }
-        else if (Billing.Visibility == Visibility.Visible)
-        {
-            Billing.Leave();
-            Billing.Visibility = Visibility.Collapsed;
-        }
+        ModelsPanel.Visibility = selected == NavModels ? Visibility.Visible : Visibility.Collapsed;
         Logs.Visibility = selected == NavLogs ? Visibility.Visible : Visibility.Collapsed;
         Scroller.Visibility = selected == NavLogs ? Visibility.Collapsed : Visibility.Visible;
         Scroller.ScrollToTop();
-        Feedback.Text = selected == NavBilling ? "预估不含优惠，实际费用以腾讯云账单为准。" :
+        Feedback.Text = selected == NavModels ? ModelHint :
             selected == NavLogs ? "日志仅保存在本机，不含对话、音频或密钥。" :
             selected == NavSettings && running != null ? "暂停后可修改录音键、设备和翻译设置。" : Privacy;
+    }
+    string ModelHint => running != null ? "暂停后可修改或测试模型。" :
+        models.Warning ?? "密钥保存在 Windows 凭据管理器。测试会发送固定短句或合成语音，可能计费。";
+
+    void ClearDiscard()
+    {
+        afterDiscard = null;
+        DiscardPanel.Visibility = Visibility.Collapsed;
+    }
+    void KeepDraft(object sender, RoutedEventArgs e) => ClearDiscard();
+    void DiscardDraft(object sender, RoutedEventArgs e)
+    {
+        TranslationCard.Reset();
+        SpeechCard.Reset();
+        SelectPage(afterDiscard ?? NavModels);
+    }
+
+    void ModelSaved()
+    {
+        ClearDiscard();
+        RefreshLabels();
+        SpeechCard.Refresh();
+        Feedback.Text = ModelHint;
+    }
+    void OpenModels(object sender, RoutedEventArgs e)
+    {
+        SelectPage(NavModels);
+        if (models.Configured(false) && !models.Configured(true)) SpeechCard.BringIntoView();
     }
     void Navigate(object sender, RoutedEventArgs e) => SelectPage((RadioButton)sender);
     void OpenSettings(object sender, RoutedEventArgs e) => SelectPage(NavSettings);
@@ -300,10 +331,17 @@ public partial class MainWindow : Window
     }
     void RefreshLabels()
     {
-        bool key = readKey().Length != 0;
-        KeyState.Text = key ? "已保存" : "未设置";
-        HomeTranslationModel.Text = settings.Model;
-        CloudStatus.Content = key ? "TokenHub  ·  已配置" : "配置 API 密钥";
+        var services = models.Current;
+        var mt = Providers.Find(services.Translation.Provider, false)!;
+        var asr = Providers.Find(services.Speech.Provider, true)!;
+        HomeTranslationModel.Text = services.Translation.Model;
+        HomeVoiceModel.Text = services.Speech.Model;
+        HomeTranslationModel.ToolTip = $"{mt.Name}  ·  {services.Translation.Model}";
+        HomeVoiceModel.ToolTip = $"{asr.Name}  ·  {services.Speech.Model}";
+        bool readyForVoice = !(settings.AnyVoiceEnabled || settings.DictationEnabled) || models.Configured(true);
+        CloudStatus.Content = !models.Configured(false) ? "配置翻译服务" :
+            !readyForVoice ? "配置语音识别" : "模型配置  ·  已就绪";
+        RefreshPromptHint();
         RefreshChatArea();
     }
     void RefreshChatArea()
@@ -320,51 +358,65 @@ public partial class MainWindow : Window
     string SavedPrompt => settings.EnglishPrompt ?? Lexicon.DefaultEnglishPrompt;
     string PromptDraft => PromptInput.Text.Trim().ReplaceLineEndings("\n");
 
-    void RefreshPrompt()
+    void RefreshPromptHint()
     {
-        PromptKind.Text = settings.EnglishPrompt == null ? "当前生效 · 默认" : "当前生效 · 自定义";
-        ActivePrompt.Text = SavedPrompt;
+        var profile = models.Current.Translation;
+        var provider = Providers.Find(profile.Provider, false)!;
+        var recipient = provider.Address != "" && provider.Address == profile.Address ? provider.Name : "所选翻译服务";
+        PromptHint.Text = PromptInput.IsReadOnly ? "仅用于中译英，自动附加术语和原话。" :
+            $"提示词会发给{recipient}，请勿填写隐私信息。";
     }
 
-    void TogglePromptEditor(object sender, RoutedEventArgs e) =>
-        SetPromptEditing(PromptEditor.Visibility != Visibility.Visible);
+    void TogglePromptEditor(object sender, RoutedEventArgs e) => SetPromptEditing(PromptInput.IsReadOnly);
 
-    void SetPromptEditing(bool open)
+    void SetPromptEditing(bool edit)
     {
-        PromptEditor.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        EditPrompt.Content = open ? "取消编辑" : "编辑提示词";
-        PromptInput.Text = open ? SavedPrompt : "";
-        if (open)
+        // Keep the same text surface and scroll position while editing or clearing the entire draft.
+        PromptInput.Height = edit && PromptInput.ActualHeight > 0 ? PromptInput.ActualHeight : double.NaN;
+        PromptInput.IsReadOnly = !edit;
+        PromptInput.IsUndoEnabled = edit;
+        SavePromptButton.Visibility = ResetPromptButton.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
+        EditPrompt.Content = edit ? "取消" : "编辑提示词";
+        RefreshPromptHint();
+        if (edit)
         {
-            PromptInput.ScrollToHome();
+            UpdatePromptStatus();
             PromptInput.Focus();
         }
-        PromptCard.UpdateLayout();
-        if (open) PromptControls.BringIntoView();
-        else PromptCard.BringIntoView();
+        else
+        {
+            PromptInput.Text = SavedPrompt;
+            PromptInput.ScrollToHome();
+            PromptStatus.Foreground = (Brush)FindResource("Accent");
+            PromptStatus.Text = settings.EnglishPrompt == null ? "当前生效 · 默认" : "当前生效 · 自定义";
+        }
     }
 
     void PromptChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!PromptInput.IsReadOnly) UpdatePromptStatus();
+    }
+
+    void UpdatePromptStatus()
     {
         string draft = PromptDraft;
         bool valid = draft.Length is > 0 and <= Lexicon.MaxEnglishPromptLength;
         SavePromptButton.IsEnabled = valid && draft != SavedPrompt;
         ResetPromptButton.IsEnabled = draft != Lexicon.DefaultEnglishPrompt;
-        PromptStatus.Foreground = valid ? (Brush)FindResource("Muted") : Brushes.Firebrick;
-        PromptStatus.Text = draft.Length == 0 ? "请填写提示词或恢复默认" :
-            $"{draft.Length} / {Lexicon.MaxEnglishPromptLength}  ·  " +
-            (!valid ? "内容过长" : draft == SavedPrompt ? "当前使用" : "尚未保存");
+        PromptStatus.Foreground = valid ? (Brush)FindResource("Accent") : Brushes.Firebrick;
+        PromptStatus.Text = draft.Length == 0 ? "请填写提示词" : $"{draft.Length} / {Lexicon.MaxEnglishPromptLength}";
     }
 
     void ResetPrompt(object sender, RoutedEventArgs e)
     {
         PromptInput.Text = Lexicon.DefaultEnglishPrompt;
         PromptInput.ScrollToHome();
+        PromptInput.Focus();
     }
 
     void SavePrompt(object sender, RoutedEventArgs e)
     {
-        if (!SavePromptButton.IsEnabled || running != null) return;
+        if (PromptInput.IsReadOnly || !SavePromptButton.IsEnabled || running != null) return;
         string? previous = settings.EnglishPrompt;
         settings.EnglishPrompt = PromptDraft;
         if (!Persist())
@@ -374,19 +426,10 @@ public partial class MainWindow : Window
             PromptStatus.Text = "保存失败，请重试";
             return;
         }
-        RefreshPrompt();
         SetPromptEditing(false);
         Feedback.Text = "中译英提示词已保存，下次开始翻译时生效。";
     }
 
-    bool SaveBillingId(string id)
-    {
-        string prior = settings.BillingKeyId;
-        settings.BillingKeyId = id;
-        if (Persist()) return true;
-        settings.BillingKeyId = prior;
-        return false;
-    }
     bool Persist()
     {
         if (!ready) return false;
@@ -459,72 +502,12 @@ public partial class MainWindow : Window
     void OptionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ready || refreshing) return;
-        if (sender == Model) TranslationResult.Visibility = Visibility.Collapsed;
         if (Device.SelectedItem is AudioChoice d) settings.TeamInput = d.Id;
         if (Mic.SelectedItem is AudioChoice mic) settings.Microphone = mic.Id;
         if (TalkButton.SelectedItem is TalkKey key) settings.PushToTalk = key.Code;
         if (DictationButton.SelectedItem is TalkKey dictation) settings.DictationKey = dictation.Code;
         RefreshAudioOptions();
-        settings.Model = Model.SelectedIndex == 1 ? "hy-mt3-plus" : "hy-mt3-lite";
         Persist(); RefreshLabels();
-    }
-    void SaveKey(object sender, RoutedEventArgs e)
-    {
-        var value = KeyInput.Password.Trim();
-        if (value.Length == 0) { Feedback.Text = "请先在输入框中粘贴 TokenHub 密钥。"; return; }
-        if (BillingClient.ValidId(value) || value.StartsWith("AKID", StringComparison.Ordinal))
-        {
-            Feedback.Text = "请填写 TokenHub API 密钥。Key ID 和查账凭据请填在「费用查询」。";
-            KeyInput.Clear();
-            return;
-        }
-        Feedback.Text = !Vault.Write(value) ? "无法保存，请检查密钥是否包含空格或全角字符。" :
-            settings.BillingKeyId.Length > 0 ? "密钥已保存。若已换用新 Key，请在「费用查询」同步更新 Key ID。" :
-            "已保存到 Windows 凭据管理器。";
-        TranslationResult.Visibility = VoiceResult.Visibility = Visibility.Collapsed;
-        KeyInput.Clear(); RefreshLabels();
-    }
-    void ClearKey(object sender, RoutedEventArgs e)
-    {
-        KeyInput.Clear();
-        Feedback.Text = Vault.Write("") ? "已清除本机保存的 TokenHub 密钥。" : "未能清除密钥。";
-        TranslationResult.Visibility = VoiceResult.Visibility = Visibility.Collapsed;
-        RefreshLabels();
-    }
-    async void TestHub(object sender, RoutedEventArgs e)
-    {
-        if (testing != null || running != null || closing) return;
-        bool voice = sender == TestVoice;
-        var result = voice ? VoiceResult : TranslationResult;
-        string stage = voice ? "stage=asr" : "stage=translation";
-        result.Visibility = Visibility.Visible;
-        result.Foreground = (Brush)FindResource("Muted");
-        if (KeyInput.Password.Length > 0) { result.Text = "请先保存输入的密钥。"; return; }
-        using var request = new CancellationTokenSource();
-        testing = request;
-        TokenCard.IsEnabled = false;
-        try
-        {
-            result.Text = voice ? "正在合成短句并测试转写…" : "正在测试翻译…";
-            appLog.Info("connection.test", stage);
-            var hub = new TokenHub(readKey(), settings.Model) { Usage = RecordUsage };
-            var (text, ms) = await Probe(hub, voice, request.Token);
-            request.Token.ThrowIfCancellationRequested();
-            appLog.Info("connection.ok", $"{stage} ms={ms}");
-            result.Foreground = (Brush)FindResource("Accent");
-            result.Text = $"正常  ·  {ms} ms  ·  {(text.Length > 80 ? text[..80] + "…" : text)}";
-        }
-        catch (OperationCanceledException) when (request.IsCancellationRequested)
-        {
-            result.Visibility = Visibility.Collapsed;
-        }
-        catch (Exception ex)
-        {
-            appLog.Error("connection.failed", ex, stage);
-            result.Foreground = Brushes.Firebrick;
-            result.Text = TokenHub.Explain(ex);
-        }
-        finally { testing = null; TokenCard.IsEnabled = true; }
     }
     void SaveToggle(object sender, RoutedEventArgs e)
     {
@@ -539,6 +522,7 @@ public partial class MainWindow : Window
             RefreshAudioOptions();
             Persist();
         }
+        RefreshLabels();
         Feedback.Text = settings.DictationEnabled && !TalkKey.CanDictate(settings) ? "中译英键与开麦键冲突。" :
             settings.NeedsMicrophone && settings.Microphone.Length == 0 ? "请在翻译设置中选择麦克风。" :
             settings.TeamVoiceEnabled && settings.TeamInput.Length == 0 ? "请在翻译设置中选择 VB-CABLE 队友声道。" : Privacy;
@@ -746,19 +730,6 @@ public partial class MainWindow : Window
         StatePill.Background = active ? Brushes.LightCyan : (Brush)FindResource("Line");
         tray?.Update(value, active ? "暂停翻译" : null);
     }
-    internal void RecordUsage(UsageEstimate delta)
-    {
-        // Serialize receipts on the UI dispatcher, including late responses after the session timer has stopped.
-        if (!Dispatcher.CheckAccess())
-        {
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, () => RecordUsage(delta));
-            return;
-        }
-        if (closing) return;
-        estimate += delta;
-        LiveCost.Text = estimate.Display;
-        Billing.ShowEstimate(estimate);
-    }
     void Tick(object? sender, EventArgs e)
     {
         if (live == null) return;
@@ -832,6 +803,14 @@ public partial class MainWindow : Window
     {
         if (closing || pickingArea || stopping is { IsCompleted: false }) return;
         if (running != null) { await StopAsync(); return; }
+        TranslationCard.Cancel();
+        SpeechCard.Cancel();
+        if (TranslationCard.Changed || SpeechCard.Changed)
+        {
+            SelectPage(NavModels);
+            Feedback.Text = "请先保存或撤销模型配置改动，再开始翻译。";
+            return;
+        }
         Persist();
         var log = appLog.NewSession();
         bool audio = settings.AnyVoiceEnabled || settings.DictationEnabled;
@@ -840,11 +819,20 @@ public partial class MainWindow : Window
             log.Warn("session.blocked", "reason=no_source");
             SelectPage(NavHome); Feedback.Text = "请至少开启文字聊天、队友语音、本人语音或中译英中的一项。"; return;
         }
-        var hub = new TokenHub(readKey(), settings.Model) { Usage = RecordUsage };
-        if (audio && !hub.Configured)
+        ModelServices services;
+        try { services = new(models.Client(false), audio ? models.Client(true) : null); }
+        catch (HubException ex) { SelectPage(NavModels); Feedback.Text = ex.Message; return; }
+        if (audio && (!services.Translation.Configured || services.Speech?.Configured != true))
         {
             log.Warn("session.blocked", "reason=missing_key");
-            SelectPage(NavSettings); Feedback.Text = "请先在 TokenHub 下保存广州地域的 API 密钥，再点「测试翻译」。"; return;
+            SelectPage(NavModels);
+            bool voice = services.Translation.Configured;
+            var missing = models.Current.For(voice);
+            string kind = voice ? "语音识别" : "翻译";
+            string key = missing.Provider == "tencent" ? "广州地域的 API 密钥" : "API 密钥";
+            Feedback.Text = $"请在「{kind}」中保存{key}，再点「{(voice ? "测试语音" : "测试翻译")}」。";
+            if (voice) SpeechCard.BringIntoView();
+            return;
         }
 
         if (audio && AudioChoice.Validate(settings, LoadDevices()) is { } problem)
@@ -854,17 +842,18 @@ public partial class MainWindow : Window
         }
         var config = settings with { };
         SelectPage(NavHome);
-        log.Info("session.start", $"text={config.TextEnabled} voice={config.AnyVoiceEnabled} cloud={hub.Configured}" +
-            $" model={(settings.Model == "hy-mt3-plus" ? "plus" : "lite")} teamVoice={config.TeamVoiceEnabled} selfVoice={config.SelfVoiceEnabled}" +
+        log.Info("session.start", $"text={config.TextEnabled} voice={config.AnyVoiceEnabled} cloud={services.Translation.Configured}" +
+            $" teamVoice={config.TeamVoiceEnabled} selfVoice={config.SelfVoiceEnabled}" +
             $" dictation={config.DictationEnabled} microphone={config.NeedsMicrophone} detailed={log.Detailed}");
         running = new();
         var ct = running.Token;
         timeline.Clear(); lastLatency = null;
         Render([]); ShowOverlay(); ShowState("翻译中", true);
         Sources.IsEnabled = false;
+        TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = false;
         StartButton.Content = "暂停翻译";
         PreviewTitle.Text = "实时字幕";
-        Feedback.Text = hub.Configured ? Privacy : "请在「翻译设置」中配置 TokenHub API 密钥。切换窗口后仍会读取选区。";
+        Feedback.Text = services.Translation.Configured ? Privacy : "仅匹配本地短语。请在「模型配置」中设置翻译服务。切换窗口后仍会读取选区。";
         if (overlay == null)
         {
             log.Warn("overlay.exclusion_failed");
@@ -873,7 +862,7 @@ public partial class MainWindow : Window
         else log.Info("overlay.ready", "excluded=True");
         void Update(Action apply) => Dispatcher.BeginInvoke(() => { if (!ct.IsCancellationRequested) apply(); });
         var owner = new WindowInteropHelper(this).Handle;
-        live = new(config, hub, m => Dispatcher.BeginInvoke(() =>
+        live = new(config, services, m => Dispatcher.BeginInvoke(() =>
             {
                 if (ct.IsCancellationRequested)
                 {
@@ -925,6 +914,7 @@ public partial class MainWindow : Window
         CloseOverlay(); Render(CaptionBoard.Sample());
         ShowState("已暂停", false);
         Sources.IsEnabled = true;
+        TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = true;
         StartButton.IsEnabled = true; StartButton.Content = "开始翻译"; PreviewTitle.Text = "字幕预览";
         Feedback.Text = Privacy;
     }

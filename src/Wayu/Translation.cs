@@ -1,109 +1,10 @@
 using System.Diagnostics;
-using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace Wayu;
 
-public sealed class HubException(string message, int? status = null) : Exception(message)
-{
-    public int? Status { get; } = status;
-}
-
-public sealed class TokenHub(string key, string model = "hy-mt3-lite", HttpClient? client = null)
-{
-    public const string AsrModel = "hy-asr-3.0";
-
-    static readonly HttpClient Shared = new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(8),
-        ConnectTimeout = TimeSpan.FromSeconds(4)
-    })
-    { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 256 * 1024 };
-
-    public bool Configured => !string.IsNullOrWhiteSpace(key);
-    internal Action<UsageEstimate>? Usage { get; init; }
-
-    async Task<JsonDocument> PostAsync(string route, object payload, CancellationToken ct, int? wavBytes = null)
-    {
-        if (!Configured) throw new HubException("请先保存 TokenHub 密钥");
-        using var req = new HttpRequestMessage(HttpMethod.Post, "https://tokenhub.tencentmaas.com/v1/" + route);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        req.Content = JsonContent.Create(payload);
-        ct.ThrowIfCancellationRequested();
-        JsonDocument? receipt = null;
-        try
-        {
-            using var response = await (client ?? Shared).SendAsync(req, ct);
-            if (!response.IsSuccessStatusCode)
-                throw new HubException((int)response.StatusCode switch
-                {
-                    401 or 403 => "请检查密钥和模型权限",
-                    429 => "请求限流或额度不足",
-                    var code => $"TokenHub 请求未成功（{code}）"
-                }, (int)response.StatusCode);
-            receipt = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
-            return receipt;
-        }
-        finally
-        {
-            Usage?.Invoke(UsageEstimate.FromResponse(receipt?.RootElement ?? default, model, wavBytes));
-        }
-    }
-
-    public async Task<string> TranslateAsync(string text, CancellationToken ct, bool toEnglish = false,
-        string? englishPrompt = null)
-    {
-        using var data = await PostAsync("chat/completions", new
-        {
-            model,
-            messages = new[] { new { role = "user", content = toEnglish ? Lexicon.EnglishPrompt(text, englishPrompt) : Lexicon.Prompt(text) } }
-        }, ct);
-        var choice = data.RootElement.GetProperty("choices")[0];
-        string? content = choice.GetProperty("message").GetProperty("content").GetString();
-        if (string.IsNullOrWhiteSpace(content) || content.Length > 500) throw new HubException("翻译结果为空或过长");
-        string result = Regex.Replace(content.Trim(), @"\s+", " ");
-        if (!toEnglish) return result;
-        if ((choice.TryGetProperty("finish_reason", out var finish) && finish.GetString() != "stop") ||
-            result.StartsWith('/') || result.Any(char.IsControl) ||
-            Language.Classify(result, Source.Voice) != ActionKind.Translate)
-            throw new HubException("没有得到完整的英文译文，未复制。");
-        return result;
-    }
-
-    public async Task<string> RecognizeAsync(byte[] wav, CancellationToken ct)
-    {
-        using var data = await PostAsync("tenlai/asrproxy/hy/sentence_recognition", new
-        {
-            model = AsrModel,
-            source_type = 1,
-            voice_encode_format = "wav",
-            data_len = wav.Length,
-            data = wav
-        }, ct, wav.Length);
-        var root = data.RootElement;
-        if (!root.TryGetProperty("output", out var output) ||
-            (root.TryGetProperty("status", out var status) && status.GetString() != "completed") ||
-            (output.TryGetProperty("status", out status) && status.GetString() != "completed") ||
-            !output.TryGetProperty("text", out var text)) throw new HubException("语音转写未完成，请检查模型权限");
-        return text.GetString()?.Trim() ?? "";
-    }
-
-    public static string Explain(Exception ex) => ex switch
-    {
-        HubException => ex.Message,
-        OperationCanceledException => "请求超时",
-        HttpRequestException => "无法连接 TokenHub，请检查网络",
-        _ => "返回数据异常，请检查服务和模型配置"
-    };
-}
-
 public record Metrics(int Calls, int AudioMs, int Dropped, long LastAsrMs, long LastMtMs, long LastQueueMs);
 
-public sealed class Translator(TokenHub hub, Action<Message> display, Action<string> error, CancellationToken session)
+public sealed class Translator(ModelServices services, Action<Message> display, Action<string> error, CancellationToken session)
 {
     internal LogScope Log { get; set; }
     internal string? EnglishPrompt { get; init; }
@@ -157,7 +58,7 @@ public sealed class Translator(TokenHub hub, Action<Message> display, Action<str
                 var timer = Stopwatch.StartNew();
                 Interlocked.Increment(ref asrCalls);
                 Interlocked.Add(ref audioMs, clip.DurationMs);
-                body = await hub.RecognizeAsync(clip.Wav, ct);
+                body = await (services.Speech ?? throw new HubException("请先配置语音识别。")).RecognizeAsync(clip.Wav, ct);
                 Interlocked.Exchange(ref asrMs, timer.ElapsedMilliseconds);
                 Log.Info("asr.ok", $"{trace} ms={timer.ElapsedMilliseconds}");
                 dictation?.CheckCurrent();
@@ -202,13 +103,13 @@ public sealed class Translator(TokenHub hub, Action<Message> display, Action<str
                 if (translation == null)
                 {
                     stage = "missing_key";
-                    if (!hub.Configured) throw new HubException("请先在「翻译设置」中保存 TokenHub API 密钥。");
+                    if (!services.Translation.Configured) throw new HubException("请在「模型配置」中设置翻译服务。");
                     stage = "translation";
                     route = "cloud";
                     Log.Info("translation.start", $"{trace} queueMs={wait}");
                     var timer = Stopwatch.StartNew();
                     Interlocked.Increment(ref mtCalls);
-                    translation = await hub.TranslateAsync(body, ct, toEnglish: dictation != null, englishPrompt: EnglishPrompt);
+                    translation = await services.Translation.TranslateAsync(body, ct, toEnglish: dictation != null, englishPrompt: EnglishPrompt);
                     Interlocked.Exchange(ref mtMs, timer.ElapsedMilliseconds);
                     Log.Info("translation.ok", $"{trace} ms={timer.ElapsedMilliseconds}");
                     dictation?.CheckCurrent();
@@ -242,7 +143,7 @@ public sealed class Translator(TokenHub hub, Action<Message> display, Action<str
         {
             Log.Error("message.failed", ex, $"{trace} stage={stage} totalMs={queued.ElapsedMilliseconds}");
             Interlocked.Increment(ref failed);
-            if (!session.IsCancellationRequested && dictation is not { Current: false }) error(TokenHub.Explain(ex));
+            if (!session.IsCancellationRequested && dictation is not { Current: false }) error(ModelClient.Explain(ex));
         }
         finally
         {

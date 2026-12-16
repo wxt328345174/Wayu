@@ -47,11 +47,10 @@
             </Style>
         </ResourceDictionary>
     </Window.Resources>
-    <Border Background="{StaticResource Paper}" Padding="18,16">
-        <Grid>
-        <Grid Name="Workspace">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="162"/><ColumnDefinition Width="20"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <DockPanel>
+    <Grid Background="{StaticResource Paper}">
+        <!-- Reserve the sidebar before measuring the page so DPI rounding stays local to each pane. -->
+        <DockPanel Name="Workspace" Margin="18,16">
+            <DockPanel Name="Sidebar" DockPanel.Dock="Left" Width="162" Margin="0,0,20,0">
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Height="58" Margin="11,0,0,16">
                     <!-- WPF Image picks the 16 px ICO frame. Draw the sidebar mark at the monitor's DPI. -->
                     <Border Name="SidebarLogo" Width="40" Height="40" CornerRadius="11.2">
@@ -79,10 +78,10 @@
                         <UniformGrid Columns="1" Margin="9,8">
                             <RadioButton Name="NavHome" Style="{StaticResource Menu}" Tag="&#xE80F;" Content="主页" Click="Navigate"/>
                             <RadioButton Name="NavSettings" Style="{StaticResource Menu}" Tag="&#xE713;" Content="翻译设置" Click="Navigate"/>
-                            <RadioButton Name="NavBilling" Style="{StaticResource Menu}" Tag="&#xE8C7;" Content="费用查询" Click="Navigate"/>
+                            <RadioButton Name="NavModels" Style="{StaticResource Menu}" Tag="&#xE81E;" Content="模型配置" Click="Navigate"/>
                             <RadioButton Name="NavLogs" Style="{StaticResource Menu}" Tag="&#xE9D9;" Content="调试日志" Click="Navigate"/>
                         </UniformGrid>
-                        <ContentControl Grid.Row="1" Content="{StaticResource HarborArt}" Focusable="False" IsHitTestVisible="False"
+                        <ContentControl Name="SidebarArt" Grid.Row="1" Content="{StaticResource HarborArt}" Focusable="False" IsHitTestVisible="False"
                                         VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
                         <StackPanel Grid.Row="2" Margin="5,8,5,12">
                             <Border CornerRadius="12" Background="#EFF7F5" Padding="1,3">
@@ -132,7 +131,7 @@
                     </Grid>
                 </Border>
             </DockPanel>
-            <DockPanel Grid.Column="2">
+            <DockPanel>
                 <Grid DockPanel.Dock="Top" Height="58" Margin="1,0,0,16">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center">
@@ -154,6 +153,11 @@
                             Content="开始翻译" Style="{StaticResource StartAction}" Click="StartOrStop"/>
                 </Grid>
                 <StackPanel DockPanel.Dock="Bottom" Margin="3,11,0,1">
+                    <DockPanel Name="DiscardPanel" Visibility="Collapsed" Margin="0,0,0,7">
+                        <Button DockPanel.Dock="Right" Content="继续编辑" Click="KeepDraft" Margin="8,0,0,0"/>
+                        <Button DockPanel.Dock="Right" Content="放弃改动" Click="DiscardDraft"/>
+                        <TextBlock Style="{StaticResource Note}" Text="模型配置尚未保存。" Foreground="#9C4D1C"/>
+                    </DockPanel>
                     <DockPanel>
                         <TextBlock Style="{StaticResource Symbol}" Text="&#xE946;" FontSize="15" VerticalAlignment="Top" Margin="0,3,8,0"/>
                         <TextBlock Name="Feedback" Style="{StaticResource Note}" Text="切换窗口后仍会采集。选区内的英文聊天和有效语音可能上传并计费。"/>
@@ -278,7 +282,7 @@
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                                        <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
+                                        <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
                                     </Grid.RowDefinitions>
                                     <DockPanel>
                                         <TextBlock Style="{StaticResource Label}" Text="本次运行"/>
@@ -319,10 +323,6 @@
                                         <TextBlock Style="{StaticResource Note}" Text="处理失败"/>
                                         <TextBlock Name="FailCount" Style="{StaticResource Metric}" Text="0 次"/>
                                     </DockPanel>
-                                    <DockPanel Grid.Row="7" MinHeight="26" ToolTip="本次启动以来的公开价估算，含接口测试。星号表示部分用量未知。明细见「费用查询」。">
-                                        <TextBlock Style="{StaticResource Note}" Text="实时预估" Foreground="{StaticResource Accent}"/>
-                                        <TextBlock Name="LiveCost" Style="{StaticResource Metric}" Foreground="{StaticResource Accent}"/>
-                                    </DockPanel>
                                 </Grid>
                             </Border>
                             <Border Grid.Column="1" Grid.Row="1" Width="211" Margin="14,14,0,0" Name="ServiceCard"
@@ -335,17 +335,20 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions><RowDefinition Height="22"/><RowDefinition Height="22"/></Grid.RowDefinitions>
                                         <TextBlock Text="翻译模型" FontSize="12" Foreground="#826549"/>
-                                        <TextBlock Name="HomeTranslationModel" Grid.Column="1" Style="{StaticResource Metric}" Foreground="#463A32"/>
+                                        <TextBlock Name="HomeTranslationModel" TextTrimming="CharacterEllipsis" Grid.Column="1" Style="{StaticResource Metric}" Foreground="#463A32"/>
                                         <TextBlock Grid.Row="1" Text="语音模型" FontSize="12" Foreground="#826549"/>
                                         <TextBlock Name="HomeVoiceModel" Grid.Row="1" Grid.Column="1" Style="{StaticResource Metric}" Foreground="#463A32"
-                                                   Text="{x:Static local:TokenHub.AsrModel}" ToolTip="队友语音、本人语音和中译英共用此云端转写模型"/>
+                                                   TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                     <Button Name="CloudStatus" Content="配置 API 密钥" FontSize="12" Padding="6,5" MinHeight="30" Tag="&#xE753;"
-                                            Background="#FFFCF6" BorderBrush="#ECDBC5" Foreground="#64513C" VerticalAlignment="Bottom" Margin="0,9,0,0" Click="OpenSettings" ToolTip="查看翻译设置"/>
+                                            Background="#FFFCF6" BorderBrush="#ECDBC5" Foreground="#64513C" VerticalAlignment="Bottom" Margin="0,9,0,0" Click="OpenModels" ToolTip="查看模型配置"/>
                                 </DockPanel>
                             </Border>
                         </Grid>
-                        <local:BillingPanel x:Name="Billing" Visibility="Collapsed"/>
+                        <StackPanel Name="ModelsPanel" Visibility="Collapsed">
+                            <local:ModelCard x:Name="TranslationCard"/>
+                            <local:ModelCard x:Name="SpeechCard" Margin="0,14,0,0"/>
+                        </StackPanel>
                         <StackPanel Name="SettingsPanel" Visibility="Collapsed">
                             <Border Name="ShortcutCard" Style="{StaticResource Card}" Margin="0,0,0,14">
                                 <Grid>
@@ -393,51 +396,7 @@
                                 </Grid>
                             </Border>
                             <StackPanel IsEnabled="{Binding IsEnabled, ElementName=Sources}">
-                            <Border Name="TokenCard" Style="{StaticResource Card}">
-                                <StackPanel>
-                                    <DockPanel>
-                                        <TextBlock Style="{StaticResource Symbol}" Text="&#xE753;"/>
-                                        <TextBlock Style="{StaticResource Label}" Text="TokenHub"/>
-                                        <TextBlock Name="KeyState" FontSize="13" HorizontalAlignment="Right" Foreground="{StaticResource Accent}"/>
-                                    </DockPanel>
-                                    <TextBlock Style="{StaticResource Note}" Text="请选择广州地域的 API 密钥。密钥保存在 Windows 凭据管理器。接口测试可能计费。" TextWrapping="Wrap" Margin="0,6,0,11"/>
-                                    <DockPanel Margin="0,0,0,10">
-                                        <TextBlock Text="API 密钥" Width="90"/>
-                                        <Button DockPanel.Dock="Right" Content="清除密钥" Click="ClearKey" Margin="9,0,0,0"/>
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="保存密钥" Click="SaveKey" Margin="9,0,0,0"/>
-                                        <PasswordBox Name="KeyInput" AutomationProperties.Name="TokenHub API 密钥" MaxLength="1200" ToolTip="密钥只写入 Windows 凭据管理器，已保存的密钥不会回填"/>
-                                    </DockPanel>
-                                    <DockPanel>
-                                        <TextBlock Text="翻译模型" Width="90"/>
-                                        <Button Name="TestTranslation" DockPanel.Dock="Right" Content="测试翻译" Click="TestHub" Margin="9,0,0,0" ToolTip="发送一条固定英文短句，测试当前翻译模型"/>
-                                        <ComboBox Name="Model" AutomationProperties.Name="翻译模型" SelectionChanged="OptionChanged">
-                                            <ComboBoxItem Content="hy-mt3-lite"/><ComboBoxItem Content="hy-mt3-plus"/>
-                                        </ComboBox>
-                                    </DockPanel>
-                                    <TextBlock Name="TranslationResult" Style="{StaticResource Note}" Margin="90,5,0,0" Visibility="Collapsed"/>
-                                    <DockPanel Margin="0,11,0,2">
-                                        <TextBlock Text="语音模型" Width="90"/>
-                                        <Button Name="TestVoice" DockPanel.Dock="Right" Content="测试语音" Click="TestHub" Margin="9,0,0,0"
-                                                ToolTip="上传 Windows 合成的固定短句，测试语音转写。不会打开麦克风或队友声道"/>
-                                        <WrapPanel>
-                                            <StackPanel Orientation="Horizontal" Margin="0,0,22,0">
-                                                <Border Background="#E6F2FC" CornerRadius="6" Padding="7,3" Margin="0,0,8,0">
-                                                    <TextBlock Text="云端转写" FontSize="12" Foreground="#315E80"/>
-                                                </Border>
-                                                <TextBlock Name="VoiceModel" Text="{x:Static local:TokenHub.AsrModel}"/>
-                                            </StackPanel>
-                                            <StackPanel Orientation="Horizontal">
-                                                <Border Background="#DFF4EC" CornerRadius="6" Padding="7,3" Margin="0,0,8,0">
-                                                    <TextBlock Text="本地人声检测" FontSize="12" Foreground="#226650"/>
-                                                </Border>
-                                                <TextBlock Name="VadModel" Text="Silero VAD 6.3"/>
-                                            </StackPanel>
-                                        </WrapPanel>
-                                    </DockPanel>
-                                    <TextBlock Name="VoiceResult" Style="{StaticResource Note}" Margin="90,5,0,0" Visibility="Collapsed"/>
-                                </StackPanel>
-                            </Border>
-                            <Border Name="ChatCard" Style="{StaticResource Card}" Margin="0,14,0,0">
+                            <Border Name="ChatCard" Style="{StaticResource Card}">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,12">
                                         <TextBlock Style="{StaticResource Symbol}" Text="&#xE8BD;"/>
@@ -481,40 +440,44 @@
                             </Border>
                             <Border Name="PromptCard" Style="{StaticResource Card}" Margin="0,14,0,0">
                                 <StackPanel>
-                                    <StackPanel Name="PromptControls">
-                                        <DockPanel>
-                                            <Button Name="EditPrompt" DockPanel.Dock="Right" Content="编辑提示词" Click="TogglePromptEditor"
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Height="30">
+                                            <Button Name="ResetPromptButton" Content="恢复默认" Click="ResetPrompt" Visibility="Collapsed"
+                                                    Foreground="{StaticResource Accent}" Background="Transparent" BorderThickness="0"
+                                                    MinHeight="30" Padding="9,4" FontSize="13" Margin="0,0,7,0"/>
+                                            <Button Name="EditPrompt" Content="编辑提示词" Click="TogglePromptEditor"
                                                     MinHeight="30" Padding="12,4" FontSize="13"/>
-                                            <TextBlock Style="{StaticResource Symbol}" Text="&#xE70F;"/>
-                                            <TextBlock Style="{StaticResource Label}" Text="中译英提示词"/>
-                                        </DockPanel>
-                                        <StackPanel Name="PromptEditor" Visibility="Collapsed">
-                                            <TextBlock Style="{StaticResource Note}" Margin="0,5,0,9"
-                                                       Text="保存后下次翻译生效。"/>
-                                            <TextBox Name="PromptInput" AutomationProperties.Name="中译英提示词草稿" AcceptsReturn="True"
-                                                     TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
-                                                     FontSize="13" Height="184" TextChanged="PromptChanged"/>
-                                            <TextBlock Style="{StaticResource Note}" FontSize="12" Margin="0,6,0,10"
-                                                       Text="提示词会发送至 TokenHub，请勿填写隐私信息。"/>
-                                            <DockPanel>
-                                                <Button Name="SavePromptButton" DockPanel.Dock="Right" Style="{StaticResource Primary}"
-                                                        Content="保存提示词" Click="SavePrompt" Margin="9,0,0,0"/>
-                                                <Button Name="ResetPromptButton" DockPanel.Dock="Right" Content="恢复默认" Click="ResetPrompt"/>
-                                                <TextBlock Name="PromptStatus" Style="{StaticResource Note}" FontSize="12" Margin="0,0,8,0"/>
-                                            </DockPanel>
-                                            <Border Style="{StaticResource Divider}" Margin="0,15,0,4"/>
+                                            <Button Name="SavePromptButton" Content="保存" Click="SavePrompt" Visibility="Collapsed"
+                                                    Style="{StaticResource Primary}" MinHeight="30" Padding="12,4" FontSize="13" Margin="8,0,0,0"/>
                                         </StackPanel>
-                                    </StackPanel>
+                                        <TextBlock Style="{StaticResource Symbol}" Text="&#xE70F;"/>
+                                        <TextBlock Style="{StaticResource Label}" Text="中译英提示词"/>
+                                    </DockPanel>
                                     <DockPanel Margin="0,6,0,9">
                                         <Border CornerRadius="6" Background="#DFF4EC" VerticalAlignment="Center" Padding="7,3" Margin="0,0,9,0">
-                                            <TextBlock Name="PromptKind" Foreground="#226650" FontSize="12"/>
+                                            <TextBlock Name="PromptStatus" Foreground="#226650" FontSize="12"/>
                                         </Border>
-                                        <TextBlock Style="{StaticResource Note}" FontSize="12" Text="仅用于中译英，自动附加术语和原话。"/>
+                                        <TextBlock Name="PromptHint" Style="{StaticResource Note}" FontSize="12"/>
                                     </DockPanel>
-                                    <Border CornerRadius="9" Background="#F0F5F4" Padding="13,10">
-                                        <TextBlock Name="ActivePrompt" AutomationProperties.Name="当前生效的中译英提示词"
-                                                   FontSize="13" LineHeight="21" TextWrapping="Wrap" Foreground="#29444B"/>
-                                    </Border>
+                                    <TextBox Name="PromptInput" AutomationProperties.Name="中译英提示词" IsReadOnly="True"
+                                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                             VerticalContentAlignment="Top" MinHeight="84" MaxHeight="274" FontSize="13"
+                                             TextBlock.LineHeight="21" Foreground="#29444B" TextChanged="PromptChanged">
+                                        <TextBox.Template>
+                                            <ControlTemplate TargetType="TextBox">
+                                                <Border Name="Outline" CornerRadius="9" Background="#F0F5F4" Padding="10,9"
+                                                        BorderThickness="1" BorderBrush="Transparent">
+                                                    <ScrollViewer Name="PART_ContentHost"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsReadOnly" Value="False">
+                                                        <Setter TargetName="Outline" Property="Background" Value="White"/>
+                                                        <Setter TargetName="Outline" Property="BorderBrush" Value="#249DAE"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </TextBox.Template>
+                                    </TextBox>
                                 </StackPanel>
                             </Border>
                             </StackPanel>
@@ -523,8 +486,8 @@
                 </ScrollViewer>
                 </Grid>
             </DockPanel>
-        </Grid>
-        <Border Name="UpdateLayer" Visibility="Collapsed" Background="#570E2733" Margin="-18,-16"
+        </DockPanel>
+        <Border Name="UpdateLayer" Visibility="Collapsed" Background="#570E2733"
                 KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="UpdateKeyDown">
             <Border Style="{StaticResource Card}" Width="438" Padding="24,21" VerticalAlignment="Center">
                 <StackPanel>
@@ -553,6 +516,5 @@
                 </StackPanel>
             </Border>
         </Border>
-        </Grid>
-    </Border>
+    </Grid>
 </Window>

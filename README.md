@@ -2,9 +2,9 @@
 
 瓦语能把 VALORANT 里的英文聊天和队友语音翻成中文字幕。想回一句英文，按住中译英快捷键说中文，松开后等到「英文已复制」，再把译文粘贴到聊天框，检查后发送。
 
-**[下载安装版](https://github.com/wxt328345174/Wayu/releases/download/v0.1.0/Wayu-0.1.0-Setup.exe)**　·　[下载 ZIP](https://github.com/wxt328345174/Wayu/releases/download/v0.1.0/Wayu-0.1.0-win-x64.zip)　｜　**[使用说明](#使用说明)**　·　[安装和配置 API](docs/start.md)　·　[常见问题](docs/faq.md)　·　[更新记录](CHANGELOG.md)
+**[下载安装版](https://github.com/wxt328345174/Wayu/releases/download/v0.2.0/Wayu-0.2.0-Setup.exe)**　·　[下载 ZIP](https://github.com/wxt328345174/Wayu/releases/download/v0.2.0/Wayu-0.2.0-win-x64.zip)　｜　**[使用说明](#使用说明)**　·　[安装和配置 API](docs/start.md)　·　[常见问题](docs/faq.md)　·　[更新记录](CHANGELOG.md)
 
-适用于 Windows 11 x64。**使用前需要[配置腾讯云 TokenHub API 密钥](docs/start.md#连接腾讯云-tokenhub)，创建时选广州。** 翻译和语音转写可能产生费用，由你的腾讯云账号结算。
+适用于 Windows 11 x64。在[模型配置](docs/start.md#模型配置)里分别设置翻译和语音识别。默认使用腾讯云 TokenHub（广州），也可以选不同厂商。云服务使用你自己的 API 密钥，可能产生费用。
 
 ![字幕示例。平时显示最近三条，最新一条下方保留英文原话](docs/images/captions.svg)
 
@@ -12,12 +12,12 @@
 
 - **安装与帮助**　[安装与 API 配置](docs/start.md)　·　[隐私与费用](docs/privacy.md)　·　[常见问题](docs/faq.md)
 - **翻译功能**　[文字聊天](docs/chat.md)　·　[队友语音](docs/voice.md)　·　[本人语音](docs/voice.md#本人语音)　·　[按键中译英](docs/dictation.md)
-- **操作与显示**　[快捷键](#默认快捷键)　·　[字幕位置和外观](#字幕位置和外观)
+- **操作与显示**　[快捷键](#默认快捷键)　·　[字幕位置和外观](#字幕位置和外观)　·　[修改中译英提示词](docs/dictation.md#想换个说法)
 
 ## 第一次用
 
-1. 运行 `Wayu-0.1.0-Setup.exe`，按 Windows 提示授予管理员权限。缺少运行库时，安装程序会从微软下载并安装。想自己解压运行，可以看 [ZIP 使用方法](docs/start.md#用-zip-解压运行)。
-2. 从开始菜单打开「瓦语」。在「翻译设置 → TokenHub」里粘贴 API 密钥，点「保存密钥」，再点「测试翻译」。要用语音，再点「测试语音」。
+1. 运行 `Wayu-0.2.0-Setup.exe`，按 Windows 提示授予管理员权限。缺少运行库时，安装程序会从微软下载并安装。想自己解压运行，可以看 [ZIP 使用方法](docs/start.md#用-zip-解压运行)。
+2. 从开始菜单打开「瓦语」，点左侧「模型配置」。在「翻译」里填密钥，点「测试翻译」，再点「保存」。要用语音或中译英，还要单独测试并保存「语音识别」。
 3. 回到主页。首次打开时四项功能都已勾选，瓦语还在暂停。**只留下这局要用的功能**，按下表设置好，再点右上角「开始翻译」或按[启停快捷键](#默认快捷键)。
 
 | 想做什么 | 主页勾选 | 怎么设置 |

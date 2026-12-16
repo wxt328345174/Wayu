@@ -163,13 +163,14 @@ public class WindowsTests
                     Resources = new ResourceDictionary { Source = new Uri("/Wayu;component/Theme.xaml", UriKind.Relative) }
                 };
                 var legacy = new MainWindow(new() { HistoryKey = 0, ChatNickname = "测试昵称", LockKey = -1 },
-                    _ => { }, () => "", () => []);
+                    _ => { }, new MemoryVault(), () => []);
                 Assert.False(legacy.HistoryToggle.IsChecked);
                 Assert.False(legacy.HistoryButton.IsEnabled);
                 Assert.Equal("F1", Assert.IsType<TalkKey>(legacy.HistoryButton.SelectedItem).Label);
                 Assert.Equal(0, Assert.IsType<TalkKey>(legacy.LockButton.SelectedItem).Code);
                 Assert.Equal("测试昵称", legacy.ChatNickname.Text);
                 legacy.Close();
+                CheckStableNavigation();
                 CheckFirstRunAndCaptionBounds(logs.FullName);
                 CheckCaptionReset();
                 CheckReleasePanel();
@@ -177,7 +178,7 @@ public class WindowsTests
                 var options = new Options { TextEnabled = true };
                 Options? saved = null;
                 int heldKey = 0;
-                var window = new MainWindow(options, o => saved = o with { }, () => "", () => [
+                var window = new MainWindow(options, o => saved = o with { }, new MemoryVault(), () => [
                     new("team", "CABLE Output (VB-Audio Virtual Cable)", true), new("mic", "测试麦克风")
                 ], new(writer))
                 {
@@ -201,13 +202,9 @@ public class WindowsTests
                 Assert.Equal("V", ((TalkKey)window.TalkButton.SelectedItem).Label);
                 Assert.Equal("hy-mt3-lite", window.HomeTranslationModel.Text);
                 Assert.Equal("hy-asr-3.0", window.HomeVoiceModel.Text);
-                Assert.Equal(TokenHub.AsrModel, window.VoiceModel.Text);
-                Assert.Equal("¥0.0000", window.LiveCost.Text);
-                Assert.Equal("Silero VAD 6.3", window.VadModel.Text);
-                window.Model.SelectedIndex = 1;
-                Assert.Equal("hy-mt3-plus", window.HomeTranslationModel.Text);
-                Assert.Equal(TokenHub.AsrModel, window.HomeVoiceModel.Text);
-                window.Model.SelectedIndex = 0;
+                Assert.Equal("hy-mt3-lite", window.TranslationCard.Model.Text);
+                Assert.Equal(Providers.HyAsr, window.SpeechCard.Model.Text);
+                Assert.False(window.TranslationCard.Changed || window.SpeechCard.Changed);
                 Assert.False(window.Mic.IsEnabled);
                 void ToggleSource(CheckBox source, bool enabled)
                 {
@@ -255,13 +252,13 @@ public class WindowsTests
                 CheckLogs(window, writer);
                 foreach (var (width, height) in new[] { (778, 535), (906, 673), (1040, 695) })
                 {
-                    foreach (var item in new[] { window.NavHome, window.NavLogs, window.NavBilling, window.NavSettings })
+                    foreach (var item in new[] { window.NavHome, window.NavLogs, window.NavModels, window.NavSettings })
                     {
                         item.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
                         RenderPanel(root, width, height, item.Name);
                         Assert.Equal(item == window.NavHome, window.Home.Visibility == Visibility.Visible);
                         Assert.Equal(item == window.NavLogs, window.Logs.Visibility == Visibility.Visible);
-                        Assert.Equal(item == window.NavBilling, window.Billing.Visibility == Visibility.Visible);
+                        Assert.Equal(item == window.NavModels, window.ModelsPanel.Visibility == Visibility.Visible);
                         Assert.Equal(item == window.NavSettings, window.SettingsPanel.Visibility == Visibility.Visible);
                         Assert.Equal(Visibility.Collapsed, window.PauseWarning.Visibility);
                         Assert.Equal(Visibility.Visible, window.StartButton.Visibility);
@@ -273,12 +270,19 @@ public class WindowsTests
                         Assert.True(window.NavLogs.TranslatePoint(new Point(0, window.NavLogs.ActualHeight), window.SupportButton).Y < 0);
                         Assert.True(window.SidebarWeChat.TranslatePoint(new Point(window.SidebarWeChat.ActualWidth, 0), window.SidebarAlipay).X <= 0.5);
                         Assert.True(window.SidebarAlipay.TranslatePoint(new Point(window.SidebarAlipay.ActualWidth, 0), root).X < 180);
-                        if (item == window.NavBilling)
+                        if (item == window.NavModels)
                         {
-                            Assert.Equal(Visibility.Visible, window.Billing.Fields.Visibility);
-                            Assert.Empty(window.Billing.KeyId.Text);
-                            Assert.True(window.Billing.KeyId.ActualWidth >= 320);
-                            Assert.True(window.Billing.Query.TranslatePoint(new Point(window.Billing.Query.ActualWidth, 0), root).X <= width);
+                            Assert.Equal("测试翻译", window.TranslationCard.Test.Content);
+                            Assert.Equal("测试语音", window.SpeechCard.Test.Content);
+                            foreach (var card in new[] { window.TranslationCard, window.SpeechCard })
+                            {
+                                Assert.True(card.Model.IsEditable && card.Model.ActualWidth > 115);
+                                Assert.True(card.Vendor.ActualWidth >= 180);
+                                Assert.True(card.Test.ActualWidth >= 74);
+                                Assert.True(card.Save.TranslatePoint(new Point(card.Save.ActualWidth, 0), root).X <= width);
+                                Assert.Empty(card.KeyInput.Password);
+                                Assert.Equal(Visibility.Collapsed, card.Advanced.Visibility);
+                            }
                             Assert.True(window.NavLogs.TranslatePoint(new Point(0, window.NavLogs.ActualHeight), root).Y <= height);
                             Assert.True(window.VersionLabel.TranslatePoint(new Point(0, window.VersionLabel.ActualHeight), root).Y < height - 16);
                         }
@@ -287,18 +291,11 @@ public class WindowsTests
                             Assert.True(window.SettingsPanel.IsAncestorOf(window.SelectArea));
                             Assert.True(window.SelectArea.ActualWidth >= 100);
                             Assert.True(window.ResetArea.TranslatePoint(new Point(window.ResetArea.ActualWidth, 0), root).X < width);
-                            Assert.Equal("测试翻译", window.TestTranslation.Content);
-                            Assert.Equal("测试语音", window.TestVoice.Content);
-                            Assert.True(window.TestVoice.TranslatePoint(new Point(window.TestVoice.ActualWidth, 0), root).X <= width);
-                            Assert.True(window.TestTranslation.ActualWidth >= 74);
-                            Assert.True(window.VoiceModel.ActualWidth > 50);
-                            Assert.True(window.VadModel.ActualWidth > 60);
-                            Assert.True(window.VadModel.TranslatePoint(new Point(window.VadModel.ActualWidth, 0), root).X <= width);
                             Assert.True(window.ChatNickname.ActualWidth >= 200);
                             Assert.True(window.ChatNickname.TranslatePoint(new Point(window.ChatNickname.ActualWidth, 0), root).X <= width);
                             Assert.True(window.SettingsPanel.IsAncestorOf(window.ShortcutCard));
                             Assert.True(window.ShortcutCard.IsAncestorOf(window.HistoryToggle));
-                            Assert.True(window.ShortcutCard.TranslatePoint(new Point(0, window.ShortcutCard.ActualHeight), window.TokenCard).Y < 0);
+                            Assert.True(window.ShortcutCard.TranslatePoint(new Point(0, window.ShortcutCard.ActualHeight), window.ChatCard).Y < 0);
                             foreach (var key in new[] { window.PauseButton, window.LockButton, window.HistoryButton, window.TalkButton, window.DictationButton })
                             {
                                 Assert.True(window.ShortcutCard.IsAncestorOf(key));
@@ -517,7 +514,7 @@ public class WindowsTests
                 Assert.False(window.TalkButton.IsEnabled);
                 Assert.False(window.DictationButton.IsEnabled);
                 Assert.False(window.EditPrompt.IsEnabled);
-                Assert.Equal(Lexicon.DefaultEnglishPrompt, window.ActivePrompt.Text);
+                Assert.Equal(Lexicon.DefaultEnglishPrompt, window.PromptInput.Text.ReplaceLineEndings("\n"));
                 window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
                 for (int i = 0; i < 2; i++)
                 {
@@ -578,10 +575,48 @@ public class WindowsTests
         Assert.Null(problem);
     }
 
+    static void CheckStableNavigation()
+    {
+        // Change WPF's layout DPI, not just the resolution of a rendered image.
+        foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0 })
+        {
+            var window = new MainWindow(new(), _ => { }, new MemoryVault(), () => []);
+            var root = (FrameworkElement)window.Content;
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
+            var pages = new[] { window.NavHome, window.NavSettings, window.NavModels, window.NavLogs };
+            foreach (var page in pages) page.ApplyTemplate();
+            var labels = pages.Select(p => (TextBlock)p.Template.FindName("MenuLabel", p));
+            FrameworkElement[] anchors = [window.Sidebar, window.SidebarLogo, .. pages, .. labels, window.SidebarArt,
+                window.SupportButton, window.VersionLabel, window.UpdateButton, window.PageTitle, window.StartButton];
+            foreach (bool folded in new[] { false, true })
+            {
+                if (folded) window.FoldSupport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                foreach (var (width, height) in new[] { (778, 535), (906, 673), (1040, 695) })
+                {
+                    Rect[]? reference = null;
+                    foreach (var page in pages.Append(window.NavHome))
+                    {
+                        page.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                        root.Measure(new Size(width, height));
+                        root.Arrange(new Rect(0, 0, width, height));
+                        root.UpdateLayout();
+                        Assert.Equal(scale, VisualTreeHelper.GetDpi(window.NavHome).DpiScaleX);
+                        var bounds = anchors.Select(el => new Rect(el.TranslatePoint(new Point(), root), el.RenderSize)).ToArray();
+                        reference ??= bounds;
+                        for (int i = 0; i < bounds.Length; i++)
+                            Assert.True(reference[i] == bounds[i],
+                                $"{scale}x {width} folded={folded} {page.Name} {anchors[i].Name}: {reference[i]} -> {bounds[i]}");
+                    }
+                }
+            }
+            window.Close();
+        }
+    }
+
     static void CheckFirstRunAndCaptionBounds(string folder)
     {
         var preset = Options.Load(Path.Combine(folder, "missing", "settings.json"));
-        var main = new MainWindow(preset, _ => { }, () => "", () => [])
+        var main = new MainWindow(preset, _ => { }, new MemoryVault(), () => [])
         {
             RunSession = (_, _) => throw new InvalidOperationException("Unexpected session")
         };
@@ -594,7 +629,8 @@ public class WindowsTests
             new[] { main.PauseButton, main.LockButton, main.HistoryButton, main.TalkButton, main.DictationButton }
                 .Select(key => Assert.IsType<TalkKey>(key.SelectedItem).ShortLabel));
         main.ToggleTranslation();
-        Assert.Equal("配置 API 密钥", main.CloudStatus.Content);
+        Assert.Equal("配置翻译服务", main.CloudStatus.Content);
+        Assert.True(main.NavModels.IsChecked);
         Assert.Contains("广州地域的 API 密钥", main.Feedback.Text);
         Assert.Contains("测试翻译", main.Feedback.Text);
         Assert.Equal("开始翻译", main.StartButton.Content);
@@ -676,7 +712,7 @@ public class WindowsTests
             saves++;
             if (fail) throw new IOException();
             saved = o with { };
-        }, () => "", () => [])
+        }, new MemoryVault(), () => [])
         {
             RunSession = (_, ct) => Task.Delay(Timeout.Infinite, ct),
             CaptionKeyHeld = key => history && key == 'T'
@@ -757,7 +793,7 @@ public class WindowsTests
         {
             if (fail) throw new IOException("private failure");
             saved = value with { };
-        }, () => "", () => [], new(writer))
+        }, new MemoryVault(), () => [], new(writer))
         {
             PickChatArea = (_, _) => cancel ? null : (ChatFixture.Chat, 1280, 720, "display-two")
         };
@@ -862,69 +898,112 @@ public class WindowsTests
         {
             if (fail) throw new IOException("private failure");
             saved = value with { };
-        }, () => "", () => [], new(writer));
+        }, new MemoryVault(), () => [], new(writer));
         var root = (FrameworkElement)window.Content;
         window.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Equal(Lexicon.DefaultEnglishPrompt, window.ActivePrompt.Text);
-        Assert.Contains("默认", window.PromptKind.Text);
-        Assert.Equal(Visibility.Collapsed, window.PromptEditor.Visibility);
+        Assert.Equal(Lexicon.DefaultEnglishPrompt, window.PromptInput.Text.ReplaceLineEndings("\n"));
+        Assert.Contains("默认", window.PromptStatus.Text);
+        Assert.True(window.PromptInput.IsReadOnly);
+        Assert.Equal(Visibility.Collapsed, window.SavePromptButton.Visibility);
+        Assert.Equal(Visibility.Collapsed, window.ResetPromptButton.Visibility);
         foreach (var (width, height) in new[] { (778, 535), (906, 673), (1040, 695) })
         {
             RenderPanel(root, width, height, "SettingsTop");
             double offset = window.PromptCard.TranslatePoint(new Point(), window.SettingsPanel).Y;
             window.Scroller.ScrollToVerticalOffset(offset);
             RenderPanel(root, width, height, "PromptActive");
-            Assert.True(window.ActivePrompt.ActualHeight >= 9 * 18);
-            Assert.True(window.ActivePrompt.ActualWidth > 360);
+            var area = window.PromptInput;
+            Rect Bounds(FrameworkElement el) => new(el.TranslatePoint(new Point(), root), el.RenderSize);
+            var before = Bounds(area);
+            var card = Bounds(window.PromptCard);
+            Assert.True(area.IsReadOnly);
+            Assert.True(area.ActualHeight >= 9 * 18 && area.ActualWidth > 360);
             Click(window.EditPrompt);
             RenderPanel(root, width, height, "PromptEditor");
+            Assert.False(area.IsReadOnly);
+            Assert.Equal(before, Bounds(area));
+            Assert.Equal(card, Bounds(window.PromptCard));
+            Assert.Equal(Visibility.Visible, window.SavePromptButton.Visibility);
+            Assert.Equal(Visibility.Visible, window.ResetPromptButton.Visibility);
+            Assert.Contains("腾讯云", window.PromptHint.Text);
             Assert.Equal(Lexicon.DefaultEnglishPrompt, window.PromptInput.Text.ReplaceLineEndings("\n"));
             Assert.False(window.SavePromptButton.IsEnabled);
-            Assert.True(window.PromptInput.ActualWidth > 360);
-            Assert.True(window.SavePromptButton.TranslatePoint(new Point(window.SavePromptButton.ActualWidth, 0), root).X < width);
+            Assert.True(Bounds(window.SavePromptButton).Right < width);
+            Assert.True(Bounds(window.ResetPromptButton).Left > before.Left + 130);
+            area.Clear();
+            root.UpdateLayout();
+            Assert.Equal(before, Bounds(area));
             Click(window.EditPrompt);
+            root.UpdateLayout();
+            Assert.True(area.IsReadOnly);
+            Assert.Equal(before, Bounds(area));
+            Assert.Equal(Lexicon.DefaultEnglishPrompt, area.Text.ReplaceLineEndings("\n"));
             window.Scroller.ScrollToTop();
         }
         Click(window.EditPrompt);
         window.PromptInput.Text = "   ";
         Assert.False(window.SavePromptButton.IsEnabled);
+        window.PromptInput.Text = string.Join("\n", Enumerable.Repeat("draft", 60));
+        root.UpdateLayout();
+        Assert.True(window.PromptInput.ExtentHeight > window.PromptInput.ViewportHeight);
+        window.PromptInput.ScrollToEnd();
+        root.UpdateLayout();
+        Assert.True(window.PromptInput.VerticalOffset > 0);
         window.PromptInput.Text = new string('x', Lexicon.MaxEnglishPromptLength + 1);
         Assert.False(window.SavePromptButton.IsEnabled);
         const string draft = "private draft\n翻译成简短的一行英文";
         window.PromptInput.Text = draft;
         Assert.True(window.SavePromptButton.IsEnabled);
-        Assert.Equal(Lexicon.DefaultEnglishPrompt, window.ActivePrompt.Text);
-        window.Model.SelectedIndex = 1;
+        Assert.Null(settings.EnglishPrompt);
+        window.TranslationCard.Model.Text = "hy-mt3-plus";
+        window.TranslationCard.KeyInput.Password = "test";
+        Click(window.TranslationCard.Save);
         Assert.Null(saved!.EnglishPrompt);
         fail = true;
         Click(window.SavePromptButton);
         Assert.Null(settings.EnglishPrompt);
-        Assert.Equal(Lexicon.DefaultEnglishPrompt, window.ActivePrompt.Text);
+        Assert.Equal(draft, window.PromptInput.Text.ReplaceLineEndings("\n"));
+        Assert.False(window.PromptInput.IsReadOnly);
         Assert.Contains("失败", window.PromptStatus.Text);
         fail = false;
         Click(window.SavePromptButton);
         Assert.Equal(draft, saved.EnglishPrompt);
-        Assert.Equal(draft, window.ActivePrompt.Text);
-        Assert.Contains("自定义", window.PromptKind.Text);
-        Assert.Equal(Visibility.Collapsed, window.PromptEditor.Visibility);
+        Assert.Equal(draft, window.PromptInput.Text.ReplaceLineEndings("\n"));
+        Assert.Contains("自定义", window.PromptStatus.Text);
+        Assert.True(window.PromptInput.IsReadOnly);
+        Assert.Equal(Visibility.Collapsed, window.SavePromptButton.Visibility);
+        Assert.Equal(Visibility.Collapsed, window.ResetPromptButton.Visibility);
         window.Close();
 
-        var reopened = new MainWindow(saved, value => saved = value with { }, () => "", () => []);
+        var reopened = new MainWindow(saved, value => saved = value with { }, new MemoryVault(), () => []);
         reopened.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Equal(draft, reopened.ActivePrompt.Text);
+        Assert.Equal(draft, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
         Click(reopened.EditPrompt);
+        Assert.False(reopened.PromptInput.CanUndo);
         Click(reopened.ResetPromptButton);
-        Assert.Equal(draft, reopened.ActivePrompt.Text);
+        Assert.Equal(draft, saved.EnglishPrompt);
         Assert.Equal(Lexicon.DefaultEnglishPrompt, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
         Click(reopened.EditPrompt);
         Assert.Equal(draft, saved.EnglishPrompt);
         Click(reopened.EditPrompt);
+        Assert.False(reopened.PromptInput.CanUndo);
         Assert.Equal(draft, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
         Click(reopened.ResetPromptButton);
         Click(reopened.SavePromptButton);
         Assert.Null(saved.EnglishPrompt);
-        Assert.Equal(Lexicon.DefaultEnglishPrompt, reopened.ActivePrompt.Text);
-        Assert.Equal("hy-mt3-plus", saved.Model);
+        Assert.Equal(Lexicon.DefaultEnglishPrompt, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
+        Assert.Equal("hy-mt3-plus", saved.Services!.Translation.Model);
+        Click(reopened.EditPrompt);
+        reopened.PromptInput.Text = draft;
+        Click(reopened.SavePromptButton);
+        reopened.TranslationCard.Vendor.SelectedItem = "DeepSeek";
+        reopened.TranslationCard.KeyInput.Password = "test";
+        Click(reopened.TranslationCard.Save);
+        Assert.Equal("deepseek", saved.Services!.Translation.Provider);
+        Assert.Equal(draft, saved.EnglishPrompt);
+        Click(reopened.EditPrompt);
+        Assert.Contains("DeepSeek", reopened.PromptHint.Text);
+        Assert.Equal(draft, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
         Assert.DoesNotContain(writer.Recent(), entry => entry.ToString().Contains("private"));
         reopened.Close();
     }
@@ -934,175 +1013,106 @@ public class WindowsTests
         static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var calls = new List<bool>();
         var options = new Options();
-        var window = new MainWindow(options, _ => { }, () => "", () => [], new(writer))
-        {
-            Probe = (_, voice, _) =>
-            {
-                calls.Add(voice);
-                return Task.FromResult((voice ? "Hello, welcome to the team." : "中路两个，B 点一个", 321L));
-            }
-        };
+        var vault = new MemoryVault();
+        var window = new MainWindow(options, _ => { }, vault, () => [], new(writer));
         var root = (FrameworkElement)window.Content;
-        window.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        window.KeyInput.Password = "private";
-        Click(window.TestVoice);
-        Assert.Contains("先保存", window.VoiceResult.Text);
+        var mt = window.TranslationCard;
+        var asr = window.SpeechCard;
+        mt.Probe = asr.Probe = (service, _) =>
+        {
+            calls.Add(service.Voice);
+            return Task.FromResult((service.Voice ? "Hello, welcome to the team." : "中路两个，B 点一个", 321L));
+        };
+        window.NavModels.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        RenderPanel(root, 1040, 695, "ModelFresh");
+        mt.KeyInput.Password = "private";
+        Click(asr.Test);
         Assert.Empty(calls);
-        window.KeyInput.Clear();
-        Click(window.TestTranslation);
-        Click(window.TestVoice);
-        Assert.Equal([false, true], calls);
-        Assert.Contains("321 ms", window.TranslationResult.Text);
-        Assert.Contains("Hello", window.VoiceResult.Text);
-        RenderPanel(root, 778, 535, "TestsComplete");
-        window.Model.SelectedIndex = 1;
-        Assert.Equal(Visibility.Collapsed, window.TranslationResult.Visibility);
-        Assert.Equal(Visibility.Visible, window.VoiceResult.Visibility);
+        Assert.Contains("密钥", asr.Result.Text);
+        Click(mt.Test);
+        Assert.Contains("321 ms", mt.Result.Text);
+        Assert.Contains("未保存", mt.Result.Text);
+        Click(mt.Save);
+        Assert.Empty(mt.KeyInput.Password);
+        Assert.Equal(Visibility.Visible, asr.Copy.Visibility);
+        Click(asr.Copy);
+        Click(asr.Save);
+        Assert.NotEqual(options.Services!.Translation.Credential, options.Services.Speech.Credential);
+        Click(asr.Test);
+        Assert.Equal(new[] { false, true }, calls);
+        Assert.Contains("Hello", asr.Result.Text);
+        Click(mt.Test);
+        mt.Model.SelectedIndex = 1;
+        Assert.Equal(Visibility.Collapsed, mt.Result.Visibility);
+        Assert.Equal(Visibility.Visible, asr.Result.Visibility);
+        Click(mt.Save);
+        Assert.Equal("hy-mt3-plus", window.HomeTranslationModel.Text);
+        RenderPanel(root, 1040, 695, "ModelUpgrade");
 
-        var panel = window.Billing;
-        window.RecordUsage(new UsageEstimate(60, 10, 2000, 0.00003m));
-        Assert.Equal("¥0.00047", window.LiveCost.Text);
+        var slow = new TaskCompletionSource<(string, long)>();
+        CancellationToken old = default;
+        mt.Probe = (_, token) => { old = token; return slow.Task; };
+        Click(mt.Test);
+        mt.Vendor.SelectedIndex = 1;
+        Assert.True(old.IsCancellationRequested);
+        slow.SetResult(("private stale result", 50));
+        Assert.DoesNotContain("stale", mt.Result.Text);
+        Assert.Equal("deepseek-flash", mt.Model.Text);
+        Assert.Equal(Visibility.Visible, mt.KeyInput.Visibility);
+        Click(mt.Test);
+        Assert.Contains("密钥", mt.Result.Text);
+        mt.KeyInput.Password = "private-second";
+        var late = new TaskCompletionSource<string[]>();
+        mt.ListModels = (_, token) => { old = token; return late.Task; };
+        Click(mt.Fetch);
+        mt.Address.Text = "https://example.invalid/gateway";
+        Assert.Empty(mt.KeyInput.Password);
+        Assert.True(old.IsCancellationRequested);
+        late.SetResult(["wrong-provider-model"]);
+        Assert.DoesNotContain("wrong-provider-model", mt.Model.Items.Cast<string>());
+        Assert.Equal("获取模型", mt.Fetch.Content);
+        mt.KeyInput.Password = "private-third";
+        mt.ListModels = (_, _) => Task.FromException<string[]>(new InvalidOperationException("private failure"));
+        Click(mt.Fetch);
+        Assert.Contains("手动填写", mt.Result.Text);
+        Assert.DoesNotContain("private", mt.Result.Text);
+        mt.ListModels = (_, _) => Task.FromResult(new[] { "third-party-model" });
+        Click(mt.Fetch);
+        Assert.Equal("third-party-model", Assert.Single(mt.Model.Items.Cast<string>()));
+        Assert.Contains("未保存", mt.Result.Text);
+        Assert.True(mt.Vendor.TabIndex < mt.Model.TabIndex && mt.Model.TabIndex < mt.KeyInput.TabIndex &&
+            mt.KeyInput.TabIndex < mt.Test.TabIndex && mt.Test.TabIndex < mt.Save.TabIndex);
+        Assert.Equal("deepseek-flash", mt.Model.Text);
+        mt.Model.IsDropDownOpen = false;
+        mt.Model.Text = "third-party-model";
+        Click(mt.More);
+        RenderPanel(root, 778, 535, "ModelAdvanced");
+        Assert.True(mt.Address.ActualWidth > 230);
+        Assert.True(mt.Protocol.ActualWidth > 160);
+        Assert.True(mt.Save.TranslatePoint(new Point(mt.Save.ActualWidth, 0), root).X <= 778);
+        Click(mt.Save);
+        Assert.Equal("third-party-model", options.Services.Translation.Model);
+        Assert.Equal("third-party-model", window.HomeTranslationModel.Text);
+        window.TalkButton.SelectedIndex = 0;
+        Assert.Equal("third-party-model", options.Services.Translation.Model);
+
+        asr.Vendor.SelectedIndex = asr.Vendor.Items.Count - 1;
+        Assert.Equal(Visibility.Visible, asr.Advanced.Visibility);
+        asr.Address.Text = "https://example.invalid/v1/transcribe";
+        asr.Model.Text = "demo-asr";
+        asr.KeyInput.Password = "private-audio";
+        asr.ModelsPath.Text = "/v1/models";
+        Assert.Empty(asr.KeyInput.Password);
+        asr.KeyInput.Password = "private-audio";
         window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        RenderPanel(root, 1040, 695, "LiveCost");
-        Assert.True(window.LiveCost.TranslatePoint(new Point(0, window.LiveCost.ActualHeight), window.RunCard).Y < window.RunCard.ActualHeight - 12);
-        BillingCredentials? stored = null;
-        panel.Attach("", id => { options.BillingKeyId = id; return true; }, () => stored, pair => { stored = pair; return true; }, new(writer));
-        var clock = new CloudTests.Clock();
-        var stub = new CloudTests.Stub((_, body) =>
-        {
-            Assert.Equal("2026-11", body.GetProperty("Month").GetString());
-            return CloudTests.Page(3, CloudTests.Row("2026-11-29", "15", "14"),
-                CloudTests.Row("2026-11-30", "0.00300001", "0.00000001"), CloudTests.Row("2026-11-30", "0.023", "0.02"));
-        });
-        using var http = new HttpClient(stub);
-        panel.Client = new BillingClient(http, clock);
-        window.NavBilling.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Equal(new DateTime(2026, 11, 30), panel.BillDate.SelectedDate);
-        Assert.Equal(new DateTime(2026, 12, 1), panel.BillDate.DisplayDateEnd);
-        Assert.True(panel.NextDay.IsEnabled);
-        Assert.Equal(window.LiveCost.Text, panel.Estimate.Text);
-        Assert.Equal("¥0.00044", panel.SpeechCost.Text);
-        Assert.Equal("¥0.00003", panel.TranslationCost.Text);
-        Assert.Empty(panel.KeyId.Text);
-        Click(panel.Query);
-        Assert.Equal(0, stub.Calls);
-        panel.KeyId.Text = "sk-private";
-        Click(panel.Save);
-        Assert.Equal(Visibility.Visible, panel.SettingError.Visibility);
-        Assert.Empty(options.BillingKeyId);
-        panel.KeyId.Text = CloudTests.FakeId;
-        Click(panel.Save);
-        Assert.Equal(CloudTests.FakeId, options.BillingKeyId);
-        Assert.Null(stored);
-        panel.SecretId.Password = "AKIDprivate";
-        Click(panel.Save);
-        Assert.Null(stored);
-        panel.SecretKey.Password = "private-test";
-        Click(panel.Query);
-        Assert.Equal(0, stub.Calls);
-        Click(panel.Save);
-        Assert.NotNull(stored);
-        Assert.Equal(CloudTests.FakeId, options.BillingKeyId);
-        Assert.Empty(panel.SecretId.Password);
-        Assert.Empty(panel.SecretKey.Password);
-        Assert.DoesNotContain("private", JsonSerializer.Serialize(options));
-        Click(panel.Query);
-        Assert.Equal(1, stub.Calls);
-        Assert.Equal("0.02000001", panel.Cash.Text);
-        Assert.Equal("0.02600001", panel.Cost.Text);
-        Assert.Equal("0.002", panel.Voucher.Text);
-        Assert.Equal("0.004", panel.Incentive.Text);
-        Assert.Contains("2026-11-30", panel.Status.Text);
-        Assert.Contains("2 条分账明细", panel.Status.Text);
-        RenderPanel(root, 1040, 695, "CloudBill");
-        RenderPanel(root, 778, 535, "CloudBill");
-        var button = Assert.IsType<Button>(panel.BillDate.Template.FindName("PART_Button", panel.BillDate));
-        Assert.Equal("", button.Content); // Do not paint the built-in calendar caption over the ISO date.
-        var popup = Assert.IsType<System.Windows.Controls.Primitives.Popup>(
-            panel.BillDate.Template.FindName("PART_Popup", panel.BillDate));
-        var calendar = Assert.IsType<Calendar>(popup.Child);
-        Assert.Equal(panel.BillDate.SelectedDate, calendar.SelectedDate);
-        Assert.Equal(panel.BillDate.DisplayDateEnd, calendar.DisplayDateEnd);
-        Click(button);
-        Assert.True(panel.BillDate.IsDropDownOpen);
-        Assert.Equal(new DateTime(2026, 11, 30), panel.BillDate.SelectedDate);
-        panel.BillDate.IsDropDownOpen = false;
-        RenderPanel(calendar, 260, 220, "BillingCalendar");
-        Click(panel.PreviousDay);
-        Assert.Equal(new DateTime(2026, 11, 29), panel.BillDate.SelectedDate);
-        Assert.Equal(Visibility.Collapsed, panel.Totals.Visibility);
-        Assert.Equal("—", panel.Cash.Text);
-        Assert.Equal("—", panel.Voucher.Text);
-        Assert.Equal(1, stub.Calls);
-        Click(panel.Query);
-        Assert.Equal("14.00", panel.Cash.Text);
-        Assert.Equal("15.00", panel.Cost.Text);
-        Click(panel.NextDay);
-        Assert.Equal(2, stub.Calls);
-        using var inactive = new HttpClient(new CloudTests.Stub((_, _) =>
-            """{"Response":{"Error":{"Code":"InvalidParameter","Message":"private: You have not yet activated the splitting function."}}}"""));
-        panel.Client = new BillingClient(inactive, clock);
-        Click(panel.Query);
-        Assert.Contains("费用中心 → 分账管理 → 分账账单", panel.Status.Text);
-        Assert.DoesNotContain("private", panel.Status.Text);
-        Assert.Equal("—", panel.Cost.Text);
-        Assert.Equal(Visibility.Collapsed, panel.Totals.Visibility);
-        Assert.Equal("¥0.00047", panel.Estimate.Text);
-        Assert.Equal("查询账单", panel.Query.Content);
-        RenderPanel(root, 778, 535, "InactiveAllocation");
-        RenderPanel(root, 1040, 695, "InactiveAllocation");
-        panel.Client = new BillingClient(http, clock);
-        Click(panel.Query);
-        Assert.Equal("0.02000001", panel.Cash.Text);
-        Assert.DoesNotContain("开通", panel.Status.Text);
-        Click(panel.NextDay);
-        Assert.Equal(new DateTime(2026, 12, 1), panel.BillDate.SelectedDate);
-        Assert.False(panel.NextDay.IsEnabled);
-        Assert.Equal("—", panel.Cash.Text);
-        Assert.Equal(Visibility.Collapsed, panel.Totals.Visibility);
-        using var empty = new HttpClient(new CloudTests.Stub((_, _) => CloudTests.Page(0)));
-        panel.Client = new BillingClient(empty, clock);
-        Click(panel.Query);
-        Assert.Contains("暂无匹配", panel.Status.Text);
-        Assert.Contains("次日出账", panel.Status.Text);
-        RenderPanel(root, 906, 673, "TodayPending");
-        Click(panel.PreviousDay);
-        Click(panel.Query);
-        Assert.Contains("昨天", panel.Status.Text);
-        calendar.SelectedDate = panel.BillDate.DisplayDateStart;
-        Assert.Equal(panel.BillDate.DisplayDateStart, panel.BillDate.SelectedDate);
-        Assert.False(panel.PreviousDay.IsEnabled);
-        Click(panel.Query);
-        Assert.Contains("结算日期", panel.Status.Text);
-        Assert.Equal("—", panel.Cost.Text);
-        Assert.Equal("¥0.00047", panel.Estimate.Text);
-        panel.Leave();
-        clock.Now = new DateTimeOffset(2026, 12, 1, 16, 0, 1, TimeSpan.Zero);
-        panel.Open();
-        Assert.Equal(new DateTime(2026, 12, 1), panel.BillDate.SelectedDate);
-        Assert.Equal(new DateTime(2026, 12, 2), panel.BillDate.DisplayDateEnd);
-        Assert.True(panel.NextDay.IsEnabled);
-        var worker = new Thread(() =>
-        {
-            for (int i = 0; i < 4; i++) window.RecordUsage(new UsageEstimate(AudioMs: 1000));
-        });
-        worker.Start();
-        Assert.True(worker.Join(2000));
-        var drain = new DispatcherFrame();
-        window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => drain.Continue = false);
-        Dispatcher.PushFrame(drain);
-        Assert.Equal("¥0.00135", panel.Estimate.Text);
-        window.RecordUsage(new UsageEstimate(Missing: 1));
-        Assert.Contains("用量未知", panel.EstimateNote.Text);
-        Assert.Equal("¥0.00135*", window.LiveCost.Text);
-        Click(panel.Edit);
-        Click(panel.Clear);
-        Assert.Null(stored);
-        Assert.Equal(CloudTests.FakeId, panel.KeyId.Text);
-        panel.SecretKey.Password = "private";
+        Assert.Equal(Visibility.Visible, window.DiscardPanel.Visibility);
+        Assert.True(window.NavModels.IsChecked);
+        Click(asr.Undo);
+        Assert.Equal(Visibility.Collapsed, window.DiscardPanel.Visibility);
         window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Empty(panel.SecretKey.Password);
-        Assert.DoesNotContain(writer.Recent(), entry => entry.ToString().Contains(CloudTests.FakeId)
+        Assert.Empty(asr.KeyInput.Password);
+        Assert.True(window.NavHome.IsChecked);
+        Assert.DoesNotContain(writer.Recent(), entry => entry.ToString().Contains("third-party-model")
             || entry.ToString().Contains("Hello") || entry.ToString().Contains("private"));
         window.Close();
     }
@@ -1131,7 +1141,7 @@ public class WindowsTests
         var panel = window.Logs;
         writer.NewSession().Warn("message.dropped", "msg=1 source=Chat scan=1 reason=queue_full");
         var log = writer.NewSession();
-        log.Info("session.start", "text=True voice=False cloud=True model=lite");
+        log.Info("session.start", "text=True voice=False cloud=True");
         log.Info("ocr.scan", "scan=1 ms=103 lines=3 parsed=2 eligible=2 repeated=0 new=2 align=initial view=0 skip=0 broadcast=0 invalid=0");
         log.Info("message.ready", "msg=1 source=Chat scan=1 route=lexicon queueMs=0 totalMs=1");
         log.Info("caption.render", "msg=1 source=Chat slot=0 latencyMs=116 overlay=True");
@@ -1228,7 +1238,7 @@ public class WindowsTests
             PauseKey = 0x100 | 'W', LockKey = 0x14, HistoryKey = 0x14,
             PushToTalk = 0x14, DictationKey = 0x14, DictationEnabled = true
         };
-        var window = new MainWindow(options, _ => { }, () => "", () => []);
+        var window = new MainWindow(options, _ => { }, new MemoryVault(), () => []);
         window.AttachPauseShortcut(new((_, _, _) => false, _ => { }, () => { }));
         var root = (FrameworkElement)window.Content;
         RenderPanel(root, 778, 535, "ShortcutWarning");
@@ -1241,7 +1251,7 @@ public class WindowsTests
         {
             Assert.Equal(Visibility.Visible, hint.Visibility);
             Assert.InRange(hint.ActualHeight, 12, 24);
-            Assert.True(hint.TranslatePoint(new Point(0, hint.ActualHeight), window.TokenCard).Y < 0);
+            Assert.True(hint.TranslatePoint(new Point(0, hint.ActualHeight), window.ChatCard).Y < 0);
         }
         window.Close();
     }
@@ -1410,7 +1420,7 @@ public class WindowsTests
 
         var options = JsonSerializer.Deserialize<Options>("{}")!;
         string saved = "";
-        var sidebar = new MainWindow(options, o => saved = JsonSerializer.Serialize(o), () => "", () => [], supportFiles: assets);
+        var sidebar = new MainWindow(options, o => saved = JsonSerializer.Serialize(o), new MemoryVault(), () => [], supportFiles: assets);
         Assert.Empty(Application.Current.Windows.OfType<SupportWindow>());
         Assert.Equal(Visibility.Visible, sidebar.SidebarGroup.Visibility);
         Assert.Equal(number, sidebar.SidebarNumber.Content);
@@ -1430,7 +1440,7 @@ public class WindowsTests
         RenderPanel((FrameworkElement)sidebar.Content, 778, 535, "SupportFolded");
         sidebar.Close();
         var restored = new MainWindow(JsonSerializer.Deserialize<Options>(saved)!, o => saved = JsonSerializer.Serialize(o),
-            () => "", () => [], supportFiles: assets);
+            new MemoryVault(), () => [], supportFiles: assets);
         Assert.Equal(Visibility.Collapsed, restored.SidebarGroup.Visibility);
         restored.FoldSupport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.False(JsonSerializer.Deserialize<Options>(saved)!.SupportCollapsed);
@@ -1439,7 +1449,7 @@ public class WindowsTests
         Assert.NotNull(restored.SidebarAlipay.Content);
         restored.Close();
 
-        var failed = new MainWindow(new(), _ => throw new IOException(), () => "", () => [],
+        var failed = new MainWindow(new(), _ => throw new IOException(), new MemoryVault(), () => [],
             supportFiles: new SupportFiles(folder, _ => throw new InvalidOperationException()));
         failed.FoldSupport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Equal(Visibility.Visible, failed.SidebarGroup.Visibility);
@@ -1899,7 +1909,7 @@ public class WindowsTests
         string opened = "";
         var options = new Options();
         Options? saved = null;
-        var window = new MainWindow(options, value => saved = value with { }, () => "", () => [])
+        var window = new MainWindow(options, value => saved = value with { }, new MemoryVault(), () => [])
         {
             QueryLatest = _ => ++requests switch
             {

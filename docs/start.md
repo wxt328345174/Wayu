@@ -6,7 +6,7 @@
 
 瓦语适用于 **Windows 11 x64**。在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)的 **Assets** 下选一个文件即可。第一次用，推荐安装版。
 
-1. 如果开着旧版，先右击托盘里的瓦语图标，选「退出瓦语」。运行 [Wayu-0.1.0-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.1.0/Wayu-0.1.0-Setup.exe)。请确认文件来自本项目的发布页。当前版本没有代码签名，Windows 可能显示「未知发布者」，可先[核对文件校验值](faq.md#怎么核对下载的文件)。
+1. 如果开着旧版，先右击托盘里的瓦语图标，选「退出瓦语」。运行 [Wayu-0.2.0-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.2.0/Wayu-0.2.0-Setup.exe)。请确认文件来自本项目的发布页。当前版本没有代码签名，Windows 可能显示「未知发布者」，可先[核对文件校验值](faq.md#怎么核对下载的文件)。
 2. 按提示授予管理员权限。安装程序会列出缺少的运行库，点「安装」后从微软下载并校验，再安装。已满足要求的组件会跳过。如果提示需要重启，先保存工作再重启电脑。
 3. 从开始菜单打开「瓦语」。运行时也需要管理员权限。每次启动时，翻译都会先暂停。
 
@@ -14,20 +14,52 @@
 
 ### 用 ZIP 解压运行
 
-已经装好运行库，或者想把程序放在自己的文件夹里，可以选 [Wayu-0.1.0-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.1.0/Wayu-0.1.0-win-x64.zip)。
+已经装好运行库，或者想把程序放在自己的文件夹里，可以选 [Wayu-0.2.0-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.2.0/Wayu-0.2.0-win-x64.zip)。
 
 - 先安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 和 [Visual C++ v14 x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170)。.NET 下载页请找 **Desktop Runtime**，选 **Windows x64**。如果安装版下载运行库时网络中断，也可以用这两个链接手动安装后再试。
 - 右击 ZIP，选「全部解压」，运行文件夹里的 `Wayu.exe`。保留旁边的 DLL、`models` 和 `support` 文件夹。想从桌面打开，可以给程序建个快捷方式。
 
+## 模型配置
+
+先暂停翻译，打开左侧「模型配置」。**只看文字，配好「翻译」就够了。用队友语音、本人语音或中译英，两项都要配。**
+
+从旧版升级时，瓦语会沿用原来的腾讯云模型，把原密钥分别保存到两项服务。两处都显示「已保存」就不用再填。若看到迁移提示，先检查 Windows 凭据管理器和设置目录是否可用，再重新打开瓦语。
+
+1. 在「翻译」里选厂商，保留预设模型，填入该厂商的 API 密钥。点「测试翻译」，看看能不能返回中文，再点这张卡片上的「保存」。
+2. 要用语音，在「语音识别」里选厂商，填密钥，点「测试语音」，确认能识别出英文，再点「保存」。测试用的是 Windows 合成的短句，不会打开麦克风，也不会检查队友声道。
+3. 两项可以选不同厂商。比如用腾讯云识别语音、DeepSeek 翻译，音频只发给腾讯云，需要翻译的文字才发给 DeepSeek。测试和实际使用都[可能产生费用](privacy.md#费用怎么看)。
+
+测试只检查当前填写的内容，不会替你保存。想放弃未保存的修改，点对应的「撤销改动」。要换模型，可以直接填模型名称，也可以填好密钥后点「获取模型」。列表只供选择，具体能否使用请点对应的测试按钮。
+
+换模型后，已保存的[中译英提示词](dictation.md#想换个说法)会继续使用。「测试翻译」只测英译中，想看中译英的效果，请用中译英快捷键试一句。
+
 ## 连接腾讯云 TokenHub
 
-翻译和语音转写使用你自己的腾讯云账号，可能产生费用。测试接口也可能计费。
+第一次用可以保留两张卡片上的默认厂商和模型。
 
-1. 首次使用腾讯云，请按[快速入门](https://cloud.tencent.com/document/product/1823/130058)完成实名认证并开通 TokenHub。
-2. 打开 [API Key 管理](https://console.cloud.tencent.com/tokenhub/apikey?regionId=1)，地域选 **广州**，点「创建 API Key」。瓦语连接的是[广州接口](https://cloud.tencent.com/document/product/1823/130078)，其他地域的密钥不能跨区使用。
-3. 给瓦语单独建一个 Key。限定访问范围时，勾选翻译模型 `hy-mt3-lite`。要用队友语音、本人语音或中译英，还要勾选 `hy-asr-3.0`。改用 Plus 翻译时，请给 `hy-mt3-plus` 开权限。[查看创建步骤](https://cloud.tencent.com/document/product/1823/130090)
-4. 复制完整的 **API Key**。在瓦语「翻译设置 → TokenHub」的「API 密钥」里粘贴，点「保存密钥」。看到「已保存」就可以了，输入框会清空。**Key ID** 只用来查账，填在这里无法翻译。
-5. 点「测试翻译」，确认能返回中文。用语音时再点「测试语音」，确认能返回英文。这一步使用 Windows 合成的声音，不会打开麦克风，也不会检查队友声道。
+1. 按[快速入门](https://cloud.tencent.com/document/product/1823/130058)开通 TokenHub。打开 [API Key 管理](https://console.cloud.tencent.com/tokenhub/apikey?regionId=1)，地域选 **广州**，点「创建 API Key」。[广州接口](https://cloud.tencent.com/document/product/1823/130078)需要同一地域的密钥。
+2. 给瓦语单独建一个 Key。限制访问范围时，勾选翻译模型 `hy-mt3-lite`。用语音或中译英还要勾选 `hy-asr-3.0`。选其他模型时，记得给对应模型开权限。[查看创建步骤](https://cloud.tencent.com/document/product/1823/130090)
+3. 在「翻译」里粘贴完整的 **API Key**，测试并保存。别填 Key ID 或云账号密码。
+4. 如果两项都用广州官方地址，语音还没填密钥时，可以点「使用翻译密钥」，再测试并保存。这样会给语音识别单独存一份，以后换密钥要分别改。
+
+## 其他厂商和自定义接口
+
+| 服务厂商 | 预设翻译模型 | 预设语音识别模型 |
+| --- | --- | --- |
+| 腾讯云 TokenHub（广州） | `hy-mt3-lite` | `hy-asr-3.0` |
+| DeepSeek | `deepseek-flash` | — |
+| 硅基流动 | `deepseek-ai/DeepSeek-V4-Flash` | `FunAudioLLM/SenseVoiceSmall` |
+| 阿里云百炼（北京） | `qwen-flash` | `qwen3-asr-flash` |
+| OpenAI | `gpt-5.4-mini` | `gpt-transcribe` |
+| Anthropic | `claude-haiku-5-5` | — |
+
+点卡片右上角的「高级设置」查看请求地址。百炼需要先填北京地域的业务空间 ID。使用 Anthropic 组织级开发者密钥时，还要填工作区 ID。翻译使用文字对话模型，语音识别使用同步短句模型。
+
+- **OpenAI 兼容**　填服务商提供的基址，保留版本和代理路径，例如 `https://example.com/v1`。瓦语会为翻译追加 `/chat/completions`，为语音识别追加 `/audio/transcriptions`。
+- **自定义接口**　填完整请求地址，再选匹配的协议。翻译可选 Chat Completions 或 Claude Messages。语音可选 Audio Transcriptions、TokenHub 同步识别或千问 ASR。需要获取模型时，填写同一站点的模型列表路径，例如 `/v1/models`。留空就手动填写模型名称。
+- **仅在本机运行**　免密的本机服务可填 `http://127.0.0.1:端口/v1`，把端口换成实际数字，勾选「仅连接本机，不发送密钥」。远程接口请使用 HTTPS。
+
+先核对请求地址，再填密钥。更改厂商、地址、协议、工作区或模型列表路径后，原密钥不会发给新接口。不要把密钥写进网址、模型名或提示词。
 
 ## 开始翻译
 

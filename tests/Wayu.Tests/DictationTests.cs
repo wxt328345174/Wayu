@@ -242,9 +242,9 @@ public partial class VoiceTests
             prompts.Add(root.GetProperty("messages")[0].GetProperty("content").GetString()!);
             return Task.FromResult(Translated(prompts.Count == 1 ? english : chinese));
         }));
-        var hub = new TokenHub("demo", client: http);
-        Assert.Equal(english, await hub.TranslateAsync(chinese, default, toEnglish: true));
-        Assert.Equal(chinese, await hub.TranslateAsync(english, default));
+        var hub = new ModelServices("demo", client: http);
+        Assert.Equal(english, await hub.Translation.TranslateAsync(chinese, default, toEnglish: true));
+        Assert.Equal(chinese, await hub.Translation.TranslateAsync(english, default));
 
         var outgoing = prompts[0];
         Assert.Contains("VALORANT 国际服", outgoing);
@@ -318,7 +318,7 @@ public partial class VoiceTests
                 prompt.Contains(custom) ? "wait for me mid" : "wait for me at mid"));
         }));
         var settings = new Options { EnglishPrompt = custom, DictationEnabled = true };
-        var hub = new TokenHub("demo", client: http);
+        var hub = new ModelServices("demo", client: http);
         Translator Session() => new LiveSession(settings, hub, _ => { }, _ => { }, Assert.Fail, default).Translator;
         var first = Session();
         settings.EnglishPrompt = null;

@@ -39,10 +39,11 @@ internal static class ConnectionTest
         }
     }
 
-    internal static async Task<(string Text, long Ms)> RunAsync(TokenHub hub, bool voice, CancellationToken ct,
+    internal static async Task<(string Text, long Ms)> RunAsync(ModelClient service, CancellationToken ct,
         Func<byte[]>? synthesize = null)
     {
-        if (!hub.Configured) throw new HubException("请先保存 TokenHub 密钥");
+        if (!service.Configured) throw new HubException("请填写此服务的 API 密钥。");
+        bool voice = service.Voice;
         ct.ThrowIfCancellationRequested();
         byte[]? wav = null;
         if (voice)
@@ -55,7 +56,7 @@ internal static class ConnectionTest
         }
         ct.ThrowIfCancellationRequested();
         var timer = Stopwatch.StartNew();
-        string text = voice ? await hub.RecognizeAsync(wav!, ct) : await hub.TranslateAsync("Two mid, one B", ct);
+        string text = voice ? await service.RecognizeAsync(wav!, ct) : await service.TranslateAsync("Two mid, one B", ct);
         if (string.IsNullOrWhiteSpace(text)) throw new HubException("语音接口未识别出测试短句。");
         return (text, timer.ElapsedMilliseconds);
     }

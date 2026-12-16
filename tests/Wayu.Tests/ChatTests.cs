@@ -141,7 +141,7 @@ public class ChatTests
         Assert.Equal("群組", line.Channel);
         Assert.Equal("玩家123", line.Speaker);
         List<Message> result = [];
-        var translator = new Translator(new TokenHub(""), result.Add, Assert.Fail, default);
+        var translator = new Translator(new ModelServices(""), result.Add, Assert.Fail, default);
         await translator.ChatAsync(line, 1);
         Assert.Equal("去 B 点", Assert.Single(result).Chinese);
         Assert.Equal(0, translator.Stats.Calls);
@@ -164,7 +164,7 @@ public class ChatTests
     {
         var rows = ChatParser.Parse(["(隊伍) 我：go B", "[Team] You: wait", "(队伍) 我: 好的", "(隊伍) 我: 别 peek", "(廣播) 我發出訊息"]);
         List<Message> result = [];
-        var t = new Translator(new TokenHub(""), result.Add, Assert.Fail, default);
+        var t = new Translator(new ModelServices(""), result.Add, Assert.Fail, default);
         foreach (var line in new ChatTracker().Advance(rows)) await t.ChatAsync(line, 1);
         Assert.Equal(new[] { "去 B 点", "等等" }, result.Select(m => m.Chinese));
         Assert.Equal("我", result[0].Speaker);
@@ -331,7 +331,7 @@ public class ChatTests
     public async Task HundredSyntheticChatEvents()
     {
         var rows = new List<Message>();
-        var tx = new Translator(new TokenHub(""), rows.Add, _ => Assert.Fail(), default);
+        var tx = new Translator(new ModelServices(""), rows.Add, _ => Assert.Fail(), default);
         var tracker = new ChatTracker();
         var buffer = new List<string>();
         for (int i = 0; i < 100; i++)

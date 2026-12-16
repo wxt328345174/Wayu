@@ -53,7 +53,6 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "source" => value is "Chat" or "Voice" or "Dictation",
             "copy" => value is "Copied" or "Changed" or "Busy" or "Failed",
             "input" => value is "cable" or "microphone",
-            "model" => value is "plus" or "lite",
             "trigger" => value is "change" or "timer",
             "align" => value is "empty" or "initial" or "overlap" or "prefix" or "unmatched",
             "route" => value is "lexicon" or "callout" or "cache" or "cloud",

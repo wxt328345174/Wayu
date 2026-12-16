@@ -44,7 +44,7 @@ Name: "zhcn"; MessagesFile: "{#Chinese}"
 [Messages]
 SetupAppRunningError=瓦语正在运行。请右击托盘里的瓦语图标，选「退出瓦语」，再继续安装。
 UninstallAppRunningError=请先从托盘退出瓦语，再继续卸载。
-FinishedLabel=瓦语已安装。请从开始菜单打开瓦语，在「翻译设置」里保存腾讯云 TokenHub API 密钥。只有队友语音需要另外安装 VB-CABLE。
+FinishedLabel=瓦语已安装。请从开始菜单打开瓦语，在「模型配置」中设置翻译和语音识别。只有队友语音需要另外安装 VB-CABLE。
 
 [Files]
 #include FileList
@@ -135,7 +135,7 @@ begin
   else
     Result := Result + '所需的运行库均已安装。';
   if MemoTasksInfo <> '' then Result := Result + NewLine + NewLine + MemoTasksInfo;
-  Result := Result + NewLine + NewLine + '使用瓦语需要自己的腾讯云 TokenHub API 密钥。翻译和语音转写可能产生费用。';
+  Result := Result + NewLine + NewLine + '云服务需要你自己的 API 密钥，默认使用腾讯云 TokenHub（广州）。翻译和语音转写可能产生费用。';
 end;
 
 { The filename is a fixed literal. Do not put a user-supplied directory in the command. }

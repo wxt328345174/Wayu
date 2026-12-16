@@ -188,7 +188,7 @@ public partial class VoiceTests
             var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var session = new LiveSession(new Options
                 { TextEnabled = text, TeamVoiceEnabled = team, SelfVoiceEnabled = self, PushToTalk = 'V' },
-                new TokenHub(""), _ => Assert.Fail(), _ => { }, _ => warnings++, stop.Token)
+                new ModelServices(""), _ => Assert.Fail(), _ => { }, _ => warnings++, stop.Token)
             {
                 CreateOcr = () => { ocr++; throw new InvalidOperationException(); },
                 RunAudio = (_, token) => { polls++; waiting.TrySetResult(); return Task.Delay(Timeout.Infinite, token); },
@@ -343,7 +343,7 @@ public partial class VoiceTests
             sent = request.RequestUri!.ToString() + " " + root.GetProperty("messages")[0].GetProperty("content").GetString();
             return Task.FromResult(Translated("等我轉點"));
         }));
-        var translator = new Translator(new TokenHub("demo", client: http), messages.Add, Assert.Fail, default);
+        var translator = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default);
         var row = Assert.Single(ChatParser.Parse(["(隊伍) 聖祈: wait for me to rotate"]));
         await translator.ChatAsync(row, 123);
         await translator.ChatAsync(row, 200);
@@ -377,7 +377,7 @@ public partial class VoiceTests
             Assert.Equal(clip.Wav, root.GetProperty("data").GetBytesFromBase64());
             return Task.FromResult(Transcript(words[calls++]));
         }));
-        var t = new Translator(new TokenHub("demo", client: http), messages.Add, Assert.Fail, default);
+        var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default);
         for (int i = 0; i < 4; i++) await t.VoiceAsync(clip, i % 2 == 1);
         Assert.Equal(4, calls);
         Assert.Equal(new[] { "中路两个", "别转点" }, messages.Select(m => m.Chinese));
@@ -397,7 +397,7 @@ public partial class VoiceTests
             return Translated("迟到的消息");
         }));
         var messages = new List<Message>();
-        var t = new Translator(new TokenHub("demo", client: http), messages.Add, Assert.Fail, stop.Token);
+        var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, stop.Token);
         var first = t.ChatAsync(new("TEAM", "A", "please wait another minute"), 0);
         await t.ChatAsync(new("TEAM", "B", "Wait"), 2);
         Assert.Equal("等等", Assert.Single(messages).Chinese);
@@ -410,7 +410,7 @@ public partial class VoiceTests
     {
         using var http = new HttpClient(new Fake((_, _, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)429))));
         List<Message> rows = []; List<string> warnings = [];
-        var t = new Translator(new TokenHub("demo", client: http), rows.Add, warnings.Add, default);
+        var t = new Translator(new ModelServices("demo", client: http), rows.Add, warnings.Add, default);
         await t.ChatAsync(new("TEAM", "A", "come and meet me"), 0);
         await t.ChatAsync(new("TEAM", "A", "go B"), 1);
         Assert.Contains("限流", Assert.Single(warnings));

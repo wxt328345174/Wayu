@@ -154,7 +154,7 @@ public class CalloutTests
         var handler = new Hub("To mid.", "To mid.");
         using var client = new HttpClient(handler);
         List<Message> messages = [];
-        var t = new Translator(new TokenHub("demo", client: client), messages.Add, Assert.Fail, default);
+        var t = new Translator(new ModelServices("demo", client: client), messages.Add, Assert.Fail, default);
         await t.VoiceAsync(new(0, 800, new byte[44 + 32 * 850]));
         await t.VoiceAsync(new(1000, 2600, new byte[44 + 32 * 1650]), true);
         await t.ChatAsync(new("TEAM", "队友", "To mid."), 3000);
@@ -170,7 +170,7 @@ public class CalloutTests
         var handler = new Hub("Tumid.", "Too mid.", "Too mid.", "Two mid, not one B", "Two mid 别转", "中路两个");
         using var client = new HttpClient(handler);
         List<Message> messages = [];
-        var t = new Translator(new TokenHub("demo", client: client), messages.Add, Assert.Fail, default);
+        var t = new Translator(new ModelServices("demo", client: client), messages.Add, Assert.Fail, default);
         await t.ChatAsync(new("TEAM", "队友", "Tumid."), 10);
         for (int i = 1; i <= 6; ++i) await t.VoiceAsync(new(i * 100, i * 100 + 80, new byte[44 + 3200]), i == 2);
         await t.ChatAsync(new("TEAM", "队友", "Tumid."), 800);
