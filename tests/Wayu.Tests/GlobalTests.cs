@@ -1,0 +1,102 @@
+using System.Text.Json;
+using SkiaSharp;
+
+namespace Wayu.Tests;
+
+public class GlobalTests
+{
+    [Fact]
+    public void ManualSelectionStaysOnItsDisplayAndResetRestoresPrimaryPreset()
+    {
+        var options = JsonSerializer.Deserialize<Options>("{}")!;
+        Assert.Equal(0x72, options.PauseKey);
+        var screen = new CaptureScreen("two", -2560, -400, 2560, 1440);
+        Assert.Equal(new Region(16, 1104, 633, 324), screen.Resolve(options));
+        var box = new Region(120, 120, 420, 220);
+        options.Apply(box, screen.Width, screen.Height, screen.Device);
+        options.PauseKey = 0;
+        var saved = JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(options))!;
+        Assert.Equal(0, saved.PauseKey);
+        Assert.Equal(box, (screen with { X = 0, Y = 0 }).Resolve(saved));
+        Assert.Null((screen with { Device = "one" }).Resolve(saved));
+        Assert.Null((screen with { Height = 1080 }).Resolve(saved));
+        Assert.Null(screen.Resolve(saved with { Chat = box with { X = int.MaxValue } }));
+        saved.ResetAreas();
+        Assert.Empty(saved.ChatDisplay);
+        Assert.Equal(Options.ChatPreset(1280, 720), (screen with { Width = 1280, Height = 720 }).Resolve(saved));
+    }
+
+    [Fact]
+    public void ChordConflictsAndRegistrationAreCheckedOnEveryChange()
+    {
+        const int chord = 0x100 | 'P';
+        var options = new Options { PauseKey = chord };
+        Assert.Empty(PauseShortcut.Conflict(options));
+        Assert.Contains("开麦", PauseShortcut.Conflict(options with { PushToTalk = 0xA3 }));
+        Assert.Contains("中译英", PauseShortcut.Conflict(options with { DictationKey = 'P' }));
+        Assert.Contains("回看", PauseShortcut.Conflict(options with { HistoryKey = 0xA2 }));
+        Assert.Empty(PauseShortcut.Conflict(options with { HistoryKey = 0xA2, HistoryEnabled = false }));
+        Assert.Contains("锁定", PauseShortcut.Conflict(options with { LockKey = 'P' }));
+        Assert.Distinct(PauseShortcut.Choices.Select(k => k.Code));
+        List<(int, int, int)> binds = [];
+        List<int> released = [];
+        using (var binding = new PauseShortcut((id, flags, key) => { binds.Add((id, flags, key)); return true; },
+            released.Add, () => Assert.Fail()))
+        {
+            Assert.True(binding.Bind(chord));
+            Assert.True(binding.Bind(chord));
+            Assert.Equal((1, 0x4006, (int)'P'), Assert.Single(binds));
+            Assert.True(binding.Bind(0));
+            Assert.False(binding.Bind(int.MaxValue));
+            Assert.True(binding.Bind(Options.DefaultPauseKey));
+        }
+        Assert.Equal(new[] { 1, 2 }, released);
+    }
+
+    [Fact]
+    public async Task ScreenChangesRetryOnlyTextWhileAudioKeepsRunning()
+    {
+        var options = new Options { TeamVoiceEnabled = true, DictationEnabled = true };
+        var screen = new CaptureScreen("two", -1280, 0, 1280, 720);
+        var box = new Region(27, 412, 520, 185);
+        options.Apply(box, screen.Width, screen.Height, screen.Device);
+        using var stop = new CancellationTokenSource();
+        var seen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var states = new List<string>();
+        var frames = new List<(CaptureScreen, Region)>();
+        int queries = 0, lanes = 0;
+        var session = new LiveSession(options, new(""), _ => Assert.Fail(), states.Add, Assert.Fail, stop.Token)
+        {
+            FindScreen = device => device != screen.Device ? null : ++queries switch
+            {
+                1 => null,
+                2 => screen with { Width = 1920 },
+                4 => null, // The display changed during OCR. Discard the stale result and rescan.
+                _ => screen
+            },
+            Capture = (display, area) =>
+            {
+                frames.Add((display, area));
+                if (frames.Count == 3) seen.TrySetResult();
+                var frame = new SKBitmap(area.Width, area.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
+                frame.Erase(SKColors.Black);
+                return frame;
+            },
+            RunAudio = (_, ct) => { lanes++; return Task.Delay(Timeout.Infinite, ct); }
+        };
+        var worker = session.RunAsync();
+        try { await seen.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+        finally
+        {
+            stop.Cancel();
+            try { await worker; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        Assert.Equal(2, lanes);
+        Assert.Contains(states, state => state.Contains("断开") && state.Contains("语音运行中"));
+        Assert.Contains(states, state => state.Contains("重新框选"));
+        Assert.Equal("文字与语音翻译中", states.Last());
+        Assert.All(frames, entry => Assert.Equal((screen, box), entry));
+        Assert.True(session.Scans >= 2);
+        Assert.Equal(0, session.Translator.Stats.Calls);
+    }
+}

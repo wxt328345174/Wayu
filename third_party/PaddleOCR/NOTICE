@@ -1,0 +1,12 @@
+PP-OCRv5 mobile text recognition model
+
+Upstream weights copyright Baidu and/or the applicable PaddleOCR rights holders.
+The ONNX conversion and packaging were provided by RapidOCR. RapidOCR metadata
+copyright the RapidOCR Authors. Distributed under the Apache License 2.0.
+
+Wayu renames ch_PP-OCRv5_rec_mobile.onnx to zh.onnx without changing its bytes.
+Wayu extracts the embedded character metadata to zh.txt for the recognizer.
+The ONNX SHA-256 is 5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5.
+
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec
+https://github.com/RapidAI/RapidOCR/blob/0eef63ec6f4c73b61d94779a18aa9c164971bc4c/python/MODEL_LICENSES.md

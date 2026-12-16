@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>Assets/Wayu.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <GuideRoot>../../</GuideRoot>
+    <GuideRoot Condition="Exists('../../public/support/README.md')">../../public/</GuideRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Drawing;System.Windows.Forms" />
+    <InternalsVisibleTo Include="Wayu.Tests" />
+    <Resource Include="Assets/Wayu.ico" />
+    <Content Include="$(GuideRoot)support/qq-group.txt"
+             Link="support/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <Content Include="$(GuideRoot)support/codes/qq.png;$(GuideRoot)support/codes/alipay.png;$(GuideRoot)support/codes/wechat.png"
+             Link="support/codes/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.29.0" />
+    <PackageReference Include="NAudio.Wasapi" Version="3.0.1" />
+    <PackageReference Include="RapidOcrNet" Version="4.2.0" GeneratePathProperty="true" ExcludeAssets="build" />
+    <Content Include="../../third_party/RapidOcrNet/LICENSE" Link="licenses/RapidOcrNet.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../third_party/Silero/LICENSE" Link="licenses/Silero.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../third_party/PaddleOCR/LICENSE" Link="licenses/PaddleOCR.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../third_party/PaddleOCR/NOTICE" Link="licenses/PaddleOCR-Notice.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../models/zh.onnx;../../models/zh.txt;../../models/silero_vad.onnx" Link="models/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="VersionWayuManifest" AfterTargets="PrepareForBuild" DependsOnTargets="GetAssemblyVersion"
+          Inputs="app.manifest;$(MSBuildProjectFullPath)" Outputs="$(IntermediateOutputPath)Wayu.$(AssemblyVersion).manifest">
+    <PropertyGroup>
+      <ApplicationManifest>$(IntermediateOutputPath)Wayu.$(AssemblyVersion).manifest</ApplicationManifest>
+    </PropertyGroup>
+    <Copy SourceFiles="app.manifest" DestinationFiles="$(ApplicationManifest)" />
+    <XmlPoke XmlInputPath="$(ApplicationManifest)" Query="/*[local-name()='assembly']/*[local-name()='assemblyIdentity']/@version"
+             Value="$(AssemblyVersion)" />
+    <ItemGroup>
+      <FileWrites Include="$(ApplicationManifest)" />
+    </ItemGroup>
+  </Target>
+</Project>

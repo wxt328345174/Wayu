@@ -1,0 +1,59 @@
+<Window x:Class="Wayu.Calibration" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="瓦语 · 框选聊天区域"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
+        WindowStartupLocation="Manual" ShowInTaskbar="False" Topmost="True" FontFamily="Microsoft YaHei UI"
+        TextOptions.TextFormattingMode="Display" PreviewKeyDown="KeyPressed">
+    <Window.Resources>
+        <Style x:Key="Grip" TargetType="Border">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="Height" Value="10"/>
+            <Setter Property="CornerRadius" Value="3"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#116F7B"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="Margin" Value="-4"/>
+        </Style>
+    </Window.Resources>
+    <Grid ClipToBounds="True">
+        <!-- Keep the selection hit-testable on a layered window without capturing the desktop. -->
+        <Canvas Name="Surface" Background="#01000000" Cursor="Cross" SizeChanged="SurfaceResized"
+                MouseLeftButtonDown="Start" MouseMove="Move" MouseLeftButtonUp="End" LostMouseCapture="CaptureLost">
+            <Path Fill="#82112533" IsHitTestVisible="False">
+                <Path.Data>
+                    <GeometryGroup FillRule="EvenOdd">
+                        <RectangleGeometry x:Name="ScreenMask"/>
+                        <RectangleGeometry x:Name="Opening"/>
+                    </GeometryGroup>
+                </Path.Data>
+            </Path>
+            <Grid Name="Frame" IsHitTestVisible="False">
+                <Border BorderThickness="2" BorderBrush="#56F1DD"/>
+                <Border Style="{StaticResource Grip}" HorizontalAlignment="Left" VerticalAlignment="Top"/>
+                <Border Style="{StaticResource Grip}" HorizontalAlignment="Center" VerticalAlignment="Top"/>
+                <Border Style="{StaticResource Grip}" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                <Border Style="{StaticResource Grip}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                <Border Style="{StaticResource Grip}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                <Border Style="{StaticResource Grip}" HorizontalAlignment="Left" VerticalAlignment="Bottom"/>
+                <Border Style="{StaticResource Grip}" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
+                <Border Style="{StaticResource Grip}" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+            </Grid>
+        </Canvas>
+        <Border Name="Tools" Style="{StaticResource Card}" HorizontalAlignment="Center" VerticalAlignment="Top"
+                Margin="10,16" Padding="18,12" UseLayoutRounding="True">
+            <Border.Effect><DropShadowEffect Color="#091E28" BlurRadius="15" ShadowDepth="3" Opacity=".3"/></Border.Effect>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Name="ApplyButton" Content="保存选区" Style="{StaticResource Primary}"
+                        IsDefault="True" Click="Apply" ToolTip="Enter 保存" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" ToolTip="Esc 取消" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                <StackPanel VerticalAlignment="Center">
+                    <WrapPanel>
+                        <TextBlock Style="{StaticResource Symbol}" Text="&#xE9A6;"/>
+                        <TextBlock Style="{StaticResource Label}" Text="聊天区域"/>
+                        <TextBlock Name="Dimensions" Margin="12,0,0,0" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
+                    </WrapPanel>
+                    <TextBlock Style="{StaticResource Note}" FontSize="12" Margin="0,3,0,0" Name="Hint"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

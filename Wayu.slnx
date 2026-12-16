@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Wayu/Wayu.csproj" />
+  <Project Path="tests/Wayu.Tests/Wayu.Tests.csproj" />
+</Solution>

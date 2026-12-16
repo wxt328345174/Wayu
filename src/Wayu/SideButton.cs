@@ -1,0 +1,157 @@
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
+using System.Windows.Threading;
+
+namespace Wayu;
+
+// Only one configured dictation button. Each down has its own lifetime, so a
+// second press cannot keep the first recording alive between two audio polls.
+internal sealed class SideButtonState(int key)
+{
+    internal const int MaxLagMs = 250;
+    readonly ushort down = key switch
+    {
+        TalkKey.Mouse4 => 0x0040, // RI_MOUSE_BUTTON_4_DOWN
+        TalkKey.Mouse5 => 0x0100, // RI_MOUSE_BUTTON_5_DOWN
+        _ => throw new ArgumentOutOfRangeException(nameof(key))
+    };
+
+    internal sealed class Press(int started)
+    {
+        internal volatile Permit State = Permit.Capture;
+        internal volatile int LastPump = started;
+
+        // A stalled window can have an unread button-up. Fail closed instead
+        // of continuing to capture until the normal 15-second utterance limit.
+        internal Permit Check(int now) => State == Permit.Capture && unchecked(now - LastPump) > MaxLagMs
+            ? Permit.Invalid : State;
+    }
+
+    // The window thread is the only writer. The audio worker and WASAPI
+    // callback read the same press without ever waiting for the dispatcher.
+    volatile Press? current;
+    public Press? Current => current;
+    public bool Matches(ushort flags) => (flags & (down | down << 1)) != 0;
+
+    public void Update(ushort flags, int now)
+    {
+        if ((flags & (down << 1)) != 0)
+            End(current?.Check(now) == Permit.Invalid ? Permit.Invalid : Permit.Released);
+        else if ((flags & down) != 0) current ??= new(now);
+    }
+
+    public void Pump(int now)
+    {
+        if (current is not { } press) return;
+        if (press.Check(now) == Permit.Invalid) Cancel();
+        else press.LastPump = now;
+    }
+
+    public void Cancel() => End(Permit.Invalid);
+    void End(Permit reason)
+    {
+        if (current is { } press) press.State = reason;
+        current = null;
+    }
+}
+
+// Register on Wayu's own HWND for one translation session. No keyboard
+// registration, global hooks, input suppression or changes to other processes.
+internal sealed class SideButtonListener : IDisposable
+{
+    const uint InputSink = 0x100, DeviceNotify = 0x2000, Remove = 1;
+    const int Input = 0xff, DeviceChange = 0xfe, Removed = 2;
+    const uint ReadInput = 0x10000003;
+    [StructLayout(LayoutKind.Sequential)]
+    struct Device
+    {
+        public ushort Page, Usage;
+        public uint Flags;
+        public nint Target;
+    }
+
+    // Native RAWINPUTHEADER followed by RAWMOUSE. Ignore motion and wheel data.
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    struct Mouse
+    {
+        [FieldOffset(4)] public ushort ButtonFlags;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Header { public uint Type, Size; public nint Device, Param; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Packet { public Header Header; public Mouse Mouse; }
+    static readonly uint HeaderSize = (uint)Marshal.SizeOf<Header>();
+    static readonly uint PacketSize = (uint)Marshal.SizeOf<Packet>();
+
+    [DllImport("user32", SetLastError = true)]
+    static extern bool RegisterRawInputDevices(in Device device, uint count, uint size);
+    [DllImport("user32")]
+    static extern uint GetRawInputData(nint handle, uint command, out Packet packet, ref uint size, uint headerSize);
+    [DllImport("user32")] static extern int GetMessageTime();
+
+    readonly HwndSource window;
+    readonly LogScope log;
+    readonly DispatcherTimer pump = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
+    readonly int started = Environment.TickCount;
+    public SideButtonState Button { get; }
+
+    SideButtonListener(HwndSource window, int key, LogScope log)
+    {
+        this.window = window;
+        this.log = log;
+        Button = new(key);
+        pump.Tick += CheckInput;
+        window.AddHook(OnMessage);
+    }
+
+    void CheckInput(object? sender, EventArgs args)
+    {
+        Button.Pump(Environment.TickCount);
+        if (Button.Current == null) pump.Stop();
+    }
+
+    static bool Register(nint target, uint flags) => RegisterRawInputDevices(
+        new Device { Page = 1, Usage = 2, Flags = flags, Target = target }, 1, (uint)Marshal.SizeOf<Device>());
+
+    public static SideButtonListener? Listen(HwndSource window, int key, LogScope log)
+    {
+        if (window.IsDisposed) return null;
+        if (Register(window.Handle, InputSink | DeviceNotify)) return new(window, key, log);
+        log.Warn("hotkey.register_failed", $"source=Dictation native={Marshal.GetLastWin32Error()}");
+        return null; // Keep the original polling path available.
+    }
+
+    nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == DeviceChange && wParam == Removed) Button.Cancel();
+        if (message != Input) return 0;
+        uint size = PacketSize;
+        if (GetRawInputData(lParam, ReadInput, out var packet, ref size, HeaderSize) != PacketSize ||
+            packet.Header.Type != 0)
+        {
+            Button.Cancel();
+            return 0;
+        }
+        ushort flags = packet.Mouse.ButtonFlags;
+        if (!Button.Matches(flags)) return 0;
+        int time = GetMessageTime();
+        int now = Environment.TickCount;
+        if (unchecked(time - started) < 0 || unchecked(now - time) > SideButtonState.MaxLagMs)
+            Button.Cancel();
+        else Button.Update(flags, now);
+        pump.IsEnabled = Button.Current != null;
+        return 0; // Leave handled false for normal window processing.
+    }
+
+    public void Dispose()
+    {
+        window.Dispatcher.Invoke(() =>
+        {
+            pump.Stop();
+            Button.Cancel();
+            if (!window.IsDisposed) window.RemoveHook(OnMessage);
+            if (!Register(0, Remove))
+                log.Warn("hotkey.unregister_failed", $"source=Dictation native={Marshal.GetLastWin32Error()}");
+        });
+    }
+}

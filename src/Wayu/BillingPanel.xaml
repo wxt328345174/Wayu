@@ -1,0 +1,143 @@
+<UserControl x:Class="Wayu.BillingPanel" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="Amount" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontSize" Value="29"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,2,0,0"/>
+        </Style>
+        <Style x:Key="Cell" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="TextAlignment" Value="Right"/>
+        </Style>
+        <Style x:Key="StepDay" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="FontFamily" Value="{StaticResource Symbols}"/>
+            <Setter Property="Padding" Value="0"/>
+        </Style>
+    </UserControl.Resources>
+    <StackPanel>
+        <Border Style="{StaticResource Card}" Background="#ECF8F4" BorderBrush="#D1E8DE" Margin="0,0,0,12" Padding="20,12"
+                ToolTip="按 2026-12-15 的 TokenHub 公开价估算。每次接口返回后更新，未扣除免费额度和优惠，退出后清零。">
+            <StackPanel>
+                <DockPanel>
+                    <TextBlock Name="Estimate" DockPanel.Dock="Right" Style="{StaticResource Amount}" FontSize="24" Foreground="#116456"/>
+                    <TextBlock Text="实时预估" Style="{StaticResource Label}" Foreground="#116456"/>
+                    <TextBlock Text="本次运行 · 含接口测试" TextWrapping="Wrap" Margin="12,0,12,0" FontSize="12" Foreground="#426962"/>
+                </DockPanel>
+                <Grid Margin="0,6,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="78"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <TextBlock Text="语音转写" FontSize="13"/>
+                    <TextBlock Name="SpeechUsage" Grid.Column="1" Style="{StaticResource Note}" Margin="0,0,12,0"/>
+                    <TextBlock Name="SpeechCost" Grid.Column="2" Style="{StaticResource Cell}"/>
+                    <TextBlock Grid.Row="1" Text="文字翻译" FontSize="13"/>
+                    <TextBlock Name="TranslationUsage" Grid.Row="1" Grid.Column="1" Style="{StaticResource Note}" Margin="0,0,12,0"/>
+                    <TextBlock Name="TranslationCost" Grid.Row="1" Grid.Column="2" Style="{StaticResource Cell}"/>
+                </Grid>
+                <TextBlock Name="EstimateNote" Style="{StaticResource Note}" FontSize="12" Visibility="Collapsed" Margin="0,5,0,0"/>
+            </StackPanel>
+        </Border>
+        <Border Style="{StaticResource Card}" Padding="20,12">
+            <StackPanel>
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Name="Query" Content="查询账单" Tag="&#xE721;" Click="QueryClick"
+                            Style="{StaticResource Primary}" Margin="9,0,0,0"/>
+                    <StackPanel DockPanel.Dock="Right" Name="DateControls" Orientation="Horizontal">
+                        <Button Name="PreviousDay" Style="{StaticResource StepDay}" Content="&#xE76B;" Click="StepDayClick"
+                                ToolTip="前一天" AutomationProperties.Name="前一天"/>
+                        <DatePicker Name="BillDate" Width="142" Margin="5,0" Language="zh-CN" FirstDayOfWeek="Monday"
+                                    AutomationProperties.Name="结算日期" ToolTip="选择结算日期（北京时间）"
+                                    SelectedDateChanged="DateChanged" CalendarOpened="CalendarOpened">
+                            <DatePicker.Template>
+                                <ControlTemplate TargetType="DatePicker">
+                                    <Grid Name="PART_Root">
+                                        <Button Name="PART_Button" Content="" Background="White" AutomationProperties.Name="选择结算日期"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" IsHitTestVisible="False">
+                                            <TextBlock Style="{StaticResource Symbol}" Text="&#xE787;" FontSize="15"/>
+                                            <TextBlock Text="{Binding SelectedDate, RelativeSource={RelativeSource TemplatedParent}, StringFormat={}{0:yyyy-MM-dd}}"/>
+                                        </StackPanel>
+                                        <Popup Name="PART_Popup" Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
+                                               PlacementTarget="{Binding ElementName=PART_Root}"/>
+                                    </Grid>
+                                </ControlTemplate>
+                            </DatePicker.Template>
+                        </DatePicker>
+                        <Button Name="NextDay" Style="{StaticResource StepDay}" Content="&#xE76C;" Click="StepDayClick"
+                                ToolTip="后一天" AutomationProperties.Name="后一天"/>
+                    </StackPanel>
+                    <StackPanel>
+                        <TextBlock Text="云端日账单" Style="{StaticResource Label}"/>
+                        <TextBlock Name="KeyLabel" Style="{StaticResource Note}" FontSize="12" Text="未设置 Key ID"/>
+                    </StackPanel>
+                </DockPanel>
+                <Grid Name="Totals" Margin="0,15,0,0" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Border Background="#E4F6F1" CornerRadius="12" Padding="16,12">
+                        <StackPanel>
+                            <TextBlock Text="现金支出（元）" Foreground="#285D56" FontSize="13" ToolTip="分账中通过现金账户支付的金额"/>
+                            <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock Name="Cash" Style="{StaticResource Amount}" Foreground="#116456" Text="—"/>
+                            </Viewbox>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Background="#EBF2FA" CornerRadius="12" Padding="16,12">
+                        <StackPanel>
+                            <TextBlock Text="折后费用（元）" Foreground="#355A7C" FontSize="13" ToolTip="含现金、优惠券、赠送金和分成金等支付金额"/>
+                            <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock Name="Cost" Style="{StaticResource Amount}" Foreground="#235375" Text="—"/>
+                            </Viewbox>
+                        </StackPanel>
+                    </Border>
+                    <DockPanel Grid.Row="1" Margin="10,10,10,0">
+                        <TextBlock Style="{StaticResource Note}" Text="优惠券（元）"/>
+                        <TextBlock Name="Voucher" Style="{StaticResource Cell}"/>
+                    </DockPanel>
+                    <DockPanel Grid.Row="1" Grid.Column="2" Margin="10,10,10,0">
+                        <TextBlock Style="{StaticResource Note}" Text="赠送金（元）"/>
+                        <TextBlock Name="Incentive" Style="{StaticResource Cell}"/>
+                    </DockPanel>
+                </Grid>
+                <TextBlock Name="Status" Style="{StaticResource Note}" AutomationProperties.LiveSetting="Polite" Margin="0,9,0,0"/>
+            </StackPanel>
+        </Border>
+        <Border Style="{StaticResource Card}" Margin="0,12,0,0" Padding="20,12">
+            <StackPanel>
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Name="Edit" Content="配置" Click="EditClick" Margin="9,0,0,0"/>
+                    <Button DockPanel.Dock="Right" Content="费用中心" Tag="&#xE8A7;" Click="OpenConsole"
+                            ToolTip="打开腾讯云费用中心，进入「分账管理 → 分账账单」开通或查看分账"/>
+                    <TextBlock Text="查账设置" Style="{StaticResource Label}" Margin="0,0,12,0"/>
+                    <TextBlock Name="Saved" FontSize="13" Foreground="{StaticResource Accent}"/>
+                </DockPanel>
+                <StackPanel Name="Fields" Visibility="Collapsed">
+                    <TextBlock Style="{StaticResource Note}" Margin="0,7,0,8" Text="仅查日账单时需要开通分账。"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock Text="Key ID" Margin="0,0,0,8"/>
+                        <TextBox Name="KeyId" Grid.Column="1" AutomationProperties.Name="TokenHub Key ID" MaxLength="100" Margin="0,0,0,8"
+                                 ToolTip="以 ak- 开头的 Key ID，用于匹配分账资源。请勿填写 API 密钥"/>
+                        <TextBlock Grid.Row="1" Text="SecretId" Margin="0,0,0,8" ToolTip="查账专用 CAM 子用户的 SecretId（AKID 开头）"/>
+                        <PasswordBox Name="SecretId" Grid.Row="1" Grid.Column="1" AutomationProperties.Name="CAM SecretId" MaxLength="128" Margin="0,0,0,8"/>
+                        <TextBlock Grid.Row="2" Text="SecretKey" ToolTip="同一 CAM 子用户密钥对的 SecretKey"/>
+                        <PasswordBox Name="SecretKey" Grid.Row="2" Grid.Column="1" AutomationProperties.Name="CAM SecretKey" MaxLength="256"/>
+                    </Grid>
+                    <DockPanel Margin="0,8,0,0">
+                        <Button Name="CopyPolicy" DockPanel.Dock="Right" Content="复制只读策略" Click="CopyPolicyClick" Tag="&#xE8C8;"
+                                ToolTip="复制 CAM 自定义策略 JSON，将替换剪贴板内容" Margin="10,0,0,0"/>
+                        <TextBlock Style="{StaticResource Note}" FontSize="12" Text="使用 CAM 子用户的只读密钥，可查询账号分账。"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,8,0,0">
+                        <Button DockPanel.Dock="Right" Name="Save" Content="保存设置" Style="{StaticResource Primary}" Click="SaveClick" Margin="9,0,0,0"/>
+                        <Button DockPanel.Dock="Right" Name="Clear" Content="清除凭据" Click="ClearClick" ToolTip="只删除本机的查账凭据，保留 Key ID 和翻译密钥"/>
+                        <TextBlock Style="{StaticResource Note}" FontSize="12" Margin="0,0,10,0" Text="留空沿用已存凭据。"/>
+                    </DockPanel>
+                    <TextBlock Name="SettingError" Style="{StaticResource Note}" Foreground="Firebrick" Visibility="Collapsed" Margin="0,8,0,0"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

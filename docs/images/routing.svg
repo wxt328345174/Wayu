@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="374" viewBox="0 0 960 374" role="img" aria-labelledby="title desc">
+  <title id="title">只有队友聊天经过虚拟声卡</title>
+  <desc id="desc">在游戏的语音输出选 CABLE Input，Windows 侦听和瓦语队友声道都使用 CABLE Output。游戏音效直接送入耳机。</desc>
+  <defs>
+    <marker id="teal" orient="auto" markerWidth="8" markerHeight="8" refX="7" refY="4"><path d="M0 0 8 4 0 8Z" fill="#14757e"/></marker>
+    <marker id="gray" orient="auto" markerWidth="8" markerHeight="8" refX="7" refY="4"><path d="M0 0 8 4 0 8Z" fill="#657581"/></marker>
+  </defs>
+  <g font-family="Microsoft YaHei UI, Microsoft YaHei, PingFang SC, sans-serif" text-anchor="middle" fill="#193648">
+    <rect width="960" height="374" rx="24" fill="#f5f4ef"/>
+    <g font-size="17" font-weight="600" fill="#526673">
+      <text x="124" y="46">游戏内设置</text><text x="465" y="46">Windows 声音设置</text><text x="832" y="46">听到和看到</text>
+    </g>
+    <g fill="none" stroke-width="3" stroke-linejoin="round">
+      <path d="M212 106H733" stroke="#657581" marker-end="url(#gray)"/>
+      <g stroke="#14757e" marker-end="url(#teal)">
+        <path d="M211 266H265"/><path d="M435 266H491"/><path d="M662 266H733"/>
+        <path d="M576 223V180H694Q708 180 708 166V133H733"/>
+      </g>
+    </g>
+    <g fill="#fff" stroke="#deddd7">
+      <rect x="36" y="73" width="176" height="66" rx="14"/>
+      <rect x="36" y="223" width="176" height="86" rx="14"/>
+      <rect x="740" y="73" width="184" height="84" rx="14"/>
+    </g>
+    <g fill="#d9f4ee" stroke="#83cec4">
+      <rect x="272" y="223" width="162" height="86" rx="14"/>
+      <rect x="498" y="223" width="164" height="86" rx="14"/>
+    </g>
+    <rect x="740" y="223" width="184" height="86" rx="14" fill="#144555"/>
+    <g font-size="20" font-weight="600">
+      <text x="124" y="114">游戏音效</text><text x="124" y="259">语音聊天</text>
+      <text x="353" y="259">CABLE Input</text><text x="580" y="259">CABLE Output</text>
+      <text x="832" y="109">实际耳机</text><text x="832" y="259" fill="white">瓦语字幕</text>
+    </g>
+    <g font-size="16" fill="#436271">
+      <text x="124" y="286">只改这一项的输出</text><text x="353" y="286">播放端</text><text x="580" y="286">录制端</text>
+      <text x="832" y="135">音效和队友声音</text><text x="832" y="286" fill="#a0e6e1">队友声道</text>
+      <text x="458" y="93">保持默认输出</text><text x="585" y="169" fill="#116f7b">开启「侦听此设备」并选耳机</text>
+      <text x="480" y="348" fill="#116f7b">暂停瓦语后，耳机里仍然应该能听到队友。</text>
+    </g>
+  </g>
+</svg>

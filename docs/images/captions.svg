@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320" viewBox="0 0 960 320" role="img" aria-labelledby="title desc">
+  <title id="title">瓦语字幕布局示意</title>
+  <desc id="desc">常显最近三条，最新一条同时保留英文。按住 F1 展开至八条，按 F2 切换位置锁定。</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".65">
+      <stop stop-color="#f6f4eb"/><stop offset=".7" stop-color="#d9f5f5"/><stop offset="1" stop-color="#acdfe5"/>
+    </linearGradient>
+    <clipPath id="bounds"><rect width="960" height="320" rx="24"/></clipPath>
+  </defs>
+  <g font-family="Microsoft YaHei UI, Microsoft YaHei, PingFang SC, sans-serif" clip-path="url(#bounds)">
+    <rect width="960" height="320" fill="url(#sky)"/>
+    <circle cx="840" cy="94" r="51" fill="#ffdda0"/>
+    <path d="M540 209 694 125 731 143 799 120 913 149 960 125V320H540Z" fill="#94c9ce"/>
+    <path d="M570 233 703 170 817 204 924 152 960 166V320H570Z" fill="#79adb5"/>
+    <path d="M0 282Q135 229 331 269T736 222L960 191V320H0Z" fill="#4c909e"/>
+    <path d="M786 243 796 136H830L840 243Z" fill="#fffaf0"/>
+    <path d="m791 190 44 12 2 20-48-13Z" fill="#ea8e78"/>
+    <path d="M801 123h24v15h-24z" fill="#fef8df" stroke="#235765" stroke-width="4"/>
+    <path d="M790 123 813 106 836 123Z M787 136H839V142H787Z" fill="#235765"/>
+    <path d="M595 320Q659 243 770 238T960 215V320Z" fill="#255366"/>
+    <path d="m726 77 10 4 10-7m-62 27 7 2 7-5m35 17 7 3 8-5" stroke="#397987" fill="none" stroke-width="2.5" stroke-linecap="round"/>
+    <rect x="45" y="34" width="578" height="190" rx="16" fill="#142f40" fill-opacity=".93"/>
+    <path d="M66 87H600M66 139H600" stroke="#496373"/>
+    <g fill="white" font-size="21" font-weight="600">
+      <text x="68" y="68">队友</text><text x="150" y="68">等我一下</text>
+      <text x="68" y="120" fill="#91dfef">队友</text><text x="150" y="120" fill="#91dfef">我马上到</text>
+      <text x="68" y="174">队友</text><text x="150" y="174">这回合打得漂亮</text>
+    </g>
+    <text x="150" y="203" fill="#bed0db" font-size="17">Nice round!</text>
+    <text x="596" y="203" text-anchor="end" fill="#d5e4e8" font-size="14">瓦语</text>
+    <g fill="#fffefb"><rect x="45" y="244" width="225" height="47" rx="13"/><rect x="282" y="244" width="225" height="47" rx="13"/></g>
+    <g fill="#185868" font-size="17" font-weight="600">
+      <text x="65" y="274">按住 F1　回看最近 8 条</text><text x="303" y="274">按 F2　解锁或固定位置</text>
+    </g>
+    <text x="926" y="290" text-anchor="end" fill="#e0f2f2" font-size="15" letter-spacing="2">WAYU　·　字幕示意</text>
+  </g>
+</svg>
