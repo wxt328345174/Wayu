@@ -4,6 +4,8 @@
 
 **[下载安装版](https://github.com/wxt328345174/Wayu/releases/download/v0.2.0/Wayu-0.2.0-Setup.exe)**　·　[下载 ZIP](https://github.com/wxt328345174/Wayu/releases/download/v0.2.0/Wayu-0.2.0-win-x64.zip)　｜　**[使用说明](#使用说明)**　·　[安装和配置 API](docs/start.md)　·　[常见问题](docs/faq.md)　·　[更新记录](CHANGELOG.md)
 
+**QQ 交流群** `1109370057`（[入群二维码](support/codes/qq.png)）　｜　**抖音号** `84130924263`（瓦语 Wayu）
+
 适用于 Windows 11 x64。在[模型配置](docs/start.md#模型配置)里分别设置翻译和语音识别。默认使用腾讯云 TokenHub（广州），也可以选不同厂商。云服务使用你自己的 API 密钥，可能产生费用。
 
 ![字幕示例。平时显示最近三条，最新一条下方保留英文原话](docs/images/captions.svg)
