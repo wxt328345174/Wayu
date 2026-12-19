@@ -52,10 +52,15 @@ public partial class Calibration : Window
 {
     [DllImport("user32", SetLastError = true)]
     static extern bool SetWindowPos(nint handle, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32")]
+    static extern nint GetForegroundWindow();
+    [DllImport("user32")]
+    static extern bool SetForegroundWindow(nint handle);
 
     readonly int width, height;
     internal Region Selection { get; private set; }
     AreaDrag? drag;
+    bool activated;
 
     internal Calibration(int width, int height, Options options)
     {
@@ -64,19 +69,34 @@ public partial class Calibration : Window
         Selection = options.SizeMatches(width, height) && options.Chat is { } box && Valid(box)
             ? box : Options.ChatPreset(width, height);
         InitializeComponent();
+        Activated += (_, _) => activated = true;
         Deactivated += (_, _) => Dispatcher.BeginInvoke(() =>
         {
-            if (IsVisible && !IsActive) Close();
+            if (activated && IsVisible && !IsActive) Close();
         });
     }
 
-    // Store physical coordinates relative to the display where the box was drawn.
-    internal static (Region Box, int Width, int Height, string Device)? Pick(Window owner, Options options)
+    internal static Screen ResolveScreen(Window owner, bool fromHotkey)
     {
-        var screen = Screen.FromHandle(new WindowInteropHelper(owner).Handle);
+        var ownerHandle = new WindowInteropHelper(owner).Handle;
+        if (!fromHotkey) return Screen.FromHandle(ownerHandle);
+        nint foreground = GetForegroundWindow();
+        if (foreground != 0 && (owner.IsVisible || foreground != ownerHandle))
+            return Screen.FromHandle(foreground);
+        return Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+    }
+
+    // Store physical coordinates relative to the display where the box was drawn.
+    internal static (Region Box, int Width, int Height, string Device)? Pick(Window owner, Options options, bool fromHotkey = false)
+    {
+        var screen = ResolveScreen(owner, fromHotkey);
         var bounds = screen.Bounds;
-        var editor = new Calibration(bounds.Width, bounds.Height, options) { Owner = owner };
-        owner.Hide();
+        var editor = new Calibration(bounds.Width, bounds.Height, options);
+        if (!fromHotkey || owner.IsVisible)
+        {
+            editor.Owner = owner;
+            owner.Hide();
+        }
         if (!editor.ShowAt(bounds.X, bounds.Y)) return null;
         if (!Screen.AllScreens.Any(s => s.DeviceName == screen.DeviceName && s.Bounds == bounds))
             throw new InvalidOperationException();
@@ -86,12 +106,21 @@ public partial class Calibration : Window
     internal bool ShowAt(int x, int y)
     {
         var handle = new WindowInteropHelper(this).EnsureHandle();
-        if (!SetWindowPos(handle, -1, x, y, width, height, 0x10))
+        uint flags = ShowActivated ? 0u : 0x10u;
+        if (!SetWindowPos(handle, -1, x, y, width, height, flags))
         {
             int error = Marshal.GetLastWin32Error();
             Close();
             throw new Win32Exception(error);
         }
+        if (ShowActivated)
+            Loaded += (_, _) =>
+            {
+                if (!ShowActivated || !IsVisible) return;
+                SetForegroundWindow(handle);
+                Activate();
+                Keyboard.Focus(Surface);
+            };
         return ShowDialog() == true;
     }
 
@@ -108,6 +137,7 @@ public partial class Calibration : Window
     void RefreshBox()
     {
         if (Surface.ActualWidth <= 0 || Surface.ActualHeight <= 0) return;
+        Tools.MaxWidth = Math.Max(320, Surface.ActualWidth - 20);
         var b = Selection;
         var rect = new Rect(b.X / ScaleX, b.Y / ScaleY, b.Width / ScaleX, b.Height / ScaleY);
         ScreenMask.Rect = new Rect(Surface.RenderSize);
@@ -119,9 +149,55 @@ public partial class Calibration : Window
         Dimensions.Text = $"{b.Width} × {b.Height} 像素";
         bool valid = Valid(b);
         ApplyButton.IsEnabled = valid && drag == null;
-        Hint.Text = valid ? "框内移动 · 边角缩放 · 框外重画 · 方向键微调 · Esc 取消" :
+        Hint.Text = valid ? "框内移动 · 边角缩放 · 框外重画 · 方向键微调 · Enter 保存 · Esc 取消" :
             "请将宽度调至 90～1800 像素，高度调至 16～850 像素。";
         Tools.VerticalAlignment = rect.Top >= Surface.ActualHeight - rect.Bottom ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        PositionDiagram(rect);
+    }
+
+    void PositionDiagram(Rect rect)
+    {
+        double surfaceW = Surface.ActualWidth, surfaceH = Surface.ActualHeight;
+        double toolsH = Tools.ActualHeight > 0 ? Tools.ActualHeight : Tools.DesiredSize.Height;
+        bool toolsTop = Tools.VerticalAlignment == VerticalAlignment.Top;
+        double safeTop = toolsTop ? toolsH + 26 : 12;
+        double safeBottom = toolsTop ? surfaceH - 12 : surfaceH - toolsH - 26;
+
+        // Collapsed elements return DesiredSize (0,0) in WPF; make Hidden while measuring.
+        DiagramCard.Visibility = Visibility.Hidden;
+        DiagramCard.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double dw = DiagramCard.DesiredSize.Width, dh = DiagramCard.DesiredSize.Height;
+        if (dw <= 0 || dh <= 0 || safeBottom - safeTop < dh || surfaceW < dw + 24)
+        {
+            DiagramCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        double maxLeft = surfaceW - dw - 12;
+        double maxTop = safeBottom - dh;
+        var avoid = Rect.Inflate(rect, 12, 12);
+
+        double bottomAligned = Math.Clamp(rect.Bottom - dh, safeTop, maxTop);
+        (double Left, double Top)[] candidates =
+        [
+            (Math.Clamp(rect.Right + 20, 12, maxLeft), bottomAligned),
+            (Math.Clamp(surfaceW - dw - 16, 12, maxLeft), safeTop),
+            (Math.Clamp(rect.Left - dw - 20, 12, maxLeft), bottomAligned),
+            (16, safeTop)
+        ];
+
+        foreach (var (left, top) in candidates)
+        {
+            var box = new Rect(left, top, dw, dh);
+            if (!box.IntersectsWith(avoid))
+            {
+                Canvas.SetLeft(DiagramCard, left);
+                Canvas.SetTop(DiagramCard, top);
+                DiagramCard.Visibility = Visibility.Visible;
+                return;
+            }
+        }
+        DiagramCard.Visibility = Visibility.Collapsed;
     }
 
     Grip Hit(int x, int y) => AreaDrag.Hit(Selection, x, y, (int)Math.Ceiling(7 * ScaleX));

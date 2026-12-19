@@ -24,6 +24,8 @@ public sealed record Options
     public DateTimeOffset? LastUpdateCheck { get; set; }
     public const int DefaultPauseKey = 0x72; // F3
     public int PauseKey { get; set; } = DefaultPauseKey;
+    public const int DefaultAreaKey = 0x73; // F4
+    public int AreaKey { get; set; } = DefaultAreaKey;
     public string ChatDisplay { get; set; } = "";
     public int ScreenW { get; set; }
     public int ScreenH { get; set; }

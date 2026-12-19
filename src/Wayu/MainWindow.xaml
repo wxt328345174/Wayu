@@ -403,6 +403,7 @@
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                       </Grid.RowDefinitions>
                       <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal">
@@ -438,6 +439,11 @@
                                 Style="{StaticResource KeyPicker}" SelectionChanged="OptionChanged" Margin="0,10,0,0"
                                 IsEnabled="{Binding IsEnabled, ElementName=Sources}" ToolTip="开启中译英后，按住说中文，松开复制英文。默认 Mouse4。"/>
                       <TextBlock Grid.Row="6" Grid.Column="3" Name="DictationKeyHint" Style="{StaticResource KeyWarning}"/>
+                      <TextBlock Grid.Row="7" Text="框选区域" Foreground="{StaticResource InkSecondary}" Margin="0,10,0,0"/>
+                      <ComboBox Grid.Row="7" Grid.Column="1" Name="AreaButton" AutomationProperties.Name="全局框选聊天区域快捷键"
+                                Style="{StaticResource KeyPicker}" SelectionChanged="ChangeAreaKey" Margin="0,10,0,0"
+                                ToolTip="按一次直接框选当前屏幕聊天区域，游戏内和托盘状态均有效。选择「不绑定」关闭。"/>
+                      <TextBlock Grid.Row="8" Grid.Column="1" Name="AreaKeyHint" Style="{StaticResource KeyWarning}"/>
                     </Grid>
                   </Border>
                   <StackPanel IsEnabled="{Binding IsEnabled, ElementName=Sources}">
@@ -454,7 +460,7 @@
                           <Button DockPanel.Dock="Right" Name="ResetArea" Content="恢复预设" Click="UsePreset" Margin="8,0,0,0"
                                   ToolTip="使用主屏左下角默认区域，随分辨率缩放"/>
                           <Button DockPanel.Dock="Right" Name="SelectArea" Style="{StaticResource Primary}" Tag="&#xE9A6;"
-                                  Content="在屏幕上框选" ToolTip="在瓦语所在屏幕框住频道、昵称和正文，避开输入框。" Click="EditChatArea" Margin="8,0,0,0"/>
+                                  Content="在屏幕上框选" ToolTip="框住频道、昵称和正文，避开右侧滚动条和底部待输入行。" Click="EditChatArea" Margin="8,0,0,0"/>
                           <Border Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource AccentSoftBorder}" BorderThickness="1"
                                   CornerRadius="5" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Center">
                             <TextBlock Name="ChatLabel" Foreground="{StaticResource AccentInk}" FontSize="12.5" FontWeight="Medium" TextWrapping="Wrap"/>

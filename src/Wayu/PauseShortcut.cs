@@ -4,10 +4,11 @@ using System.Windows.Interop;
 namespace Wayu;
 
 // Register only the chosen system shortcut. The window handle survives Hide() and minimization.
-internal sealed class PauseShortcut(Func<int, int, int, bool> register, Action<int> unregister, Action toggle) : IDisposable
+internal sealed class PauseShortcut(Func<int, int, int, bool> register, Action<int> unregister, Action toggle, int idBase = 0) : IDisposable
 {
     const int HotkeyMessage = 0x312, NoRepeat = 0x4000, ControlShift = 6;
-    const int Chord = 0x100;
+    const int Chord = 0x100, SlotSpan = 0x4000;
+    internal const int AreaIdBase = SlotSpan;
     public static readonly TalkKey[] Choices = [
         new(0, "不绑定"),
         .. Enumerable.Range(1, 11).Select(n => new TalkKey(0x6F + n, $"F{n}")),
@@ -17,26 +18,32 @@ internal sealed class PauseShortcut(Func<int, int, int, bool> register, Action<i
     [DllImport("user32")] static extern bool UnregisterHotKey(nint window, int id);
 
     HwndSource? source;
-    int id, current;
-    public static PauseShortcut Attach(HwndSource window, Action toggle)
+    readonly int slotBase = idBase;
+    int id = idBase, current;
+    public static PauseShortcut Attach(HwndSource window, Action toggle, int idBase = 0)
     {
         var result = new PauseShortcut((id, flags, key) => RegisterHotKey(window.Handle, id, flags, key),
-            id => UnregisterHotKey(window.Handle, id), toggle) { source = window };
+            id => UnregisterHotKey(window.Handle, id), toggle, idBase) { source = window };
         window.AddHook(result.Receive);
         return result;
     }
 
-    public static string Conflict(Options options)
+    static string ConflictFor(int key, Options options, bool isArea)
     {
-        int key = options.PauseKey;
         if (key == 0) return "";
         bool Matches(int other) => other == (key & 255) || (key & Chord) != 0 && other is 0xA2 or 0xA3;
         if (Matches(options.PushToTalk)) return "与开麦键冲突";
         if (Matches(options.DictationKey)) return "与中译英键冲突";
         if (options.HistoryEnabled && Matches(options.HistoryKey)) return "与回看键冲突";
         if (Matches(options.LockKey)) return "与锁定键冲突";
+        if (isArea ? options.PauseKey != 0 && options.PauseKey == key : options.AreaKey != 0 && options.AreaKey == key)
+            return isArea ? "与启停键冲突" : "与框选键冲突";
         return "";
     }
+
+    public static string Conflict(Options options) => ConflictFor(options.PauseKey, options, isArea: false);
+
+    public static string AreaConflict(Options options) => ConflictFor(options.AreaKey, options, isArea: true);
 
     public bool Bind(int code)
     {
@@ -45,7 +52,7 @@ internal sealed class PauseShortcut(Func<int, int, int, bool> register, Action<i
         current = 0;
         if (code == 0) return true;
         if (!Choices.Any(k => k.Code == code)) return false;
-        id = id % 0xBFFF + 1;
+        id = slotBase + (id - slotBase) % SlotSpan + 1;
         int flags = NoRepeat | ((code & Chord) == 0 ? 0 : ControlShift);
         if (!register(id, flags, code & 255)) return false;
         current = code;

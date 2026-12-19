@@ -20,7 +20,7 @@ public partial class MainWindow : Window
     readonly LogScope appLog;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     bool ready, closing, refreshing, pickingArea;
-    PauseShortcut? pauseShortcut;
+    PauseShortcut? pauseShortcut, areaShortcut;
     SupportWindow? support;
     readonly SupportFiles supportFiles;
     string? sidebarGroup;
@@ -40,7 +40,8 @@ public partial class MainWindow : Window
     internal Action OpenMicPrivacySettings { get; init; } = AudioChoice.OpenMicrophonePrivacySettings;
     internal Func<int, bool> CaptionKeyHeld { get; init; } = TalkKey.Held;
     internal Func<LiveSession, CancellationToken, Task> RunSession { get; init; } = (session, _) => session.RunAsync();
-    internal Func<Window, Options, (Region Box, int Width, int Height, string Device)?> PickChatArea { get; init; } = Calibration.Pick;
+    internal Func<Window, Options, (Region Box, int Width, int Height, string Device)?> PickChatArea { get; init; } = (owner, options) => Calibration.Pick(owner, options);
+    internal Func<Window, Options, (Region Box, int Width, int Height, string Device)?>? PickChatAreaFromHotkey { get; init; }
     public MainWindow() : this(Options.Load(), options => options.Save(), new Vault(), log: App.Log)
     {
         ContentRendered += CheckOnFirstRender;
@@ -48,6 +49,7 @@ public partial class MainWindow : Window
         {
             var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)!;
             AttachPauseShortcut(PauseShortcut.Attach(source, ToggleTranslation));
+            AttachAreaShortcut(PauseShortcut.Attach(source, TriggerAreaSelection, PauseShortcut.AreaIdBase));
         };
     }
     internal MainWindow(Options settings, Action<Options> save, IModelVault vault,
@@ -93,6 +95,9 @@ public partial class MainWindow : Window
         PauseButton.ItemsSource = PauseShortcut.Choices;
         PauseButton.SelectedItem = PauseShortcut.Choices.FirstOrDefault(k => k.Code == settings.PauseKey) ?? PauseShortcut.Choices[0];
         settings.PauseKey = ((TalkKey)PauseButton.SelectedItem).Code;
+        AreaButton.ItemsSource = PauseShortcut.Choices;
+        AreaButton.SelectedItem = PauseShortcut.Choices.FirstOrDefault(k => k.Code == settings.AreaKey) ?? PauseShortcut.Choices[0];
+        settings.AreaKey = ((TalkKey)AreaButton.SelectedItem).Code;
         TalkKey[] lockKeys = [new(0, "不绑定"), .. TalkKey.CaptionChoices];
         LockButton.ItemsSource = lockKeys;
         var defaultLockKey = lockKeys.Single(k => k.Code == Options.DefaultLockKey);
@@ -175,6 +180,7 @@ public partial class MainWindow : Window
         TranslationCard.Detach();
         SpeechCard.Detach();
         pauseShortcut?.Dispose();
+        areaShortcut?.Dispose();
         updateLifetime.Cancel();
         updateLifetime.Dispose();
         Application.Current.SessionEnding -= SessionEnding;
@@ -234,6 +240,11 @@ public partial class MainWindow : Window
         pauseShortcut = shortcut;
         RefreshPauseBinding();
     }
+    internal void AttachAreaShortcut(PauseShortcut shortcut)
+    {
+        areaShortcut = shortcut;
+        RefreshAreaBinding();
+    }
     void ChangePauseKey(object sender, SelectionChangedEventArgs e)
     {
         if (!ready || PauseButton.SelectedItem is not TalkKey key) return;
@@ -246,6 +257,18 @@ public partial class MainWindow : Window
         ready = true;
         RefreshPauseBinding();
     }
+    void ChangeAreaKey(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || AreaButton.SelectedItem is not TalkKey key) return;
+        int previous = settings.AreaKey;
+        settings.AreaKey = key.Code;
+        if (Persist()) return;
+        settings.AreaKey = previous;
+        ready = false;
+        AreaButton.SelectedItem = PauseShortcut.Choices.Single(k => k.Code == previous);
+        ready = true;
+        RefreshAreaBinding();
+    }
     void RefreshPauseBinding()
     {
         string conflict = PauseShortcut.Conflict(settings);
@@ -256,6 +279,16 @@ public partial class MainWindow : Window
         RefreshPauseWarning();
         StartButton.ToolTip = conflict == "" && settings.PauseKey != 0
             ? $"全局快捷键  ·  {((TalkKey)PauseButton.SelectedItem).Label}" : null;
+    }
+    void RefreshAreaBinding()
+    {
+        string conflict = PauseShortcut.AreaConflict(settings);
+        if (areaShortcut?.Bind(conflict == "" ? settings.AreaKey : 0) == false)
+            conflict = "已被占用";
+        AreaKeyHint.Text = conflict;
+        const string guide = "框住频道、昵称和正文，避开右侧滚动条和底部待输入行";
+        SelectArea.ToolTip = conflict == "" && settings.AreaKey != 0
+            ? $"全局快捷键  ·  {((TalkKey)AreaButton.SelectedItem).Label}（{guide}）" : $"{guide}。";
     }
     void RefreshPauseWarning() => PauseWarning.Visibility =
         Home.Visibility == Visibility.Visible && PauseHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -746,6 +779,7 @@ public partial class MainWindow : Window
         HistoryButton.IsEnabled = settings.HistoryEnabled;
         HistoryHint.Text = HistoryKeyInUse ? "与录音键冲突" : "";
         RefreshPauseBinding();
+        RefreshAreaBinding();
         PreviewHint.Text = !settings.HistoryEnabled || HistoryKeyInUse ? "最近 3 条 · 仅最新一条显示英文" :
             historyOpen ? "最近 8 条 · 松开收起" : $"最近 3 条 · 按住 {((TalkKey)HistoryButton.SelectedItem).Label} 回看 8 条";
     }
@@ -896,11 +930,32 @@ public partial class MainWindow : Window
     void EditChatArea(object sender, RoutedEventArgs e)
     {
         if (closing || running != null || pickingArea) return;
+        _ = PickAreaAsync(fromHotkey: false);
+    }
+
+    internal void TriggerAreaSelection()
+    {
+        if (closing || pickingArea || stopping is { IsCompleted: false }) return;
+        _ = PickAreaAsync(fromHotkey: true);
+    }
+
+    async Task PickAreaAsync(bool fromHotkey)
+    {
         pickingArea = true;
+        bool wasRunning = fromHotkey && running != null;
         bool visible = IsVisible;
         try
         {
-            var selected = PickChatArea(this, settings);
+            if (wasRunning)
+            {
+                await StopAsync();
+                if (closing) return;
+            }
+            var selected = fromHotkey
+                ? (PickChatAreaFromHotkey != null
+                    ? PickChatAreaFromHotkey(this, settings)
+                    : Calibration.Pick(this, settings, fromHotkey: true))
+                : PickChatArea(this, settings);
             if (closing) return;
             if (selected is { } area) SaveChatArea(area.Box, area.Width, area.Height, area.Device);
             else Feedback.Text = "已取消框选，聊天区域未更改。";
@@ -914,6 +969,7 @@ public partial class MainWindow : Window
         {
             pickingArea = false;
             if (!closing && visible && !IsVisible) { Show(); Activate(); }
+            if (!closing && wasRunning) ToggleTranslation();
         }
     }
 

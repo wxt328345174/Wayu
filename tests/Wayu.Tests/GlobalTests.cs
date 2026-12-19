@@ -10,6 +10,7 @@ public class GlobalTests
     {
         var options = JsonSerializer.Deserialize<Options>("{}")!;
         Assert.Equal(0x72, options.PauseKey);
+        Assert.Equal(0x73, options.AreaKey);
         var screen = new CaptureScreen("two", -2560, -400, 2560, 1440);
         Assert.Equal(new Region(0, 1104, 556, 336), screen.Resolve(options));
         var box = new Region(120, 120, 420, 220);
@@ -37,6 +38,9 @@ public class GlobalTests
         Assert.Contains("回看", PauseShortcut.Conflict(options with { HistoryKey = 0xA2 }));
         Assert.Empty(PauseShortcut.Conflict(options with { HistoryKey = 0xA2, HistoryEnabled = false }));
         Assert.Contains("锁定", PauseShortcut.Conflict(options with { LockKey = 'P' }));
+        Assert.Contains("框选", PauseShortcut.Conflict(options with { AreaKey = chord }));
+        Assert.Contains("启停", PauseShortcut.AreaConflict(options with { AreaKey = chord }));
+        Assert.Empty(PauseShortcut.AreaConflict(new Options { AreaKey = 0x100 | 'R' }));
         Assert.Distinct(PauseShortcut.Choices.Select(k => k.Code));
         List<(int, int, int)> binds = [];
         List<int> released = [];
@@ -51,6 +55,14 @@ public class GlobalTests
             Assert.True(binding.Bind(Options.DefaultPauseKey));
         }
         Assert.Equal(new[] { 1, 2 }, released);
+        List<int> areaIds = [];
+        using (var areaBinding = new PauseShortcut((id, _, _) => { areaIds.Add(id); return true; },
+            _ => { }, () => Assert.Fail(), PauseShortcut.AreaIdBase))
+        {
+            Assert.True(areaBinding.Bind(Options.DefaultAreaKey));
+            Assert.True(areaBinding.Bind(0x74));
+        }
+        Assert.Equal(new[] { PauseShortcut.AreaIdBase + 1, PauseShortcut.AreaIdBase + 2 }, areaIds);
     }
 
     [Fact]

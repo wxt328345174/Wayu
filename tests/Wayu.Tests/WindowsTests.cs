@@ -81,9 +81,10 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
             Assert.True(preset.TextEnabled && preset.TeamVoiceEnabled && preset.SelfVoiceEnabled && preset.DictationEnabled);
             Assert.True(preset.AutoCheckUpdates && preset.Locked && preset.HistoryEnabled);
             Assert.False(preset.SupportCollapsed);
-            Assert.Equal((0x72, 0x71, 0x70, (int)'V', 5),
-                (preset.PauseKey, preset.LockKey, preset.HistoryKey, preset.PushToTalk, preset.DictationKey));
+            Assert.Equal((0x72, 0x73, 0x71, 0x70, (int)'V', 5),
+                (preset.PauseKey, preset.AreaKey, preset.LockKey, preset.HistoryKey, preset.PushToTalk, preset.DictationKey));
             Assert.Empty(PauseShortcut.Conflict(preset));
+            Assert.Empty(PauseShortcut.AreaConflict(preset));
             Assert.True(TalkKey.CanDictate(preset));
             Assert.Equal((18d, "#808080", 15), (preset.Font, preset.CaptionBackground, preset.BackgroundOpacity));
             Assert.Equal("hy-mt3-lite", preset.Model);
@@ -883,8 +884,39 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
             Assert.Equal((32, 500), editor.Pixel(editor.Opening.Rect.TopLeft));
             Assert.Equal((492, 666), editor.Pixel(editor.Opening.Rect.BottomRight));
             Assert.True(editor.Tools.ActualWidth <= width);
+            Assert.Contains("右侧滚动条", editor.Guide.Text);
+            Assert.Contains("待输入行", editor.Guide.Text);
+            string diagram = string.Concat(editor.DiagramText.Inlines
+                .OfType<System.Windows.Documents.Run>().Select(r => r.Text));
+            Assert.Contains("排除滚动条", diagram);
+            Assert.Contains("排除输入框", diagram);
+            if (width >= 1024)
+            {
+                Assert.Equal(Visibility.Visible, editor.DiagramCard.Visibility);
+                var cardRect = new Rect(Canvas.GetLeft(editor.DiagramCard), Canvas.GetTop(editor.DiagramCard),
+                    editor.DiagramCard.ActualWidth, editor.DiagramCard.ActualHeight);
+                Assert.True(cardRect.Left >= 0 && cardRect.Top >= 0 && cardRect.Right <= width && cardRect.Bottom <= height);
+                Assert.False(cardRect.IntersectsWith(editor.Opening.Rect));
+            }
+            else if (editor.DiagramCard.Visibility == Visibility.Visible)
+            {
+                var cardRect = new Rect(Canvas.GetLeft(editor.DiagramCard), Canvas.GetTop(editor.DiagramCard),
+                    editor.DiagramCard.ActualWidth, editor.DiagramCard.ActualHeight);
+                Assert.True(cardRect.Left >= 0 && cardRect.Top >= 0 && cardRect.Right <= width && cardRect.Bottom <= height);
+                Assert.False(cardRect.IntersectsWith(editor.Opening.Rect));
+            }
         }
         editor.Close();
+        // When the saved box fills almost the entire screen, the diagram hides to avoid covering the selection.
+        var fullScreenOptions = new Options();
+        fullScreenOptions.Apply(new Region(0, 0, 1280, 720), 1280, 720);
+        var fullEditor = new Calibration(1280, 720, fullScreenOptions);
+        RenderPanel((Grid)fullEditor.Content, 1024, 576, "ChatSelectionFull");
+        Assert.True(fullEditor.Tools.ActualWidth <= 1024);
+        Assert.Equal(Visibility.Collapsed, fullEditor.DiagramCard.Visibility);
+        fullEditor.Close();
+        // Verify area hotkey binding, conflict checks, tray behavior, and auto-pause/resume while running.
+        CheckAreaShortcutFlow(writer, syntheticSupport);
         var other = new Calibration(1920, 1080, existing);
         Assert.Equal(Options.ChatPreset(1920, 1080), other.Selection);
         Assert.Equal(ChatFixture.Chat, existing.Chat);
@@ -1439,6 +1471,82 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Assert.False(window.IsVisible);
         window.RestoreFromTray();
         Bind(Options.DefaultPauseKey);
+    }
+
+    static void CheckAreaShortcutFlow(LogWriter writer, SupportFiles? syntheticSupport)
+    {
+        var areaOptions = new Options();
+        int areaId = 0, areaRegistered = 0, areaModifiers = 0, pickedCount = 0, sessionStarts = 0;
+        var areaWindow = new MainWindow(areaOptions, _ => { }, new MemoryVault(), () => [], new(writer), supportFiles: syntheticSupport)
+        {
+            PickChatAreaFromHotkey = (_, _) =>
+            {
+                pickedCount++;
+                return (ChatFixture.Chat, 1280, 720, "display-hotkey");
+            },
+            RunSession = async (_, ct) =>
+            {
+                Interlocked.Increment(ref sessionStarts);
+                try { await Task.Delay(Timeout.Infinite, ct); } catch (OperationCanceledException) { }
+            }
+        };
+        var areaBinding = new PauseShortcut((next, flags, code) =>
+        {
+            if (code == 0x79) return false;
+            (areaId, areaRegistered, areaModifiers) = (next, code, flags);
+            return true;
+        }, _ => areaRegistered = 0, areaWindow.TriggerAreaSelection, PauseShortcut.AreaIdBase);
+        areaWindow.AttachAreaShortcut(areaBinding);
+        Assert.Equal(Options.DefaultAreaKey, areaRegistered);
+        Assert.Equal(0x4000, areaModifiers);
+        Assert.True(areaId > PauseShortcut.AreaIdBase);
+        Assert.Contains("F4", Assert.IsType<string>(areaWindow.SelectArea.ToolTip));
+        Assert.Contains("右侧滚动条", Assert.IsType<string>(areaWindow.SelectArea.ToolTip));
+        Assert.Contains("待输入行", Assert.IsType<string>(areaWindow.SelectArea.ToolTip));
+
+        void BindArea(int key) => areaWindow.AreaButton.SelectedItem = PauseShortcut.Choices.Single(k => k.Code == key);
+        BindArea(Options.DefaultPauseKey);
+        Assert.Equal(0, areaRegistered);
+        Assert.Contains("启停键冲突", areaWindow.AreaKeyHint.Text);
+        Assert.Contains("框选键冲突", areaWindow.PauseHint.Text);
+        BindArea(0x79);
+        Assert.Contains("占用", areaWindow.AreaKeyHint.Text);
+        BindArea(Options.DefaultAreaKey);
+        Assert.Empty(areaWindow.AreaKeyHint.Text);
+        Assert.Empty(areaWindow.PauseHint.Text);
+
+        // Paused & hidden (tray) state: hotkey picks the area without showing main window or starting translation.
+        areaWindow.Hide();
+        areaWindow.TriggerAreaSelection();
+        WaitFor(() => pickedCount == 1 && areaOptions.Chat == ChatFixture.Chat);
+        Assert.False(areaWindow.IsVisible);
+        Assert.Equal("display-hotkey", areaOptions.ChatDisplay);
+        Assert.Equal("开始翻译", areaWindow.StartButton.Content);
+        Assert.Equal(0, Volatile.Read(ref sessionStarts));
+
+        // Running state: hotkey pauses, applies new area, and automatically resumes translation.
+        areaWindow.ToggleTranslation();
+        WaitFor(() => Volatile.Read(ref sessionStarts) == 1 && (string)areaWindow.StartButton.Content == "暂停翻译");
+        areaWindow.TriggerAreaSelection();
+        WaitFor(() => pickedCount == 2 && Volatile.Read(ref sessionStarts) == 2 && (string)areaWindow.StartButton.Content == "暂停翻译");
+        Assert.False(areaWindow.IsVisible);
+        areaWindow.ToggleTranslation();
+        WaitUntilStopped(areaWindow);
+        areaWindow.Close();
+
+        static void WaitFor(Func<bool> condition)
+        {
+            var deadline = Environment.TickCount64 + 5000;
+            while (!condition())
+            {
+                if (Environment.TickCount64 > deadline) throw new TimeoutException("Timed out waiting for condition.");
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Background,
+                    new Action(() => frame.Continue = false));
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+            }
+        }
     }
 
     static void CheckSupport(string folder)

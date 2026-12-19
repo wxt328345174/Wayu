@@ -16,7 +16,7 @@
     </Window.Resources>
     <Grid ClipToBounds="True">
         <!-- Keep the selection hit-testable on a layered window without capturing the desktop. -->
-        <Canvas Name="Surface" Background="#01000000" Cursor="Cross" SizeChanged="SurfaceResized"
+        <Canvas Name="Surface" Background="#01000000" Cursor="Cross" Focusable="True" SizeChanged="SurfaceResized"
                 MouseLeftButtonDown="Start" MouseMove="Move" MouseLeftButtonUp="End" LostMouseCapture="CaptureLost">
             <Path Fill="#8A0E1B26" IsHitTestVisible="False">
                 <Path.Data>
@@ -37,9 +37,17 @@
                 <Border Style="{StaticResource Grip}" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
                 <Border Style="{StaticResource Grip}" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
             </Grid>
+            <Border Name="DiagramCard" IsHitTestVisible="False" Visibility="Collapsed"
+                    Background="#E6101D28" BorderBrush="#662EE6D0" BorderThickness="1" CornerRadius="8" Padding="14,10">
+                <StackPanel>
+                    <TextBlock Text="框选示意" FontSize="11.5" FontWeight="SemiBold" Foreground="#8DECE1" Margin="0,0,0,6"/>
+                    <TextBlock Name="DiagramText" FontFamily="NSimSun, SimSun, Consolas" FontSize="13" LineHeight="19"
+                               TextOptions.TextFormattingMode="Ideal" Foreground="#E8F4F8" xml:space="preserve"><Run Foreground="#2EE6D0">┌─────────────┐</Run><LineBreak/><Run Foreground="#2EE6D0">│</Run><Run> [队伍] Jett：go A        </Run><Run Foreground="#2EE6D0">│</Run><Run Foreground="#FFB86C">  ┃</Run><LineBreak/><Run Foreground="#2EE6D0">│</Run><Run> [队伍] Sage：wait        </Run><Run Foreground="#2EE6D0">│</Run><Run Foreground="#FFB86C">  ┃</Run><LineBreak/><Run Foreground="#2EE6D0">│</Run><Run> [全体] Omen：nice        </Run><Run Foreground="#2EE6D0">│</Run><Run Foreground="#FFB86C">  ┃</Run><LineBreak/><Run Foreground="#2EE6D0">│</Run><Run> [队伍] Reyna：one mid    </Run><Run Foreground="#2EE6D0">│</Run><Run Foreground="#FFB86C">  ┃</Run><LineBreak/><Run Foreground="#2EE6D0">└─────────────┘</Run><LineBreak/><Run Foreground="#FFB86C">                                ↑</Run><LineBreak/><Run Foreground="#FFB86C">                           排除滚动条</Run><LineBreak/><Run Foreground="#9FB3C4">  [队伍] 输入消息... │</Run><Run Foreground="#FFB86C">       ← 排除输入框</Run></TextBlock>
+                </StackPanel>
+            </Border>
         </Canvas>
         <Border Name="Tools" Style="{StaticResource Card}" CornerRadius="10" HorizontalAlignment="Center" VerticalAlignment="Top"
-                Margin="10,16" Padding="16,11" UseLayoutRounding="True">
+                Margin="10,16" Padding="16,11" UseLayoutRounding="True" SizeChanged="SurfaceResized">
             <Border.Effect><DropShadowEffect Color="#091E28" BlurRadius="20" ShadowDepth="4" Opacity="0.28"/></Border.Effect>
             <DockPanel>
                 <Button DockPanel.Dock="Right" Name="ApplyButton" Content="保存选区" Style="{StaticResource Primary}"
@@ -56,7 +64,10 @@
                             <TextBlock Name="Dimensions" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentInk}"/>
                         </Border>
                     </WrapPanel>
-                    <TextBlock Style="{StaticResource Note}" FontSize="12" Margin="0,4,0,0" Name="Hint"/>
+                    <TextBlock Name="Guide" FontSize="12" FontWeight="Medium" Foreground="{StaticResource AccentInk}"
+                               TextWrapping="Wrap" Margin="0,5,0,0"
+                               Text="框住频道、昵称和聊天正文 · 避开右侧滚动条 · 避开底部待输入行"/>
+                    <TextBlock Style="{StaticResource Note}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0" Name="Hint"/>
                 </StackPanel>
             </DockPanel>
         </Border>
