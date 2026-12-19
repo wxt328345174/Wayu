@@ -65,9 +65,15 @@ internal sealed class SileroModel : IDisposable
             samples.AsSpan(^64).CopyTo(samples);
             for (int i = 0; i < frame.Length; i++) samples[64 + i] = frame[i] / 32768f;
             using var outputs = session.Run(feed);
-            var next = (DenseTensor<float>)outputs.First(x => x.Name == "stateN").AsTensor<float>();
+            DisposableNamedOnnxValue? stateN = null, output = null;
+            foreach (var item in outputs)
+            {
+                if (item.Name == "stateN") stateN = item;
+                else if (item.Name == "output") output = item;
+            }
+            var next = (DenseTensor<float>)(stateN ?? throw new InvalidOperationException()).AsTensor<float>();
             next.Buffer.Span.CopyTo(state);
-            return outputs.First(x => x.Name == "output").AsTensor<float>().GetValue(0);
+            return (output ?? throw new InvalidOperationException()).AsTensor<float>().GetValue(0);
         }
 
         public void Reset()

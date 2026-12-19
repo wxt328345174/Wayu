@@ -47,5 +47,6 @@ TestResults/
 .env*
 secrets.*
 settings.json
-settings.json.tmp
+settings.json.*
+settings.*.json
 *.key

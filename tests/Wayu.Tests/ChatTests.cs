@@ -1,7 +1,104 @@
+using System.Net.Http;
+
 namespace Wayu.Tests;
 
 public class ChatTests
 {
+    [Fact]
+    public async Task ColoredSelfDeduplicatesAcrossChannelsWhileTranslationIsPending()
+    {
+        using var handler = new DeferredChat();
+        using var http = new HttpClient(handler);
+        using var cancellation = new CancellationTokenSource();
+        var completed = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new LiveSession(new(), new ModelServices("test-key", client: http),
+            message => completed.TrySetResult(message), _ => {}, Assert.Fail, cancellation.Token);
+        var tracker = new ChatTracker();
+        const string body = "older";
+        void Scan(long at, params OcrRow[] rows) =>
+            session.AcceptScan(tracker, rows.Length, ChatParser.Parse(rows), at);
+        Scan(0, new OcrRow("(队伍) 我: " + body, Ink: new(ChatHeader.Team, Self: true)));
+        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        try
+        {
+            var corrected = Assert.Single(ChatParser.Parse(new OcrRow[] {
+                new("(全體) 找: " + body, Ink: new(ChatHeader.Team, Self: true))
+            }));
+            Assert.Equal("找", corrected.Speaker);
+            Assert.Equal("全體", corrected.Channel);
+            Assert.True(corrected.IsSelf(null));
+            Scan(10, new OcrRow("", Ink: new(ChatHeader.Broadcast)));
+            Scan(20, new OcrRow("(全體) 找: " + body, Ink: new(ChatHeader.Team, Self: true)));
+            Scan(30, new OcrRow("(队伍) 我: " + body, Ink: new(ChatHeader.Team)));
+            Assert.Equal(1, session.ChatRows);
+            Assert.Equal(1, session.Translator.Stats.Calls);
+            handler.Complete.TrySetResult();
+            var displayed = await completed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.True(displayed.FromSelf);
+            Assert.Equal("我", displayed.Speaker);
+            Assert.Equal(body, displayed.Original);
+            Assert.Equal("队伍", displayed.Channel);
+        }
+        finally { handler.Complete.TrySetResult(); }
+    }
+
+    [Fact]
+    public void ColorCannotOverrideAnExplicitChannelOrConflictingRiotId()
+    {
+        var rows = ChatParser.Parse(new OcrRow[]
+        {
+            new("(全體) 找: stand by", Ink: new(ChatHeader.Team, Self: true)),
+            new("(私聊) Nova#456（角色甲）: stand by", Ink: new(ChatHeader.All, Self: true)),
+            new("(新频道) Peer: hold", Ink: new(ChatHeader.All)),
+            new("Planet: hold", Ink: new(ChatHeader.All))
+        });
+        Assert.Equal(4, rows.Count);
+        Assert.Equal("全體", rows[0].Channel);
+        Assert.True(rows[0].IsSelf("Nova#123"));
+        Assert.Equal("私聊", rows[1].Channel);
+        Assert.False(rows[1].IsSelf("Nova#123"));
+        Assert.Equal("新频道", rows[2].Channel);
+        Assert.False(rows[2].IsSelf("Nova#123"));
+        Assert.Equal("全体", ChatLine.NormalizeChannel(rows[3].Channel));
+    }
+
+    [Fact]
+    public void ColorFilteredBlankHeaderBlocksWhiteContinuations()
+    {
+        var rows = ChatParser.Parse(new OcrRow[]
+        {
+            new("(隊伍) 角色甲: we are"),
+            new("rotating now", Ink: new(ChatHeader.Unknown, BodyOnly: true)),
+            new("", Ink: new(ChatHeader.Broadcast)),
+            new("this must not append", Ink: new(ChatHeader.Unknown, BodyOnly: true)),
+            new("", Ink: new(ChatHeader.System)),
+            new("this must not append either", Ink: new(ChatHeader.Unknown, BodyOnly: true)),
+            new("", Ink: new(ChatHeader.Party)),
+            new("nor should party continuation", Ink: new(ChatHeader.Unknown, BodyOnly: true)),
+            new("(队伍) 角色乙: go B")
+        });
+        Assert.Equal(new[] { "we are rotating now", "go B" },
+            rows.Where(row => row.Eligible).Select(row => row.Body));
+    }
+
+    [Fact]
+    public void ColorHintsDoNotCollapseDifferentPlayersOrChannelsInSharedTranslationCache()
+    {
+        using var api = new OfflineChatStub();
+        List<Message> messages = [];
+        var session = new LiveSession(new(),api.Services,messages.Add,_=>{},Assert.Fail,default);
+        var tracker = new ChatTracker();
+        void Scan(long time, string text, ChatHeader header) => session.AcceptScan(tracker,1,
+            ChatParser.Parse(new OcrRow[] { new(text, Ink: new(header)) }),time);
+        Scan(0, "(队伍) Player1: go B", ChatHeader.Team);
+        Scan(100, "(队伍) Player2: go B", ChatHeader.Team);
+        Scan(200, "(全体玩家) Player1: go B", ChatHeader.All);
+        Assert.Equal(new[] {"Player1", "Player2", "Player1"}, messages.Select(m=>m.Speaker));
+        Assert.Equal(new[] {"队伍", "队伍", "全体玩家"}, messages.Select(m=>m.Channel));
+        Assert.All(messages, m => Assert.False(m.FromSelf));
+        Assert.Single(api.Prompts);
+    }
+
     [Theory]
     [InlineData("藍 雲", "藍雲", true)]
     [InlineData("藍 雲", "蓝云", false)]
@@ -10,6 +107,11 @@ public class ChatTests
     [InlineData("Nova#AB12", "Nova", true)]
     [InlineData("Nova#AB12", "nova＃ab12", true)]
     [InlineData("Nova#AB12", "Nova#CD34", false)]
+    [InlineData("Nova #AB12 （角色甲）", "nova#AB12", true)]
+    [InlineData("Nova#AB12(角色甲)", "nova#999", false)]
+    [InlineData("Nova (角色甲)", "nova#AB12", true)]
+    [InlineData("You", "you", true)]
+    [InlineData("Me", "ME", true)]
     [InlineData("Nova2", "Nova", false)]
     [InlineData("No", "Nova", false)]
     [InlineData("Other", "Nova", false)]
@@ -24,6 +126,8 @@ public class ChatTests
 
     [Theory]
     [InlineData("我", true)]
+    [InlineData("You", false)]
+    [InlineData("Me", false)]
     [InlineData("我 （聖祈）", true)]
     [InlineData("我(Sage)", true)]
     [InlineData("我 ( 聖 祈 )", true)]
@@ -43,62 +147,182 @@ public class ChatTests
     [Theory]
     [InlineData("")]
     [InlineData("Nova")]
-    public void AgentLabelNeedsNoNicknameAndIgnoredChineseStillAnchorsRepeats(string nickname)
+    public void AgentLabelNeedsNoNicknameAndChineseStillAnchorsRepeats(string nickname)
     {
+        using var api = new OfflineChatStub();
         List<Message> messages = [];
-        var session = new LiveSession(new() { ChatNickname = nickname }, new(""), messages.Add,
+        var session = new LiveSession(new() { ChatNickname = nickname }, api.Services, messages.Add,
             _ => { }, Assert.Fail, default);
         var tracker = new ChatTracker();
         const string mine = "（隊伍）我 （聖祈）：wait";
-        const string skipped = "（隊伍）我 （聖祈）：對面在繞後";
-        var first = ChatParser.Parse(["今天", "（群組）Nova：wait", mine, skipped, "隊伍："]);
-        session.AcceptScan(tracker, 5, first, 10);
-        session.AcceptScan(tracker, 2, ChatParser.Parse([skipped, mine]), 20);
-        session.AcceptScan(tracker, 2, ChatParser.Parse([skipped, mine]), 30);
+        const string chinese = "（隊伍）我 （聖祈）：對面在繞後";
+        var first = ChatParser.Parse(["今天", "（群組）Nova：ignored party", "（密語）Nova：wait", mine, chinese, "隊伍："]);
+        session.AcceptScan(tracker, 1, [first[0]], 10);
+        session.AcceptScan(tracker, 2, first.Take(2).ToArray(), 10);
+        session.AcceptScan(tracker, 3, first.Take(3).ToArray(), 10);
+        session.AcceptScan(tracker, 6, first, 10);
+        session.AcceptScan(tracker, 2, ChatParser.Parse([chinese, mine]), 20);
+        session.AcceptScan(tracker, 2, ChatParser.Parse([chinese, mine]), 30);
 
-        Assert.Equal(new[] { nickname == "Nova", true, true }, messages.Select(m => m.FromSelf));
-        Assert.Equal(new long[] { 10, 10, 20 }, messages.Select(m => m.At));
-        Assert.All(messages, m => Assert.Equal("wait", m.Original));
-        Assert.Equal(0, session.Translator.Stats.Calls);
+        Assert.Equal(nickname == "Nova" ? new[] { true, true } : new[] { false, true, true }, messages.Select(m => m.FromSelf));
+        Assert.Equal(nickname == "Nova" ? new long[] { 10, 10 } : new long[] { 10, 10, 10 }, messages.Select(m => m.At));
+        Assert.Equal(nickname == "Nova" ? new[] { "wait", "對面在繞後" } : new[] { "wait", "wait", "對面在繞後" }, messages.Select(m => m.Original));
+        Assert.Equal(1, session.Translator.Stats.Calls);
     }
 
     [Fact]
     public void OwnAndOtherPlayersCanSendIdenticalMessagesWithoutChangingAlignment()
     {
+        using var api = new OfflineChatStub();
         List<Message> messages = [];
-        var session = new LiveSession(new() { ChatNickname = "Nova" }, new(""), messages.Add,
+        var session = new LiveSession(new() { ChatNickname = "Nova" }, api.Services, messages.Add,
             _ => { }, Assert.Fail, default);
         var tracker = new ChatTracker();
         var rows = ChatParser.Parse(["(隊伍) NOVA: go B", "(隊伍) Nova2: go B", "(隊伍) NOVA: go B"]);
+        session.AcceptScan(tracker, 1, [rows[0]], 10);
+        session.AcceptScan(tracker, 2, rows.Take(2).ToArray(), 10);
         session.AcceptScan(tracker, 3, rows, 10);
         session.AcceptScan(tracker, 3, rows, 20);
         session.AcceptScan(tracker, 4, [.. rows, rows[0]], 30);
         Assert.Equal("NOVA", rows[0].Speaker);
-        Assert.Equal(new[] { "我", "Nova2", "我", "我" }, messages.Select(m => m.Speaker));
-        Assert.Equal(new[] { true, false, true, true }, messages.Select(m => m.FromSelf));
-        Assert.All(messages, m => Assert.Equal("去 B 点", m.Translation));
-        Assert.Equal(0, session.Translator.Stats.Calls);
+        Assert.Equal(new[] { "我", "Nova2" }, messages.Select(m => m.Speaker));
+        Assert.Equal(new[] { true, false }, messages.Select(m => m.FromSelf));
+        Assert.All(messages, m => Assert.Equal(OfflineChatStub.Translation, m.Translation));
+        Assert.Equal(1, session.Translator.Stats.Calls);
+    }
+
+    [Fact]
+    public void CanonicalSelfIsUsedForTailAndNeighborBeforeDispatch()
+    {
+        using var api = new OfflineChatStub();
+        List<Message> messages = [];
+        var session = new LiveSession(new() { ChatNickname = "Nova＃AB12" }, api.Services, messages.Add,
+            _ => { }, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        void Scan(long at, params string[] raw) => session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw), at);
+        var first = Assert.Single(ChatParser.Parse(["(隊伍) Ｎｏｖａ #ab12: wait"]));
+        session.AcceptScan(tracker, 1, [first], 0);
+        Scan(220);
+        Scan(440, "(廣播) 提示", "(队伍) 我（聖祈）: wait");
+        Assert.Single(messages);
+        Assert.True(messages[0].FromSelf);
+        Assert.NotEqual("我", first.Speaker);
+        Assert.Single(api.Prompts);
+        Scan(660, "(队伍) 我 （角色甲）: wait", "(队伍) Sage: go B", "(廣播) note");
+        Scan(880, "(全體) Ｎｏｖａ#AB12（角色甲）: wait"); // Previously stored as the neighbor, not the tail.
+        Scan(1100, "(隊伍) Sage: go B");
+        Assert.Equal(new[] {"wait","go B"}, messages.Select(m => m.Original));
+        Assert.Equal(2, api.Prompts.Count);
+    }
+
+    [Theory]
+    [InlineData("Nova#AB12", "(隊伍) Nova#CD34: wait")]
+    [InlineData(null, "(隊伍) Nova#AB12: wait")]
+    [InlineData(null, "(隊伍) You: wait")]
+    [InlineData(null, "(隊伍) Me: wait")]
+    [InlineData("Nova#AB12", "(隊伍) Nova2: wait")]
+    public void DifferentTagOrUnsetNicknameDoesNotMergeWithSelf(string? nickname, string peer)
+    {
+        using var api = new OfflineChatStub();
+        List<Message> messages = [];
+        var session = new LiveSession(new() { ChatNickname = nickname ?? "" }, api.Services, messages.Add,
+            _ => { }, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        session.AcceptScan(tracker, 1, ChatParser.Parse(["(队伍) 我: wait"]), 0);
+        session.AcceptScan(tracker, 1, ChatParser.Parse([peer]), 220);
+        Assert.Equal(new[] {true, false}, messages.Select(m => m.FromSelf));
+        Assert.Single(api.Prompts);
+    }
+
+    [Fact]
+    public void CacheReuseDoesNotCrossMatchChannelsOrReplaceCaptionIdentity()
+    {
+        using var api = new OfflineChatStub();
+        List<Message> messages = [];
+        var session = new LiveSession(new() { ChatNickname = "Nova" }, api.Services, messages.Add,
+            _ => { }, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        void Scan(long at, params string[] raw) => session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw), at);
+        Scan(0, "(密語) NOVA: Nova, wait");
+        Assert.Single(messages);
+        Scan(220, "(隊伍) 我: Nova, wait");
+        Scan(330, "(全體玩家) Nova（角色甲）: Nova, wait");
+        Scan(440, "(队伍) Other: Nova, wait");
+        Scan(490, "(隊伍) Peer: Nova, wait");
+        Scan(550, "(所有玩家) Other: Nova, wait");
+        Scan(600, "(全體) Other: Nova, wait");
+        Scan(660, "(All) Other: Nova, wait");
+        Assert.Equal(new[] {true,false,false,false,false}, messages.Select(m => m.FromSelf));
+        Assert.Equal(new[] {"密語","队伍","隊伍","所有玩家","ALL"}, messages.Select(m => m.Channel));
+        Assert.Equal(new long[] {0,440,490,550,660}, messages.Select(m => m.At));
+        Assert.Equal(OfflineChatStub.Prompt + "\nNova, wait", Assert.Single(api.Prompts));
+    }
+
+    [Fact]
+    public async Task OutOfOrderMockTranslationKeepsChannelAndOriginalCaptionTime()
+    {
+        using var handler = new DeferredChat();
+        using var http = new HttpClient(handler);
+        Timeline timeline = new();
+        List<Message> displayed = [];
+        var translator = new Translator(new ModelServices("test-key", client: http), message =>
+        {
+            displayed.Add(message);
+            timeline.Add(message);
+        }, Assert.Fail, default);
+        Task older = translator.ChatAsync(new("All", "First", "older"), 10);
+        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await translator.ChatAsync(new("Team", "Second", "newer"), 20);
+        handler.Complete.TrySetResult();
+        await older.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.Equal(new[] { "newer", "older" }, displayed.Select(m => m.Original));
+        var rows = timeline.Recent(3);
+        Assert.Equal(new[] {"older","newer"}, rows.Select(row => row.Message.Original));
+        Assert.Equal(new[] {"All","Team"}, rows.Select(row => row.Message.Channel));
+        Assert.Null(rows[0].Secondary);
+        Assert.Equal("newer", rows[1].Secondary);
+    }
+
+    sealed class DeferredChat : HttpMessageHandler
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Complete { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if ((await request.Content!.ReadAsStringAsync(token)).Contains("older",StringComparison.Ordinal))
+            {
+                Started.TrySetResult();
+                await Complete.Task.WaitAsync(token);
+            }
+            return new HttpResponseMessage
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new { choices = new[]
+                    { new { message = new { content = OfflineChatStub.Translation } } } })
+            };
+        }
     }
 
     [Theory]
     [InlineData("（隊伍）聖祈：go B", "go B", ActionKind.Translate)]
-    [InlineData("（群組）玩家123：wait for me", "wait for me", ActionKind.Translate)]
-    [InlineData("(群组) 我: 對面在繞後", "對面在繞後", ActionKind.Ignore)]
+    [InlineData("（密語）玩家123：wait for me", "wait for me", ActionKind.Translate)]
     [InlineData("(新頻道) 玩家: wait", "wait", ActionKind.Translate)]
     [InlineData("[Squad 2] Player Name: all: wait", "all: wait", ActionKind.Translate)]
     [InlineData("〈臨時〉廣播: go B", "go B", ActionKind.Translate)]
     [InlineData("(All) Another: Hello", "Hello", ActionKind.Translate)]
     [InlineData("（全體）我：wait", "wait", ActionKind.Translate)]
-    [InlineData("【系統】System: disconnected", "disconnected", ActionKind.Translate)]
+    [InlineData("【队伍】System: 系统有问题", "系统有问题", ActionKind.ShowOriginal)]
     [InlineData("(密語) 玩家: go B", "go B", ActionKind.Translate)]
     [InlineData("[Private] Player: broadcast", "broadcast", ActionKind.Translate)]
+    [InlineData("[Broadcast] Player: wait", "wait", ActionKind.Translate)]
+    [InlineData("[System] Player: wait", "wait", ActionKind.Translate)]
     [InlineData("[Team] Mia: Don't rotate", "Don't rotate", ActionKind.Translate)]
-    [InlineData("【隊伍】聖祈：對面在繞後", "對面在繞後", ActionKind.Ignore)]
-    [InlineData("(队伍) Sage: 等一下", "等一下", ActionKind.Ignore)]
-    [InlineData("(隊伍) 小明: 别 peek，等我", "别 peek,等我", ActionKind.Ignore)]
-    [InlineData("(隊伍) A: 對面在 B", "對面在 B", ActionKind.Ignore)]
-    [InlineData("(隊伍) A: wait 𠮷", "wait 𠮷", ActionKind.Ignore)]
-    [InlineData("(Team) Skye: 123", "123", ActionKind.Ignore)]
+    [InlineData("【隊伍】聖祈：對面在繞後", "對面在繞後", ActionKind.ShowOriginal)]
+    [InlineData("(队伍) Sage: 等一下", "等一下", ActionKind.ShowOriginal)]
+    [InlineData("(隊伍) 小明: 别 peek，等我", "别 peek,等我", ActionKind.ShowOriginal)]
+    [InlineData("(隊伍) A: 對面在 B", "對面在 B", ActionKind.ShowOriginal)]
+    [InlineData("(隊伍) A: wait 𠮷", "wait 𠮷", ActionKind.ShowOriginal)]
+    [InlineData("(Team) Skye: 123", "123", ActionKind.ShowOriginal)]
     public void ClassifiesBodyOnly(string raw, string body, ActionKind expected)
     {
         var row = Assert.Single(ChatParser.Parse([raw]));
@@ -111,7 +335,10 @@ public class ChatTests
     [InlineData("(廣播) 我為隊友購買了裝備")]
     [InlineData("(广播) 我为队友购买了装备")]
     [InlineData("(廣播) 玩家: wait")]
-    [InlineData("[Broadcast] Player: wait")]
+    [InlineData("(群組) 玩家123: wait for me")]
+    [InlineData("(群组) 我: 對面在繞後")]
+    [InlineData("【系統】我（角色甲）: wait")]
+    [InlineData("[系统] Other: wait")]
     [InlineData("群組：note: wait")]
     [InlineData("群组 : note: wait")]
     [InlineData("任意頻道：note: wait")]
@@ -129,144 +356,110 @@ public class ChatTests
         var rows = ChatParser.Parse([first, excluded]);
         Assert.Equal(2, rows.Count);
         Assert.Single(tracker.Advance(rows));
-        Assert.Single(tracker.Advance(ChatParser.Parse([excluded, first])));
+        Assert.Empty(tracker.Advance(ChatParser.Parse([excluded, first])));
         Assert.Empty(tracker.Advance(ChatParser.Parse([excluded, first])));
     }
     [Fact]
-    public async Task PartyCalloutSurvivesOcrSpacingAndIgnoresInputLine()
+    public async Task PrivateCalloutSurvivesOcrSpacingAndIgnoresInputLine()
     {
         var tracker = new ChatTracker();
-        var rows = ChatParser.Parse(["今天", "(群組)玩家123:goB", "群組："]);
+        var rows = ChatParser.Parse(["今天", "(密語)玩家123:goB", "群組："]);
         var line = Assert.Single(tracker.Advance(rows));
-        Assert.Equal("群組", line.Channel);
+        Assert.Equal("密語", line.Channel);
         Assert.Equal("玩家123", line.Speaker);
         List<Message> result = [];
-        var translator = new Translator(new ModelServices(""), result.Add, Assert.Fail, default);
+        using var api = new OfflineChatStub();
+        var translator = new Translator(api.Services, result.Add, Assert.Fail, default);
         await translator.ChatAsync(line, 1);
-        Assert.Equal("去 B 点", Assert.Single(result).Chinese);
-        Assert.Equal(0, translator.Stats.Calls);
+        Assert.Equal(OfflineChatStub.Translation, Assert.Single(result).Chinese);
+        Assert.Equal(1, translator.Stats.Calls);
+        Assert.Equal(OfflineChatStub.Prompt + "\n" + line.Body, Assert.Single(api.Prompts));
 
-        const string spaced = "(群组) 玩家123: go B";
+        const string spaced = "(密语) 玩家123: go B";
         Assert.Empty(tracker.Advance(ChatParser.Parse([spaced, "群組：note: wait"])));
-        Assert.Single(tracker.Advance(ChatParser.Parse([spaced, spaced])));
-    }
-    [Theory]
-    [InlineData("GoA!", "Go A")]
-    [InlineData("goC", "go C")]
-    [InlineData("gob", "gob")]
-    [InlineData("goBack", "goBack")]
-    public void OnlySplitStandaloneSiteCallouts(string body, string expected)
-    {
-        Assert.Equal(expected, Lexicon.Key(body));
+        Assert.Empty(tracker.Advance(ChatParser.Parse([spaced, spaced])));
     }
     [Fact]
     public async Task OwnTextFollowsTheSamePolicy()
     {
-        var rows = ChatParser.Parse(["(隊伍) 我：go B", "[Team] You: wait", "(队伍) 我: 好的", "(隊伍) 我: 别 peek", "(廣播) 我發出訊息"]);
+        var rows = ChatParser.Parse(["(隊伍) 我：go B", "[隊伍] 我（角色甲）: wait", "(队伍) 我: 好的", "(隊伍) 我: 别 peek", "(廣播) 我發出訊息"]);
         List<Message> result = [];
-        var t = new Translator(new ModelServices(""), result.Add, Assert.Fail, default);
-        foreach (var line in new ChatTracker().Advance(rows)) await t.ChatAsync(line, 1);
-        Assert.Equal(new[] { "去 B 点", "等等" }, result.Select(m => m.Chinese));
+        using var api = new OfflineChatStub();
+        var t = new Translator(api.Services, result.Add, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        foreach (var row in rows)
+            foreach (var line in tracker.Advance([row])) await t.ChatAsync(line, 1);
+        Assert.Equal(new[] { OfflineChatStub.Translation, OfflineChatStub.Translation, "好的", "别 peek" }, result.Select(m => m.Chinese));
+        Assert.Equal(2, t.Stats.Calls);
+        var original = result.Skip(2).ToArray();
+        Assert.All(original, m =>
+        {
+            Assert.True(m.OriginalOnly);
+            Assert.Equal(m.Original, new Caption(m, true).Primary);
+            Assert.Null(new Caption(m, true).Secondary);
+            Assert.Equal(m.Original, new Caption(m, false).Primary);
+        });
         Assert.Equal("我", result[0].Speaker);
     }
     [Fact]
-    public void TenFramesRealRepeatAndReopening()
+    public void ThirtyThousandSyntheticScansKeepExactlyTheExpectedOrderAndCount()
     {
         var tracker = new ChatTracker();
-        string first = "(隊伍) 聖祈: go B", next = "(隊伍) 蘇法: wait";
-        ChatLine[] Add(params string[] lines) => tracker.Advance(ChatParser.Parse(lines)).ToArray();
-        Assert.Single(Add(first));
-        for (int i = 0; i < 9; i++) Assert.Empty(Add(first));
-        Assert.Single(Add(first, first));
-        Assert.Empty(Add());
-        Assert.Empty(Add(first, first));
-        Assert.Single(Add(first, first, next));
-        Assert.Single(Add(first, next, first));
-        Assert.Empty(Add(next, first));
-        Assert.Empty(Add(first, next, first));
-        Assert.Single(Add(first, next, first, "(隊伍) 蘇法: go B"));
-    }
-    [Fact]
-    public void TogglingDisjointFragmentsDoesNotReplayHistory()
-    {
-        var tracker = new ChatTracker();
-        ChatLine[] Scan(params string[] bodies) => tracker.Advance(
-            bodies.Select(body => new ChatLine("群组", "玩家", body)).ToArray()).ToArray();
-
-        Assert.Equal(3, Scan("go A", "wait", "go B").Length);
-        Assert.Single(Scan("watch flank"));
-        for (int i = 0; i < 10; i++)
+        ChatLine before = new("队伍","Fixture","S00000"), latest = before with { Body="S00001" };
+        Assert.Same(latest,Assert.Single(tracker.Advance([before,latest],0,out _)));
+        long at = 0;
+        int added = 0;
+        for(int i=0;i<6000;i++)
         {
-            Assert.Empty(Scan("go A"));
-            Assert.Empty(Scan());
-            Assert.Empty(Scan("watch flank"));
-            Assert.Empty(Scan("wait", "go B"));
+            var next = latest with {Body=$"S{i+2:D5}"};
+            Assert.Empty(tracker.Advance([],at+=220,out _));
+            Assert.Empty(tracker.Advance([before],at+=220,out _));
+            Assert.Empty(tracker.Advance([before,latest],at+=220,out _));
+            var actual=tracker.Advance([before,latest,next],at+=220,out var match);
+            Assert.Same(next,Assert.Single(actual));
+            Assert.Equal(i + 3,match.Retained);
+            added+=actual.Length;
+            Assert.Empty(tracker.Advance([before,latest,next],at+=220,out _));
+            (before,latest)=(latest,next);
         }
-        Assert.Empty(Scan("go A", "wait", "go B", "watch flank"));
-        Assert.Equal("go A", Assert.Single(Scan("go B", "watch flank", "go A")).Body);
-        Assert.Single(Scan("watch flank", "go A", "go A"));
+        Assert.Equal(6000,added);
     }
 
+    static ChatLine Team(string body) => new("Team", "Mia", body);
+
     [Fact]
-    public void AlternatingSingleRowCropsStayQuietUntilAnotherOccurrenceAppears()
+    public void IsolatedEqualTailDoesNotCreateAnotherSubtitleOrTranslation()
     {
+        using var handler = new ChatTranslationStub();
+        using var http = new HttpClient(handler);
+        var displayed = new List<Message>();
+        var session = new LiveSession(new(), new ModelServices("test-key", client: http), displayed.Add,
+            _ => { }, Assert.Fail, default);
         var tracker = new ChatTracker();
-        var a = new ChatLine("群组", "玩家", "go B");
-        var b = new ChatLine("群组", "玩家", "wait");
-        Assert.Single(tracker.Advance([a]));
-        Assert.Single(tracker.Advance([b]));
-        for (int i = 0; i < 6; i++)
+        var a = Team("we should stick together");
+        session.AcceptScan(tracker, 1, [a], 0);
+        session.AcceptScan(tracker, 0, [], 250);
+        session.AcceptScan(tracker, 1, [a], 500);
+        session.AcceptScan(tracker, 2, [a, a], 750);
+        session.AcceptScan(tracker, 2, [a, a], 1000);
+        Assert.Single(displayed);
+
+        Assert.All(displayed, m => Assert.Equal("一起走", m.Translation));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    sealed class ChatTranslationStub : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
-            Assert.Empty(tracker.Advance([a]));
-            Assert.Empty(tracker.Advance([b]));
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new { choices = new[]
+                    { new { message = new { content = "一起走" } } } })
+            });
         }
-        Assert.Empty(tracker.Advance([a, b]));
-        Assert.Single(tracker.Advance([b, a]));
-        Assert.Single(tracker.Advance([a, b]));
-        Assert.Single(tracker.Advance([b, b]));
-        Assert.Single(tracker.Advance([b, b with { Speaker = "队友" }]));
-    }
-
-    [Fact]
-    public void RestoredHistoryWithANewTailOnlyAddsTheTail()
-    {
-        var tracker = new ChatTracker();
-        var a = new ChatLine("群组", "甲", "go B");
-        var b = new ChatLine("群组", "乙", "wait");
-        var c = new ChatLine("群组", "甲", "watch flank");
-        var d = new ChatLine("群组", "乙", "go C");
-        Assert.Equal(3, tracker.Advance([a, b, c]).Count());
-        Assert.Single(tracker.Advance([d]));
-        Assert.Equal(b, Assert.Single(tracker.Advance([a, b, c, b])));
-        Assert.Empty(tracker.Advance([d]));
-        Assert.Empty(tracker.Advance([a, b, c, b]));
-    }
-
-    [Fact]
-    public void ExpandingHistoryKeepsTheMostRecentMatchedRow()
-    {
-        var tracker = new ChatTracker();
-        var a = new ChatLine("群组", "甲", "go B");
-        var b = new ChatLine("群组", "乙", "wait");
-        var c = new ChatLine("群组", "甲", "watch flank");
-        var d = new ChatLine("群组", "乙", "go C");
-        Assert.Equal(3, tracker.Advance([a, b, c]).Count());
-        Assert.Equal(d, Assert.Single(tracker.Advance([c, d])));
-        Assert.Equal(a, Assert.Single(tracker.Advance([a, b, c, d, a])));
-    }
-
-    [Fact]
-    public void ChangingOneTailRowDoesNotReplayTheUnchangedPrefix()
-    {
-        var tracker = new ChatTracker();
-        var a = new ChatLine("群组", "甲", "wait");
-        var b = new ChatLine("群组", "乙", "go A");
-        var c = b with { Body = "go B" };
-        Assert.Equal(2, tracker.Advance([a, b]).Count());
-        Assert.Equal(c, Assert.Single(tracker.Advance([a, c])));
-        Assert.Empty(tracker.Advance([a, b]));
-        Assert.Empty(tracker.Advance([a, c]));
-        Assert.Equal(b, Assert.Single(tracker.Advance([a, c, b])));
     }
 
     [Fact]
@@ -275,6 +468,26 @@ public class ChatTests
         var rows = ChatParser.Parse(["(隊伍) 聖祈: They are", "rotating B", "(广播) 发出提示"]);
         Assert.Equal("They are rotating B", Assert.Single(new ChatTracker().Advance(rows)).Body);
     }
+    [Fact]
+    public void ChineseSystemBroadcastAndPartyHeadersStopWrappingWithoutSending()
+    {
+        var raw = new[] { "（隊伍）甲: 系统有问题", "（系統）我（角色甲）: 请留意", "第一条折行",
+            "【廣播】我: 买了装备", "第二条折行", "(系统) System: maintenance", "third line",
+            "(广播) 提示", "第四条折行", "（群組）火奂411: hello", "第五条折行",
+            "(群组) 我: wait", "sixth line", "（全体玩家）乙: 收到" };
+        var valid = ChatParser.Parse(raw).Where(row => row.Eligible).ToArray();
+        Assert.Equal(new[] { "系统有问题", "收到" }, valid.Select(row => row.Body));
+        using var api = new OfflineChatStub();
+        List<Message> messages = [];
+        var session = new LiveSession(new(), api.Services, messages.Add, _ => {}, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        session.AcceptScan(tracker, 1, ChatParser.Parse(raw[..1]), 0);
+        session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw[..^1]), 50);
+        session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw), 100);
+        Assert.Equal(new[] { "系统有问题", "收到" }, messages.Select(m => m.Original));
+        Assert.Empty(api.Prompts);
+    }
+
     [Fact]
     public void LatestThreeCaptionsKeepRepostsAndIgnoreLateOlderResults()
     {
@@ -331,19 +544,70 @@ public class ChatTests
     public async Task HundredSyntheticChatEvents()
     {
         var rows = new List<Message>();
-        var tx = new Translator(new ModelServices(""), rows.Add, _ => Assert.Fail(), default);
+        using var api = new OfflineChatStub();
+        var tx = new Translator(api.Services, rows.Add, _ => Assert.Fail(), default);
         var tracker = new ChatTracker();
         var buffer = new List<string>();
         for (int i = 0; i < 100; i++)
         {
             string text = i switch { < 40 => "go B", < 60 => "對面在繞後", < 75 => "对面在绕后", < 90 => "等等 go", _ => "wait" };
-            buffer.Add($"({(i < 90 ? "全部" : "廣播")}) 玩家{i}: {text}");
+            buffer.Add($"({(i < 90 ? "全体" : "廣播")}) 玩家{i}: {text}");
             if (buffer.Count > 5) buffer.RemoveAt(0);
             foreach (var line in tracker.Advance(ChatParser.Parse(buffer))) await tx.ChatAsync(line, i);
         }
-        Assert.Equal(40, rows.Count);
-        Assert.Equal(Enumerable.Range(0, 40).Select(x => (long)x), rows.Select(x => x.At));
-        Assert.All(rows, r => Assert.Equal("去 B 点", r.Chinese));
-        Assert.Equal(0, tx.Stats.Calls);
+        Assert.Equal(90, rows.Count);
+        Assert.Equal(Enumerable.Range(0, 90).Select(x => (long)x), rows.Select(x => x.At));
+        Assert.All(rows.Take(40), r => Assert.Equal(OfflineChatStub.Translation, r.Chinese));
+        Assert.Equal(Enumerable.Repeat("對面在繞後", 20).Concat(Enumerable.Repeat("对面在绕后", 15))
+            .Concat(Enumerable.Repeat("等等 go", 15)), rows.Skip(40).Select(r => r.Chinese));
+        Assert.All(rows.Skip(40), r => Assert.True(r.OriginalOnly));
+        Assert.Equal(1, tx.Stats.Calls);
+    }
+
+    [Fact]
+    public async Task TeamInkAllChatCarriesTeamColorWhileEnemyAllStaysRed()
+    {
+        var messages = new List<Message>();
+        using var api = new OfflineChatStub();
+        var tx = new Translator(api.Services, messages.Add, _ => Assert.Fail(), default);
+        var parsed = ChatParser.Parse(new OcrRow[]
+        {
+            new("(所有玩家) 瑟符: GGWP", Ink: new(ChatHeader.All)),
+            new("(所有玩家) 菲德: G", Ink: new(ChatHeader.Team))
+        });
+        Assert.Equal(2, parsed.Count);
+        Assert.False(parsed[0].ColorTeam);
+        Assert.True(parsed[1].ColorTeam);
+        foreach (var line in parsed) await tx.ChatAsync(line, 1);
+        Assert.Equal(2, messages.Count);
+        Assert.Equal("所有玩家", messages[0].Channel);
+        Assert.False(messages[0].TeamColor);
+        Assert.Equal("所有玩家", messages[1].Channel);
+        Assert.True(messages[1].TeamColor);
+    }
+}
+
+internal sealed class OfflineChatStub : HttpMessageHandler
+{
+    internal const string Prompt = "将以下 VALORANT 游戏交流内容翻译成简体中文，保留原意和语气，只输出简短自然的译文。";
+    internal const string Translation = "模拟译文";
+    readonly HttpClient client;
+    internal readonly List<string> Prompts = [];
+    internal OfflineChatStub() => client = new(this, disposeHandler: false);
+    internal ModelServices Services => new("chat-test-only", client: client);
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        using var data = System.Text.Json.JsonDocument.Parse(request.Content!.ReadAsStringAsync(token).GetAwaiter().GetResult());
+        Prompts.Add(data.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!);
+        return Task.FromResult(new HttpResponseMessage
+        {
+            Content = System.Net.Http.Json.JsonContent.Create(new { choices = new[]
+                { new { message = new { content = Translation } } } })
+        });
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) client.Dispose();
+        base.Dispose(disposing);
     }
 }

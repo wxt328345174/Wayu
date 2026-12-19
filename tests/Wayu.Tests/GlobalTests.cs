@@ -11,7 +11,7 @@ public class GlobalTests
         var options = JsonSerializer.Deserialize<Options>("{}")!;
         Assert.Equal(0x72, options.PauseKey);
         var screen = new CaptureScreen("two", -2560, -400, 2560, 1440);
-        Assert.Equal(new Region(16, 1104, 633, 324), screen.Resolve(options));
+        Assert.Equal(new Region(0, 1104, 556, 336), screen.Resolve(options));
         var box = new Region(120, 120, 420, 220);
         options.Apply(box, screen.Width, screen.Height, screen.Device);
         options.PauseKey = 0;
@@ -64,7 +64,7 @@ public class GlobalTests
         var seen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var states = new List<string>();
         var frames = new List<(CaptureScreen, Region)>();
-        int queries = 0, lanes = 0;
+        int queries = 0, lanes = 0, opened = 0, disposed = 0, permissions = 0;
         var session = new LiveSession(options, new(""), _ => Assert.Fail(), states.Add, Assert.Fail, stop.Token)
         {
             FindScreen = device => device != screen.Device ? null : ++queries switch
@@ -74,13 +74,29 @@ public class GlobalTests
                 4 => null, // The display changed during OCR. Discard the stale result and rescan.
                 _ => screen
             },
-            Capture = (display, area) =>
+            RequestBorderless = () =>
             {
-                frames.Add((display, area));
-                if (frames.Count == 3) seen.TrySetResult();
-                var frame = new SKBitmap(area.Width, area.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
-                frame.Erase(SKColors.Black);
-                return frame;
+                permissions++;
+                return Task.FromResult(Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus.Allowed);
+            },
+            OpenCapture = (display, area, borderless) =>
+            {
+                Assert.True(borderless);
+                var instance = ++opened;
+                if (instance == 2) throw new CaptureUnavailableException("initialize_failed");
+                var reads = 0;
+                return new SyntheticCaptureFeed(() =>
+                {
+                    // First session is closed after the in-flight frame's display vanishes.
+                    // The third simulates device loss after an empty poll.
+                    if (instance == 3 && ++reads == 1) return null;
+                    if (instance == 3) throw new CaptureUnavailableException("frame_failed");
+                    frames.Add((display, area));
+                    if (frames.Count == 3) seen.TrySetResult();
+                    var frame = new SKBitmap(area.Width, area.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
+                    frame.Erase(SKColors.Black);
+                    return frame;
+                }, () => disposed++);
             },
             RunAudio = (_, ct) => { lanes++; return Task.Delay(Timeout.Infinite, ct); }
         };
@@ -92,6 +108,8 @@ public class GlobalTests
             try { await worker; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         }
         Assert.Equal(2, lanes);
+        Assert.Equal((4, 3), (opened, disposed));
+        Assert.Equal(1, permissions);
         Assert.Contains(states, state => state.Contains("断开") && state.Contains("语音运行中"));
         Assert.Contains(states, state => state.Contains("重新框选"));
         Assert.Equal("文字与语音翻译中", states.Last());

@@ -9,7 +9,7 @@ namespace Wayu;
 internal sealed record PublicRelease(Version Version, string Notes)
 {
     const string Repository = "wxt328345174/Wayu";
-    internal const string Endpoint = $"https://api.github.com/repos/{Repository}/releases/latest";
+    const string Endpoint = $"https://api.github.com/repos/{Repository}/releases/latest";
     internal string Page => $"https://github.com/{Repository}/releases/tag/v{Version}";
     internal bool IsNewer => Version > Version.Parse(App.DisplayVersion);
 

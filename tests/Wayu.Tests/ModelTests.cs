@@ -87,8 +87,8 @@ public class ModelTests
             Assert.Equal(calls switch
             {
                 1 => Lexicon.Prompt("please watch mid"),
-                2 => "中路 翻译成 mid\ntest-style\n请在中路等我",
-                _ => Lexicon.EnglishPrompt("请在中路等我")
+                2 => "test-style\n请在中路等我",
+                _ => Lexicon.EnglishPrompt("请在中路等我", null)
             }, prompt);
             Assert.Equal(provider == "anthropic", request.Headers.Contains("anthropic-version"));
             if (provider == "anthropic") Assert.True(root.GetProperty("max_tokens").GetInt32() > 0);

@@ -45,8 +45,7 @@ public sealed record Options
         }
     }
     // Only the public allocation identifier may be persisted here. Never accept a pasted API secret.
-    public string BillingKeyId { get; set => field = value is { Length: 44 } &&
-        System.Text.RegularExpressions.Regex.IsMatch(value, @"\Aak-[0-9]{8}-[0-9a-fA-F]{32}\z") ? value : ""; } = "";
+    public string BillingKeyId { get; set => field = Providers.IsAllocationKeyId(value) ? value : ""; } = "";
     public string TeamInput { get; set; } = "";
     public string Microphone { get; set; } = "";
     public int PushToTalk { get; set; } = DefaultTalkKey;
@@ -86,8 +85,11 @@ public sealed record Options
     }
     public bool SizeMatches(int w, int h) => Chat == null || (ScreenW == w && ScreenH == h);
     public Region ChatArea(int w, int h) => Chat ?? ChatPreset(w, h);
-    internal static Region ChatPreset(int w, int h) => new((int)Math.Round(16 * w / 2560d), (int)Math.Round(1104 * h / 1440d),
-        (int)Math.Round(633 * w / 2560d), (int)Math.Round(324 * h / 1440d));
+    internal static Region ChatPreset(int w, int h)
+    {
+        int top = (int)Math.Round(1104 * h / 1440d);
+        return new(0, top, (int)Math.Round(556 * w / 2560d), Math.Max(1, h - top));
+    }
     public void ResetAreas()
     {
         ChatDisplay = "";
@@ -101,6 +103,7 @@ public sealed record Options
         ScreenW = w; ScreenH = h;
         Chat = box;
     }
+    static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
     static readonly string FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Wayu", "settings.json");
     public static Options Load() => Load(FileName);
@@ -130,7 +133,7 @@ public sealed record Options
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
-        File.WriteAllText(FileName + ".tmp", JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(FileName + ".tmp", JsonSerializer.Serialize(this, IndentedJson));
         File.Move(FileName + ".tmp", FileName, true);
     }
 }

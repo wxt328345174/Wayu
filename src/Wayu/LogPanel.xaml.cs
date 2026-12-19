@@ -43,7 +43,7 @@ public partial class LogPanel : UserControl
         int skipped = writer.Skipped;
         Health.Text = writer.Blocked ? $"写入受阻 · 可能缺失 {skipped} 条" :
             skipped != 0 ? $"写入积压 · 可能缺失 {skipped} 条" : $"预览本次启动的最近 {LogWriter.HistoryLimit} 条";
-        Health.Foreground = writer.Blocked || skipped != 0 ? System.Windows.Media.Brushes.Firebrick :
+        Health.Foreground = writer.Blocked || skipped != 0 ? (System.Windows.Media.Brush)FindResource("ErrorInk") :
             (System.Windows.Media.Brush)FindResource("Muted");
         if (revision == writer.Revision) return;
         revision = writer.Revision;
@@ -70,7 +70,7 @@ public partial class LogPanel : UserControl
     {
         if (writer == null) return;
         writer.Detailed = Detail.IsChecked == true;
-        feedback(writer.Detailed ? "已开启详细记录，退出瓦语后自动关闭。日志仍只含运行数据。" : "已恢复常规记录。");
+        feedback(writer.Detailed ? "已开启详细记录，退出瓦语后自动关闭。" : "已恢复常规记录。");
     }
 
     void AddMarker(object sender, RoutedEventArgs e)

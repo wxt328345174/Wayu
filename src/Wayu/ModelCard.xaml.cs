@@ -37,7 +37,7 @@ public partial class ModelCard : UserControl
         Icon.Text = voice ? "\uE720" : "\uE8C1";
         Summary.Text = voice ? "队友语音、本人语音和中译英" : "文字聊天、语音译文和中译英";
         Summary.ToolTip = voice ? "本机使用 Silero VAD 6.3 检测人声，只将语音片段交给识别服务。" : null;
-        Test.Content = voice ? "测试语音" : "测试翻译";
+        Test.Content = TestLabel;
         Test.ToolTip = voice ? "发送 Windows 合成的固定短句，不打开麦克风或队友声道。" : "只发送固定英文短句，不使用自定义提示词。";
         Reset();
     }
@@ -53,6 +53,7 @@ public partial class ModelCard : UserControl
         KeyInput.Clear();
     }
 
+    string TestLabel => voice ? "测试语音" : "测试翻译";
     Provider Selected => vendors[Vendor.SelectedIndex];
     ModelProfile Current => store.Current.For(voice);
     ModelProfile Draft => new()
@@ -184,7 +185,7 @@ public partial class ModelCard : UserControl
         Destination.Visibility = Show(expanded || custom || Selected.Id == "bailian");
         Target.Text = endpoint == null ? issue :
             (custom ? "自定义地址  ·  " : "请求地址  ·  ") + endpoint.Request.AbsoluteUri;
-        Target.Foreground = endpoint == null || custom ? Brushes.SaddleBrown : (Brush)FindResource("Muted");
+        Target.Foreground = endpoint == null || custom ? (Brush)FindResource("WarningInk") : (Brush)FindResource("Muted");
         bool reuse = CanReuse(endpoint);
         bool stored = local || copyFrom != null || clearing || reuse && !replacing;
         Stored.Visibility = Show(stored);
@@ -264,14 +265,14 @@ public partial class ModelCard : UserControl
         request?.Cancel();
         request = null;
         Fetch.Content = "获取模型";
-        Test.Content = voice ? "测试语音" : "测试翻译";
+        Test.Content = TestLabel;
         Result.Visibility = Visibility.Collapsed;
         Result.Text = "";
     }
 
     void Report(string text, bool error = false)
     {
-        Result.Foreground = error ? Brushes.Firebrick : (Brush)FindResource("Accent");
+        Result.Foreground = error ? (Brush)FindResource("ErrorInk") : (Brush)FindResource("AccentInk");
         Result.Text = text;
         Result.Visibility = Visibility.Visible;
     }
@@ -327,7 +328,7 @@ public partial class ModelCard : UserControl
             if (request == current)
             {
                 request = null;
-                ((Button)sender).Content = list ? "获取模型" : voice ? "测试语音" : "测试翻译";
+                ((Button)sender).Content = list ? "获取模型" : TestLabel;
             }
         }
     }

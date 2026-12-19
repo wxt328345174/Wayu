@@ -58,9 +58,9 @@ public partial class MainWindow : Window
         RefreshSupport();
         VersionLabel.Text = $"v{App.DisplayVersion}";
         CheckOnStartup.IsChecked = settings.AutoCheckUpdates;
-        TranslationCard.Attach(false, models, ModelSaved, log);
-        SpeechCard.Attach(true, models, ModelSaved, log);
-        if (models.Warning != null) Feedback.Text = models.Warning;
+        TranslationCard.Attach(false, models, () => ModelSaved(speech: false), log);
+        SpeechCard.Attach(true, models, () => ModelSaved(speech: true), log);
+        Feedback.Text = models.Warning ?? Privacy;
         Logs.Attach(appLog.Writer, message => Feedback.Text = message);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         MaxHeight = SystemParameters.WorkArea.Height;
@@ -272,7 +272,7 @@ public partial class MainWindow : Window
         bool home = selected == NavHome;
         Home.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
         RefreshPauseWarning();
-        PageTitle.Text = home ? "实时翻译" : selected.Content.ToString();
+        PageTitle.Text = home ? "翻译工作台" : selected.Content.ToString();
         SettingsPanel.Visibility = selected == NavSettings ? Visibility.Visible : Visibility.Collapsed;
         ModelsPanel.Visibility = selected == NavModels ? Visibility.Visible : Visibility.Collapsed;
         Logs.Visibility = selected == NavLogs ? Visibility.Visible : Visibility.Collapsed;
@@ -298,11 +298,11 @@ public partial class MainWindow : Window
         SelectPage(afterDiscard ?? NavModels);
     }
 
-    void ModelSaved()
+    void ModelSaved(bool speech)
     {
         ClearDiscard();
         RefreshLabels();
-        SpeechCard.Refresh();
+        if (!speech) SpeechCard.Refresh();
         Feedback.Text = ModelHint;
     }
     void OpenModels(object sender, RoutedEventArgs e)
@@ -313,22 +313,26 @@ public partial class MainWindow : Window
     void Navigate(object sender, RoutedEventArgs e) => SelectPage((RadioButton)sender);
     void OpenSettings(object sender, RoutedEventArgs e) => SelectPage(NavSettings);
 
-    void ArtResized(object sender, SizeChangedEventArgs e) =>
-        ((Viewbox)StageArt.Content).Visibility = e.NewSize.Width < 76 ? Visibility.Hidden : Visibility.Visible;
+    void JumpToSection(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { CommandParameter: string name } && FindName(name) is FrameworkElement section)
+            section.BringIntoView();
+    }
 
     void HomeResized(object sender, SizeChangedEventArgs e)
     {
         if (!e.WidthChanged || e.NewSize.Width <= 0) return;
-        // Keep the 405 DIP preview at the same width as the floating captions.
-        bool compact = e.NewSize.Width < 685;
-        foreach (var panel in new[] { Stage, CaptionSettings })
-            Grid.SetColumnSpan(panel, compact ? 2 : 1);
-        Grid.SetColumn(RunCard, compact ? 0 : 1);
-        Grid.SetRow(RunCard, compact ? 2 : 0);
-        RunCard.Width = compact ? double.NaN : 211;
-        RunCard.Margin = compact ? new Thickness(0, 14, 0, 0) : new Thickness(14, 0, 0, 0);
-        Grid.SetRow(ServiceCard, compact ? 2 : 1);
+        // Reserve room for the scrollbar without shifting between the two modes.
+        bool compact = e.NewSize.Width < 850;
+        Home.ColumnDefinitions[0].Width = compact ? new GridLength(1, GridUnitType.Star) : new GridLength(460);
+        Grid.SetColumnSpan(PreviewColumn, compact ? 2 : 1);
+        Grid.SetRow(PreviewColumn, compact ? 1 : 0);
+        Grid.SetColumn(SourceCard, compact ? 0 : 1);
+        Grid.SetColumnSpan(SourceCard, compact ? 2 : 1);
+        SourceCard.Margin = compact ? new Thickness(0, 0, 0, 12) : new Thickness(12, 0, 0, 0);
+        Sources.Columns = compact ? 2 : 1;
     }
+
     void RefreshLabels()
     {
         var services = models.Current;
@@ -363,7 +367,7 @@ public partial class MainWindow : Window
         var profile = models.Current.Translation;
         var provider = Providers.Find(profile.Provider, false)!;
         var recipient = provider.Address != "" && provider.Address == profile.Address ? provider.Name : "所选翻译服务";
-        PromptHint.Text = PromptInput.IsReadOnly ? "仅用于中译英，自动附加术语和原话。" :
+        PromptHint.Text = PromptInput.IsReadOnly ? "仅用于中译英，发送提示词和原话。" :
             $"提示词会发给{recipient}，请勿填写隐私信息。";
     }
 
@@ -387,9 +391,16 @@ public partial class MainWindow : Window
         {
             PromptInput.Text = SavedPrompt;
             PromptInput.ScrollToHome();
-            PromptStatus.Foreground = (Brush)FindResource("Accent");
-            PromptStatus.Text = settings.EnglishPrompt == null ? "当前生效 · 默认" : "当前生效 · 自定义";
+            SetPromptStatus(true, settings.EnglishPrompt == null ? "当前生效 · 默认" : "当前生效 · 自定义");
         }
+    }
+
+    void SetPromptStatus(bool ok, string text)
+    {
+        PromptStatusBadge.Background = (Brush)FindResource(ok ? "SuccessBg" : "ErrorBg");
+        PromptStatusBadge.BorderBrush = (Brush)FindResource(ok ? "SuccessBorder" : "ErrorBorder");
+        PromptStatus.Foreground = (Brush)FindResource(ok ? "SuccessInk" : "ErrorInk");
+        PromptStatus.Text = text;
     }
 
     void PromptChanged(object sender, TextChangedEventArgs e)
@@ -403,8 +414,7 @@ public partial class MainWindow : Window
         bool valid = draft.Length is > 0 and <= Lexicon.MaxEnglishPromptLength;
         SavePromptButton.IsEnabled = valid && draft != SavedPrompt;
         ResetPromptButton.IsEnabled = draft != Lexicon.DefaultEnglishPrompt;
-        PromptStatus.Foreground = valid ? (Brush)FindResource("Accent") : Brushes.Firebrick;
-        PromptStatus.Text = draft.Length == 0 ? "请填写提示词" : $"{draft.Length} / {Lexicon.MaxEnglishPromptLength}";
+        SetPromptStatus(valid, draft.Length == 0 ? "请填写提示词" : $"{draft.Length} / {Lexicon.MaxEnglishPromptLength}");
     }
 
     void ResetPrompt(object sender, RoutedEventArgs e)
@@ -422,8 +432,7 @@ public partial class MainWindow : Window
         if (!Persist())
         {
             settings.EnglishPrompt = previous;
-            PromptStatus.Foreground = Brushes.Firebrick;
-            PromptStatus.Text = "保存失败，请重试";
+            SetPromptStatus(false, "保存失败，请重试");
             return;
         }
         SetPromptEditing(false);
@@ -496,7 +505,7 @@ public partial class MainWindow : Window
         DictationKeyHint.Text = TalkKey.CanDictate(settings) ? "" : "与开麦键冲突";
         Direction.Text = !settings.DictationEnabled ? "英语  →  简体中文" :
             settings.TextEnabled || settings.AnyVoiceEnabled ? "英语  ↔  简体中文" : "中文  →  英语";
-        DirectionHint.Text = !settings.DictationEnabled ? "跳过中文和中英混合句" :
+        DirectionHint.Text = !settings.DictationEnabled ? (settings.TextEnabled ? (settings.AnyVoiceEnabled ? "中文聊天和语音显示原文" : "中文聊天显示原文") : "中文语音显示原文") :
             TalkKey.CanDictate(settings) ? $"按住 {DictationKeyLabel} · 松开复制英文" : "中译英键与开麦键冲突";
     }
     void OptionChanged(object sender, SelectionChangedEventArgs e)
@@ -521,8 +530,8 @@ public partial class MainWindow : Window
         {
             RefreshAudioOptions();
             Persist();
+            RefreshLabels();
         }
-        RefreshLabels();
         Feedback.Text = settings.DictationEnabled && !TalkKey.CanDictate(settings) ? "中译英键与开麦键冲突。" :
             settings.NeedsMicrophone && settings.Microphone.Length == 0 ? "请在翻译设置中选择麦克风。" :
             settings.TeamVoiceEnabled && settings.TeamInput.Length == 0 ? "请在翻译设置中选择 VB-CABLE 队友声道。" : Privacy;
@@ -723,11 +732,21 @@ public partial class MainWindow : Window
         Persist();
         overlay?.Close(); overlay = null;
     }
+    static readonly SolidColorBrush PausedDot = FrozenBrush(0x7A, 0x89, 0x97),
+        PausedBg = FrozenBrush(0xEE, 0xF2, 0xF6), PausedInk = FrozenBrush(0x4A, 0x59, 0x66);
+    static SolidColorBrush FrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
     void ShowState(string value, bool active)
     {
         StateText.Text = value;
-        Light.Fill = active ? (Brush)FindResource("Accent") : Brushes.LightSlateGray;
-        StatePill.Background = active ? Brushes.LightCyan : (Brush)FindResource("Line");
+        Light.Fill = active ? (Brush)FindResource("SuccessInk") : PausedDot;
+        StatePill.Background = active ? (Brush)FindResource("SuccessBg") : PausedBg;
+        StateText.Foreground = active ? (Brush)FindResource("SuccessInk") : PausedInk;
         tray?.Update(value, active ? "暂停翻译" : null);
     }
     void Tick(object? sender, EventArgs e)
@@ -853,7 +872,7 @@ public partial class MainWindow : Window
         TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = false;
         StartButton.Content = "暂停翻译";
         PreviewTitle.Text = "实时字幕";
-        Feedback.Text = services.Translation.Configured ? Privacy : "仅匹配本地短语。请在「模型配置」中设置翻译服务。切换窗口后仍会读取选区。";
+        Feedback.Text = services.Translation.Configured ? Privacy : "无需翻译的文字仍可显示原文，英文翻译需要配置模型。请在「模型配置」中设置翻译服务。切换窗口后仍会读取选区。";
         if (overlay == null)
         {
             log.Warn("overlay.exclusion_failed");
@@ -915,7 +934,7 @@ public partial class MainWindow : Window
         ShowState("已暂停", false);
         Sources.IsEnabled = true;
         TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = true;
-        StartButton.IsEnabled = true; StartButton.Content = "开始翻译"; PreviewTitle.Text = "字幕预览";
+        StartButton.IsEnabled = true; StartButton.Content = "开始翻译"; PreviewTitle.Text = "字幕预览 · 示例";
         Feedback.Text = Privacy;
     }
 }

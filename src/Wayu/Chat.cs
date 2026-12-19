@@ -4,28 +4,64 @@ using System.Text.RegularExpressions;
 namespace Wayu;
 
 public enum Source { Chat, Voice, Dictation }
-public enum ActionKind { Ignore, Translate }
+public enum ActionKind { Ignore, Translate, ShowOriginal }
+internal readonly record struct ChatMatchKey(string Channel, string Speaker, string Body, bool FromSelf = false, string? Shape = null);
 public record ChatLine(string Channel, string Speaker, string Body)
 {
-    internal bool Eligible => !ChatParser.IsBroadcast(Channel) && Body.Length is > 0 and <= 220;
-    // OCR may alternate spellings of a fixed channel label. Only alias it for alignment.
-    string ChannelKey => Channel switch
+    internal bool Eligible => !ChatParser.IsExcluded(Channel) && !string.IsNullOrWhiteSpace(Channel) &&
+        !string.IsNullOrWhiteSpace(Speaker) && !string.IsNullOrWhiteSpace(Body) && Body.Length <= 220;
+    internal static string NormalizeChannel(string channel) => Language.Fingerprint(channel) switch
     {
-        "隊伍" => "队伍", "群組" => "群组", "全體" => "全体",
-        "系統" => "系统", "密語" => "密语", "廣播" => "广播",
-        _ => Channel
+        "隊伍" => "队伍",
+        "群組" => "群组",
+        "全體" or "所有玩家" or "全体玩家" or "全體玩家" => "全体",
+        "系統" => "系统",
+        "密語" => "密语",
+        "廣播" => "广播",
+        var other => other
     };
-    public string Key => Language.Fingerprint(ChannelKey + "|" + Speaker + "|" + Body);
+
+    internal bool ColorSelf { get; init; }
+    internal bool ColorTeam { get; init; }
+
+    internal bool IsSelf(string? nickname) => ChatParser.IsSelfLabel(Speaker) || MatchesNickname(nickname) ||
+        ColorSelf && !HasConflictingTag(nickname);
+
+    bool HasConflictingTag(string? nickname)
+    {
+        if (string.IsNullOrWhiteSpace(nickname)) return false;
+        string mine = Language.Fingerprint(nickname), seen = Language.Fingerprint(Speaker);
+        int a = mine.IndexOf('#'), b = seen.IndexOf('#');
+        if (a < 0 || b < 0) return false;
+        int role = seen.IndexOf('(', b);
+        return mine[(a + 1)..] != (role < 0 ? seen[(b + 1)..] : seen[(b + 1)..role]);
+    }
+    internal ChatMatchKey MatchKeyFor(string? nickname)
+    {
+        bool self = IsSelf(nickname);
+        return new(NormalizeChannel(Channel), self ? "我" : Language.Fingerprint(Speaker),
+            ChatTracker.NormalizeBody(Body), self, ChatTracker.ShapeBody(Body));
+    }
 
     internal bool MatchesNickname(string? nickname)
     {
         if (string.IsNullOrWhiteSpace(nickname)) return false;
         static string[] Parts(string name) => Language.Fingerprint(name).Split('#', 2);
         var mine = Parts(nickname);
-        var sender = Parts(Speaker);
-        // Chat may omit the Riot ID tag. Respect it when both names include one.
-        return mine[0].Length > 0 && mine[0] == sender[0] &&
-            (mine.Length == 1 || sender.Length == 1 || mine[1] == sender[1]);
+        bool SameId(string name)
+        {
+            var sender = Parts(name);
+            // Chat may omit the Riot ID tag. Respect it when both names include one.
+            return mine[0].Length > 0 && mine[0] == sender[0] &&
+                (mine.Length == 1 || sender.Length == 1 || mine[1] == sender[1]);
+        }
+        var normalized = Speaker.Normalize(NormalizationForm.FormKC).TrimEnd();
+        if (SameId(normalized)) return true;
+        int role = normalized.LastIndexOf('(');
+        return role > 0 && normalized.EndsWith(')') &&
+            !string.IsNullOrWhiteSpace(normalized[(role + 1)..^1]) &&
+            normalized[(role + 1)..^1].IndexOfAny(['(', ')']) < 0 &&
+            SameId(normalized[..role]);
     }
 }
 public record Message(long Id, long At, Source Source, string Speaker, string Original, string Translation, long? SoundEnd = null)
@@ -37,12 +73,15 @@ public record Message(long Id, long At, Source Source, string Speaker, string Or
         Source.Chat => ChatParser.IsSelfLabel(Speaker),
         _ => Speaker.Trim() == "我"
     };
+    internal string? Channel { get; init; }
+    internal bool TeamColor { get; init; }
     internal CopyResult? Copy { get; init; }
+    internal bool OriginalOnly { get; init; }
 }
 public record Caption(Message Message, bool Latest)
 {
     public string Primary => Latest ? Message.Translation : Message.Chinese;
-    public string? Secondary => Latest && Message.Original.Length > 0 ? Message.Original : null;
+    public string? Secondary => Latest && !Message.OriginalOnly && Message.Original.Length > 0 ? Message.Original : null;
     public string? English => Latest && Message.Source == Source.Dictation ? Primary : Secondary;
 }
 
@@ -74,9 +113,10 @@ public static class Language
         reason = "unsupported";
         foreach (var c in body.Normalize(NormalizationForm.FormKC).EnumerateRunes())
         {
-            if (c.Value is >= '\u3400' and <= '\u9fff') han = true;
+            if (c.Value is >= '\u3400' and <= '\u9fff' ||
+                source == Source.Chat && c.Value is >= 0x20000 and <= 0x323AF && Rune.IsLetter(c)) han = true;
             else if (c.IsAscii && Rune.IsLetter(c)) latin = true;
-            else if (Rune.IsLetter(c)) return ActionKind.Ignore;
+            else if (Rune.IsLetter(c)) return source == Source.Chat ? ActionKind.ShowOriginal : ActionKind.Ignore;
         }
         if (source == Source.Dictation)
         {
@@ -86,6 +126,28 @@ public static class Language
         }
         if (latin && !han) { reason = "english"; return ActionKind.Translate; }
         reason = latin ? "mixed" : han ? "chinese" : "no_words";
+        return source == Source.Chat && !string.IsNullOrWhiteSpace(body) ? ActionKind.ShowOriginal : ActionKind.Ignore;
+    }
+
+    // Live transcripts can be captions even when they are not English. Keep outgoing
+    // dictation's separate input and output validation on the stricter classifier.
+    internal static ActionKind ClassifyVoiceCaption(string body, out string reason)
+    {
+        var normalized = body.Normalize(NormalizationForm.FormKC).Trim();
+        var marker = normalized.TrimEnd('.', '。', '!', '！').ToUpperInvariant();
+        if (marker is "<|NOSPEECH|>" or "<|NO_SPEECH|>" ||
+            (marker.Length >= 3 && ((marker[0], marker[^1]) is ('[', ']') or ('(', ')') or ('<', '>')) &&
+            (marker[1..^1].Trim() is "BLANK_AUDIO" or "NO SPEECH" or "NO_SPEECH" or "SILENCE" or "MUSIC" or "NOISE"
+                or "静音" or "音乐" or "背景音乐" or "噪声" or "音效")))
+        {
+            reason = "no_words";
+            return ActionKind.Ignore;
+        }
+
+        var action = Classify(body, Source.Voice, out reason);
+        if (action != ActionKind.Ignore) return action;
+        foreach (var rune in normalized.EnumerateRunes())
+            if (Rune.IsLetterOrDigit(rune)) return ActionKind.ShowOriginal;
         return ActionKind.Ignore;
     }
 
@@ -102,139 +164,110 @@ public static partial class ChatParser
     private static partial Regex OtherHeader();
 
     // The team channel can show the local player as 我 (agent). Match the entire speaker field.
-    [GeneratedRegex(@"\A(?:我(?:\s*[(（]\s*[^()（）\s][^()（）]*[)）])?|You|Me)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A(?:我(?:\s*[(（]\s*[^()（）\s][^()（）]*[)）])?)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SelfLabel();
-    internal static bool IsSelfLabel(string speaker) => SelfLabel().IsMatch(speaker.Trim());
+    internal static bool IsSelfLabel(string speaker) => SelfLabel().IsMatch(speaker.Normalize(NormalizationForm.FormKC).Trim());
 
-    internal static bool IsBroadcast(string channel) =>
-        channel is "广播" or "廣播" || channel.Equals("Broadcast", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsExcluded(string channel) => ChatLine.NormalizeChannel(channel) is "广播" or "系统" or "群组";
 
-    public static List<ChatLine> Parse(IEnumerable<string> raw)
+    public static List<ChatLine> Parse(IEnumerable<string> raw) => Parse(raw.Select(text => new OcrRow(text)));
+
+    internal static List<ChatLine> Parse(IEnumerable<OcrRow> raw)
     {
         List<ChatLine> rows = [];
         bool canWrap = false;
+        OcrRow? preceding = null;
         foreach (var line in raw)
         {
-            var text = line.Trim().Normalize(NormalizationForm.FormKC);
-            if (text.Length == 0) continue;
-            var match = ChannelPrefix().Match(text);
-            if (match.Success)
+            var text = line.Text.Trim().Normalize(NormalizationForm.FormKC);
+            string? excluded = line.Ink.Header switch
             {
-                var channel = Language.Fingerprint(match.Groups["channel"].Value);
-                var content = match.Groups["content"].Value;
-                int colon = content.IndexOf(':');
-                if (channel.Length > 0 && colon is > 0 and <= 45)
-                {
-                    rows.Add(new(channel, content[..colon].Trim(), content[(colon + 1)..].Trim()));
-                    canWrap = true;
-                    continue;
-                }
-                // Announcements without a speaker still anchor alignment between scans.
-                if (IsBroadcast(channel))
-                {
-                    rows.Add(new(channel, "", content));
-                    canWrap = false;
-                    continue;
-                }
+                ChatHeader.Broadcast => "广播",
+                ChatHeader.System => "系统",
+                ChatHeader.Party => "群组",
+                _ => null
+            };
+            if (excluded != null)
+            {
+                rows.Add(new(excluded,"", ""));
+                canWrap = false;
+                preceding = line;
+                continue;
             }
-            if (canWrap && !OtherHeader().IsMatch(text) && rows[^1].Body.Length + text.Length < 220)
+            if (text.Length == 0)
+            {
+                // A rejected candidate also breaks a spatial sequence. The text-only
+                // API retains its original handling of blank fixture lines.
+                if (line.Bounds.HasValue) { canWrap = false; preceding = line; }
+                continue;
+            }
+
+            int promptColon = text.IndexOf(':');
+            if (promptColon > 0 && ChatLine.NormalizeChannel(text[..promptColon]) is
+                "队伍" or "全体" or "群组" or "密语")
+            {
+                canWrap = false;
+                preceding = line;
+                continue;
+            }
+            if (!line.Ink.BodyOnly && ChatLine.NormalizeChannel(text) is
+                "队伍" or "全体" or "群组" or "密语")
+            {
+                canWrap = false;
+                preceding = line;
+                continue;
+            }
+            var match = ChannelPrefix().Match(text);
+            string channel = match.Success ? Language.Fingerprint(match.Groups["channel"].Value) : "";
+            string content = match.Success ? match.Groups["content"].Value : text;
+            if (IsExcluded(channel))
+            {
+                rows.Add(new(channel, "", content));
+                canWrap = false;
+                preceding = line;
+                continue;
+            }
+            // Recover a missing label only from reliable header+speaker ink, never
+            // replace a parsed channel (including unknown, group or private).
+            if (channel.Length == 0 && !line.Ink.BodyOnly && !"[(【〈<".Contains(text[0]))
+                channel = line.Ink.Header switch
+                {
+                    ChatHeader.Team => "队伍",
+                    ChatHeader.All => "全体",
+                    _ => ""
+                };
+            int colon = content.IndexOf(':');
+            if (channel.Length > 0 && colon is > 0 and <= 45)
+            {
+                var parsed = new ChatLine(channel, content[..colon].Trim(), content[(colon + 1)..].Trim())
+                    { ColorSelf = line.Ink.Self, ColorTeam = line.Ink.Header == ChatHeader.Team };
+                rows.Add(parsed);
+                canWrap = parsed.Eligible;
+            }
+            else if (!line.Ink.BodyOnly && channel.Length > 0 && ChatLine.NormalizeChannel(channel) is
+                "队伍" or "全体" or "群组" or "密语")
+            {
+                canWrap = false;
+            }
+            else if (canWrap && !OtherHeader().IsMatch(text) &&
+                rows[^1].Body.Length + text.Length < 220 && Adjacent(preceding, line))
             {
                 var previous = rows[^1];
                 rows[^1] = previous with { Body = (previous.Body + " " + text).Trim() };
             }
             else canWrap = false;
+            preceding = line;
         }
         return rows;
     }
-}
 
-// Align snapshots before filtering. Repeated equal items are distinct positions, never a time-based blacklist.
-public sealed class ChatTracker
-{
-    // Expanded chat, fading lines and temporary partial reads can have no rows in common.
-    // Keep ordered views for this session, never a set of forbidden message texts.
-    const int MaxViews = 4;
-    readonly List<string[]> views = new(MaxViews);
-    static bool Same(string a, string b)
+    static bool Adjacent(OcrRow? previous, OcrRow current)
     {
-        if (a == b) return true;
-        if (a.Length != b.Length || a.Length < 7) return false;
-        int differences = 0;
-        for (int i = 0; i < a.Length; ++i)
-        {
-            if (a[i] == b[i]) continue;
-            if (++differences > 1 || !("0O".Contains(a[i]) && "0O".Contains(b[i]) ||
-                "IL1|".Contains(a[i]) && "IL1|".Contains(b[i]))) return false;
-        }
-        return true;
-    }
-
-    static int Overlap(string[] prior, string[] now, out int prefix)
-    {
-        prefix = 0;
-        int longest = 0, end = 0;
-        for (int i = 0; i < prior.Length; i++)
-            for (int j = 0; j < now.Length; j++)
-            {
-                int n = 0;
-                while (i + n < prior.Length && j + n < now.Length && Same(prior[i + n], now[j + n])) n++;
-                if (n == now.Length) return n;
-                if (j == 0) prefix = Math.Max(prefix, n);
-                if (n == 0 || (i + n != prior.Length && j + n != now.Length)) continue;
-                if (n > longest || (n == longest && j + n < end))
-                {
-                    longest = n;
-                    end = j + n;
-                }
-            }
-        return end;
-    }
-
-    public IEnumerable<ChatLine> Advance(IReadOnlyList<ChatLine> rows) => Advance(rows, out _);
-
-    // Only positions and the match strategy leave the tracker for diagnostics.
-    internal readonly record struct Alignment(string Kind, int View, int Skipped);
-    internal ChatLine[] Advance(IReadOnlyList<ChatLine> rows, out Alignment alignment)
-    {
-        alignment = new("empty", 0, 0);
-        if (rows.Count == 0) return [];
-        var now = rows.Select(r => r.Key).ToArray();
-        int skip = 0, prefix = 0, matchedSize = 0, matchedView = 0;
-        for (int i = 0; i < views.Count; i++)
-        {
-            var view = views[i];
-            // Prefer the newest aligned view. An older, longer overlap can end before the latest row.
-            skip = Overlap(view, now, out int common);
-            if (skip > 0)
-            {
-                matchedView = i + 1;
-                matchedSize = view.Length;
-                break;
-            }
-            if (common > prefix) { prefix = common; matchedView = i + 1; }
-        }
-        // Both tails can change when a line drops out of OCR. Keep the shared prefix in that case.
-        string kind = skip > 0 ? "overlap" : prefix > 0 ? "prefix" : views.Count == 0 ? "initial" : "unmatched";
-        if (skip == 0) skip = prefix;
-        alignment = new(kind, matchedView, skip);
-        // A smaller fragment must not evict the complete history it came from.
-        if (skip < now.Length || now.Length > matchedSize)
-        {
-            // Reuse identical keys across overlapping views. Positions still represent distinct sends.
-            if (views.Count == MaxViews) views.RemoveAt(MaxViews - 1);
-            for (int i = 0; i < now.Length; i++)
-            {
-                foreach (var view in views)
-                {
-                    int index = Array.IndexOf(view, now[i]);
-                    if (index < 0) continue;
-                    now[i] = view[index];
-                    break;
-                }
-            }
-            views.Insert(0, now);
-        }
-        if (skip == now.Length) return [];
-        return rows.Skip(skip).Where(r => r.Eligible).ToArray();
+        if (previous?.Bounds is not { } a || current.Bounds is not { } b) return true;
+        int scale = Math.Max(a.Height, b.Height);
+        // Allow indentation; don't join disjoint columns or separated messages.
+        return b.Top > a.Top && b.Top - a.Bottom <= scale * 3 / 4 && b.Left >= a.Left - scale / 2 &&
+            b.Left <= a.Left + scale * 2 && !current.Ink.Self &&
+            (current.Ink.BodyOnly || current.Ink.Header == ChatHeader.Unknown);
     }
 }

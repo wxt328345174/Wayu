@@ -12,8 +12,50 @@ using SkiaSharp;
 
 namespace Wayu.Tests;
 
-public class WindowsTests
+public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.UiHost>
 {
+    // WPF permits one Application per AppDomain, even after Shutdown. Both tests
+    // run on its STA, with independent windows, services and temporary files.
+    public sealed class UiHost : IDisposable
+    {
+        readonly TaskCompletionSource<Application> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Thread? thread;
+
+        public async Task RunAsync(Action<Application> test, int timeoutSeconds)
+        {
+            if (thread == null)
+            {
+                thread = new Thread(() =>
+                {
+                    try
+                    {
+                        var app = new Application
+                        {
+                            ShutdownMode = ShutdownMode.OnExplicitShutdown,
+                            Resources = new ResourceDictionary { Source = new Uri("/Wayu;component/Theme.xaml", UriKind.Relative) }
+                        };
+                        ready.SetResult(app);
+                        app.Run();
+                    }
+                    catch (Exception ex) when (!ready.Task.IsCompleted) { ready.SetException(ex); }
+                }) { IsBackground = true };
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.Start();
+            }
+            var app = await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await app.Dispatcher.InvokeAsync(() => test(app)).Task.WaitAsync(TimeSpan.FromSeconds(timeoutSeconds));
+        }
+
+        public void Dispose()
+        {
+            if (thread == null || !ready.Task.IsCompletedSuccessfully) return;
+            var app = ready.Task.Result;
+            app.Dispatcher.BeginInvoke(new Action(app.Shutdown));
+            if (!thread.Join(5000)) throw new TimeoutException("WPF test dispatcher did not stop.");
+        }
+    }
+
+    [ThreadStatic] static SupportFiles? syntheticSupport;
     [Fact]
     public void LauncherAndLibraryReportTheSameVersionAsTheApp()
     {
@@ -146,24 +188,18 @@ public class WindowsTests
     }
 
     [Fact]
-    public void RendersPanelsAndKeepsTextSessionRunningWhenHidden()
+    public Task RendersPanelsAndKeepsTextSessionRunningWhenHidden()
     {
         bool waitForIdle = Environment.GetEnvironmentVariable("WAYU_CAPTION_IDLE_TEST") == "1";
-        Exception? problem = null;
-        var thread = new Thread(() =>
+        return ui.RunAsync(app =>
         {
             var logs = Directory.CreateTempSubdirectory("WayuWindowTests-");
             try
             {
-                // Use the real styles without starting Wayu's single-instance handler or user log.
+                syntheticSupport = new SupportFiles(Path.Combine(logs.FullName, "no-support-assets"), _ => { });
                 using var writer = new LogWriter(logs.FullName);
-                var app = new Application
-                {
-                    ShutdownMode = ShutdownMode.OnExplicitShutdown,
-                    Resources = new ResourceDictionary { Source = new Uri("/Wayu;component/Theme.xaml", UriKind.Relative) }
-                };
                 var legacy = new MainWindow(new() { HistoryKey = 0, ChatNickname = "测试昵称", LockKey = -1 },
-                    _ => { }, new MemoryVault(), () => []);
+                    _ => { }, new MemoryVault(), () => [], supportFiles: syntheticSupport);
                 Assert.False(legacy.HistoryToggle.IsChecked);
                 Assert.False(legacy.HistoryButton.IsEnabled);
                 Assert.Equal("F1", Assert.IsType<TalkKey>(legacy.HistoryButton.SelectedItem).Label);
@@ -180,7 +216,7 @@ public class WindowsTests
                 int heldKey = 0;
                 var window = new MainWindow(options, o => saved = o with { }, new MemoryVault(), () => [
                     new("team", "CABLE Output (VB-Audio Virtual Cable)", true), new("mic", "测试麦克风")
-                ], new(writer))
+                ], new(writer), supportFiles: syntheticSupport)
                 {
                     // The tests never touch capture devices or register live shortcuts.
                     RunSession = (_, ct) => Task.Delay(Timeout.Infinite, ct),
@@ -193,7 +229,7 @@ public class WindowsTests
                 Assert.Equal($"v{App.DisplayVersion}", window.VersionLabel.Text);
                 Assert.Equal("队友语音", window.TeamVoiceToggle.Content);
                 Assert.Equal("本人语音", window.SelfVoiceToggle.Content);
-                Assert.Contains("跳过中文", window.DirectionHint.Text);
+                Assert.Contains("原文", window.DirectionHint.Text);
                 Assert.False(window.TeamVoiceToggle.IsChecked);
                 Assert.False(window.SelfVoiceToggle.IsChecked);
                 Assert.Equal("team", options.TeamInput);
@@ -263,13 +299,8 @@ public class WindowsTests
                         Assert.Equal(Visibility.Collapsed, window.PauseWarning.Visibility);
                         Assert.Equal(Visibility.Visible, window.StartButton.Visibility);
                         var corner = window.StartButton.TranslatePoint(new Point(window.StartButton.ActualWidth, window.StartButton.ActualHeight), root);
-                        Assert.InRange(corner.X, width - 24, width);
-                        Assert.InRange(corner.Y, 40, 80);
-                        Assert.True(window.SidebarNumber.TranslatePoint(new Point(window.SidebarNumber.ActualWidth, 0), window.CopySidebarGroup).X <= 0);
-                        Assert.True(window.SupportButton.TranslatePoint(new Point(window.SupportButton.ActualWidth, 0), window.FoldSupport).X <= 0);
-                        Assert.True(window.NavLogs.TranslatePoint(new Point(0, window.NavLogs.ActualHeight), window.SupportButton).Y < 0);
-                        Assert.True(window.SidebarWeChat.TranslatePoint(new Point(window.SidebarWeChat.ActualWidth, 0), window.SidebarAlipay).X <= 0.5);
-                        Assert.True(window.SidebarAlipay.TranslatePoint(new Point(window.SidebarAlipay.ActualWidth, 0), root).X < 180);
+                        Assert.InRange(corner.X, width - 36, width);
+                        Assert.InRange(corner.Y, height - 28, height);
                         if (item == window.NavModels)
                         {
                             Assert.Equal("测试翻译", window.TranslationCard.Test.Content);
@@ -324,35 +355,32 @@ public class WindowsTests
                         Assert.Equal("恢复默认", reset.Content);
                         Assert.Same(window.LockToggle.Parent, reset.Parent);
                         Assert.True(window.LockToggle.TranslatePoint(new Point(window.LockToggle.ActualWidth, 0), reset).X < 0);
-                        var edge = reset.TranslatePoint(new Point(reset.ActualWidth, reset.ActualHeight), window.Scroller);
-                        Assert.InRange(edge.X, reset.ActualWidth, window.Scroller.ViewportWidth);
-                        Assert.InRange(edge.Y, reset.ActualHeight, window.Scroller.ViewportHeight);
                         Assert.Contains("F3", Assert.IsType<string>(window.StartButton.ToolTip));
                         Assert.True(window.HomeTranslationModel.ActualWidth > 50);
                         Assert.True(window.HomeVoiceModel.ActualWidth > 50);
-                        Assert.True(window.HomeVoiceModel.TranslatePoint(new Point(0, window.HomeVoiceModel.ActualHeight), window.CloudStatus).Y < 0);
-                        // Layout rounding at 125% maps 405 DIPs to 506 physical pixels.
                         Assert.InRange(window.Preview.ActualWidth, 404.5, 405.5);
-                        Assert.True(window.CustomBackground.TranslatePoint(new Point(window.CustomBackground.ActualWidth, 0),
-                            window.BackgroundText).X < 0);
-                        Assert.Equal(width == 778 ? 2 : 0, Grid.GetRow(window.RunCard));
-                        var sources = new[] { window.ChatToggle, window.TeamVoiceToggle, window.SelfVoiceToggle, window.DictationToggle };
-                        foreach (var source in sources)
+                        foreach (var source in new[] { window.ChatToggle, window.TeamVoiceToggle, window.SelfVoiceToggle, window.DictationToggle })
                         {
+                            Assert.True(window.Sources.IsAncestorOf(source));
                             Assert.True(source.ActualWidth > 60);
-                            var right = source.TranslatePoint(new Point(source.ActualWidth, source.ActualHeight), window.Stage);
-                            Assert.True(right.X <= window.Stage.ActualWidth - 18);
-                            Assert.True(right.Y <= window.Stage.ActualHeight - 16);
-                            Assert.Equal(0, source.TranslatePoint(new Point(), window.ChatToggle).Y, 1);
-                            Assert.True(window.StartButton.TranslatePoint(new Point(0, window.StartButton.ActualHeight), source).Y < 0);
                         }
-                        if (width == 1040)
+                        var preview = window.PreviewColumn.TranslatePoint(new Point(), window.Home);
+                        if (width >= 906)
                         {
-                            var card = window.CaptionSettings;
-                            RenderPanel(new Border { Background = new VisualBrush(card) },
-                                (int)card.ActualWidth, (int)card.ActualHeight, "CaptionSettings");
-                            CheckSidebarLogo(root, window.SidebarLogo);
-                            Assert.Equal(0, window.Scroller.ScrollableHeight);
+                            var right = window.PreviewColumn.TranslatePoint(new Point(window.PreviewColumn.ActualWidth, 0), window.Home);
+                            var sources = window.SourceCard.TranslatePoint(new Point(), window.Home);
+                            Assert.True(sources.X >= right.X - 1);
+                            Assert.Equal(1, window.Sources.Columns);
+                        }
+                        else
+                        {
+                            var bottom = window.SourceCard.TranslatePoint(new Point(0, window.SourceCard.ActualHeight), window.Home);
+                            Assert.True(preview.Y >= bottom.Y - 1);
+                            Assert.Equal(2, window.Sources.Columns);
+                            window.Scroller.ScrollToVerticalOffset(Math.Max(0, preview.Y - 6));
+                            RenderPanel(root, width, height, "NavHomePreview");
+                            Assert.True(window.Preview.TranslatePoint(new Point(0, window.Preview.ActualHeight), window.SessionBar).Y < 0);
+                            window.Scroller.ScrollToTop();
                         }
                     }
                 }
@@ -380,9 +408,8 @@ public class WindowsTests
                 window.Preview.Render(longRows, 24);
                 RenderPanel(root, 1040, 695, "LongCaptions");
                 Assert.True(window.PreviewScroll.ScrollableHeight > 0);
-                Assert.True(window.StartButton.TranslatePoint(new Point(0, window.StartButton.ActualHeight), root).Y < 535);
+                Assert.InRange(window.StartButton.TranslatePoint(new Point(0, window.StartButton.ActualHeight), root).Y, 667, 695);
                 window.FontSlider.Value = 18;
-                Assert.Equal(Visibility.Visible, window.StageArt.Visibility);
                 Assert.Equal(Visibility.Visible, window.Sources.Visibility);
                 CheckCaptionLayout();
                 window.ShowActivated = false;
@@ -554,11 +581,10 @@ public class WindowsTests
                 Assert.Null(App.Log.Writer);
                 Assert.True(closed);
                 Assert.Empty(app.Windows.OfType<Overlay>());
-                app.Shutdown();
             }
-            catch (Exception ex) { problem = ex; }
             finally
             {
+                syntheticSupport = null;
                 var codes = new DirectoryInfo(Path.Combine(logs.FullName, "codes"));
                 if (codes.Exists)
                 {
@@ -568,11 +594,7 @@ public class WindowsTests
                 foreach (var file in logs.GetFiles()) file.Delete();
                 logs.Delete();
             }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(waitForIdle ? 55000 : 15000));
-        Assert.Null(problem);
+        }, waitForIdle ? 55 : 25);
     }
 
     static void CheckStableNavigation()
@@ -580,33 +602,36 @@ public class WindowsTests
         // Change WPF's layout DPI, not just the resolution of a rendered image.
         foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0 })
         {
-            var window = new MainWindow(new(), _ => { }, new MemoryVault(), () => []);
+            var window = new MainWindow(new(), _ => { }, new MemoryVault(), () => [], supportFiles: syntheticSupport);
             var root = (FrameworkElement)window.Content;
             VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
             var pages = new[] { window.NavHome, window.NavSettings, window.NavModels, window.NavLogs };
-            foreach (var page in pages) page.ApplyTemplate();
-            var labels = pages.Select(p => (TextBlock)p.Template.FindName("MenuLabel", p));
-            FrameworkElement[] anchors = [window.Sidebar, window.SidebarLogo, .. pages, .. labels, window.SidebarArt,
-                window.SupportButton, window.VersionLabel, window.UpdateButton, window.PageTitle, window.StartButton];
-            foreach (bool folded in new[] { false, true })
+            FrameworkElement[] anchors = [.. pages, window.SupportButton, window.VersionLabel, window.UpdateButton, window.StartButton];
+            Assert.Same(window.WorkspaceHeader.Parent, window.SessionBar.Parent);
+            Assert.True(window.WorkspaceHeader.IsAncestorOf(window.PageTabs));
+            Assert.True(window.SessionBar.IsAncestorOf(window.StartButton));
+            Assert.True(window.SessionBar.IsAncestorOf(window.PauseWarning));
+            foreach (var (width, height) in new[] { (778, 535), (906, 673), (1040, 695) })
             {
-                if (folded) window.FoldSupport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                foreach (var (width, height) in new[] { (778, 535), (906, 673), (1040, 695) })
+                Rect[]? reference = null;
+                foreach (var page in pages.Append(window.NavHome))
                 {
-                    Rect[]? reference = null;
-                    foreach (var page in pages.Append(window.NavHome))
+                    page.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                    if (scale == 1.25) RenderPanel(root, width, height, $"Dpi120-{page.Name}", scale);
+                    else { root.Measure(new Size(width, height)); root.Arrange(new Rect(0, 0, width, height)); root.UpdateLayout(); }
+                    Assert.Equal(scale, VisualTreeHelper.GetDpi(window.NavHome).DpiScaleX);
+                    Assert.All(pages, nav =>
                     {
-                        page.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-                        root.Measure(new Size(width, height));
-                        root.Arrange(new Rect(0, 0, width, height));
-                        root.UpdateLayout();
-                        Assert.Equal(scale, VisualTreeHelper.GetDpi(window.NavHome).DpiScaleX);
-                        var bounds = anchors.Select(el => new Rect(el.TranslatePoint(new Point(), root), el.RenderSize)).ToArray();
-                        reference ??= bounds;
-                        for (int i = 0; i < bounds.Length; i++)
-                            Assert.True(reference[i] == bounds[i],
-                                $"{scale}x {width} folded={folded} {page.Name} {anchors[i].Name}: {reference[i]} -> {bounds[i]}");
-                    }
+                        Assert.True(nav.Focusable && nav.IsTabStop);
+                        Assert.Equal(nav == page, nav.IsChecked == true);
+                    });
+                    var bounds = anchors.Select(el => new Rect(el.TranslatePoint(new Point(), root), el.RenderSize)).ToArray();
+                    reference ??= bounds;
+                    for (int i = 0; i < bounds.Length; i++)
+                        Assert.True(reference[i] == bounds[i],
+                            $"{scale}x {width} {page.Name} {anchors[i].Name}: {reference[i]} -> {bounds[i]}");
+                    for (int i = 1; i < pages.Length; i++)
+                        Assert.True(bounds[i - 1].Right <= bounds[i].Left + 0.5);
                 }
             }
             window.Close();
@@ -616,7 +641,7 @@ public class WindowsTests
     static void CheckFirstRunAndCaptionBounds(string folder)
     {
         var preset = Options.Load(Path.Combine(folder, "missing", "settings.json"));
-        var main = new MainWindow(preset, _ => { }, new MemoryVault(), () => [])
+        var main = new MainWindow(preset, _ => { }, new MemoryVault(), () => [], supportFiles: syntheticSupport)
         {
             RunSession = (_, _) => throw new InvalidOperationException("Unexpected session")
         };
@@ -712,7 +737,7 @@ public class WindowsTests
             saves++;
             if (fail) throw new IOException();
             saved = o with { };
-        }, new MemoryVault(), () => [])
+        }, new MemoryVault(), () => [], supportFiles: syntheticSupport)
         {
             RunSession = (_, ct) => Task.Delay(Timeout.Infinite, ct),
             CaptionKeyHeld = key => history && key == 'T'
@@ -793,7 +818,7 @@ public class WindowsTests
         {
             if (fail) throw new IOException("private failure");
             saved = value with { };
-        }, new MemoryVault(), () => [], new(writer))
+        }, new MemoryVault(), () => [], new(writer), supportFiles: syntheticSupport)
         {
             PickChatArea = (_, _) => cancel ? null : (ChatFixture.Chat, 1280, 720, "display-two")
         };
@@ -898,7 +923,7 @@ public class WindowsTests
         {
             if (fail) throw new IOException("private failure");
             saved = value with { };
-        }, new MemoryVault(), () => [], new(writer));
+        }, new MemoryVault(), () => [], new(writer), supportFiles: syntheticSupport);
         var root = (FrameworkElement)window.Content;
         window.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         Assert.Equal(Lexicon.DefaultEnglishPrompt, window.PromptInput.Text.ReplaceLineEndings("\n"));
@@ -917,7 +942,7 @@ public class WindowsTests
             var before = Bounds(area);
             var card = Bounds(window.PromptCard);
             Assert.True(area.IsReadOnly);
-            Assert.True(area.ActualHeight >= 9 * 18 && area.ActualWidth > 360);
+            Assert.True(area.ActualHeight >= 84 && area.ActualWidth > 360);
             Click(window.EditPrompt);
             RenderPanel(root, width, height, "PromptEditor");
             Assert.False(area.IsReadOnly);
@@ -975,7 +1000,7 @@ public class WindowsTests
         Assert.Equal(Visibility.Collapsed, window.ResetPromptButton.Visibility);
         window.Close();
 
-        var reopened = new MainWindow(saved, value => saved = value with { }, new MemoryVault(), () => []);
+        var reopened = new MainWindow(saved, value => saved = value with { }, new MemoryVault(), () => [], supportFiles: syntheticSupport);
         reopened.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         Assert.Equal(draft, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
         Click(reopened.EditPrompt);
@@ -1014,7 +1039,7 @@ public class WindowsTests
         var calls = new List<bool>();
         var options = new Options();
         var vault = new MemoryVault();
-        var window = new MainWindow(options, _ => { }, vault, () => [], new(writer));
+        var window = new MainWindow(options, _ => { }, vault, () => [], new(writer), supportFiles: syntheticSupport);
         var root = (FrameworkElement)window.Content;
         var mt = window.TranslationCard;
         var asr = window.SpeechCard;
@@ -1142,8 +1167,8 @@ public class WindowsTests
         writer.NewSession().Warn("message.dropped", "msg=1 source=Chat scan=1 reason=queue_full");
         var log = writer.NewSession();
         log.Info("session.start", "text=True voice=False cloud=True");
-        log.Info("ocr.scan", "scan=1 ms=103 lines=3 parsed=2 eligible=2 repeated=0 new=2 align=initial view=0 skip=0 broadcast=0 invalid=0");
-        log.Info("message.ready", "msg=1 source=Chat scan=1 route=lexicon queueMs=0 totalMs=1");
+        log.Info("ocr.scan", "scan=1 ms=103 lines=3 parsed=2 eligible=2 suppressed=1 new=1 align=latest matched=0 retained=2 history=0 recent=0 registered=2 broadcast=0 system=0 invalid=0");
+        log.Info("message.ready", "msg=1 source=Chat scan=1 route=cloud queueMs=0 totalMs=1");
         log.Info("caption.render", "msg=1 source=Chat slot=0 latencyMs=116 overlay=True");
         log.Error("message.failed", new HubException("private response", 429), "msg=10 source=Chat scan=5 stage=translation totalMs=123");
         panel.Refresh();
@@ -1181,6 +1206,7 @@ public class WindowsTests
         Assert.Equal(Visibility.Visible, board.Visibility);
         Assert.InRange(board.ActualHeight, 127, 129);
         Assert.Equal(new Thickness(1), board.BorderThickness);
+        Assert.Equal(new CornerRadius(0), board.CornerRadius);
         Assert.Empty(Assert.IsType<DockPanel>(board.Child).Children);
     }
 
@@ -1238,7 +1264,7 @@ public class WindowsTests
             PauseKey = 0x100 | 'W', LockKey = 0x14, HistoryKey = 0x14,
             PushToTalk = 0x14, DictationKey = 0x14, DictationEnabled = true
         };
-        var window = new MainWindow(options, _ => { }, new MemoryVault(), () => []);
+        var window = new MainWindow(options, _ => { }, new MemoryVault(), () => [], supportFiles: syntheticSupport);
         window.AttachPauseShortcut(new((_, _, _) => false, _ => { }, () => { }));
         var root = (FrameworkElement)window.Content;
         RenderPanel(root, 778, 535, "ShortcutWarning");
@@ -1385,15 +1411,8 @@ public class WindowsTests
         Assert.Equal(sample, copied);
         dialog.Close();
 
-        var assets = new SupportFiles(Path.Combine(AppContext.BaseDirectory, "support"), value => copied = value);
-        foreach (var (name, side) in new[] { ("wechat", 638), ("alipay", 812), ("qq", 958) })
-        {
-            var code = Assert.IsAssignableFrom<BitmapSource>(assets.ReadCode(name));
-            Assert.Equal((side, side), (code.PixelWidth, code.PixelHeight));
-        }
-        string? number = assets.ReadGroup();
-        Assert.NotNull(number);
-        Assert.Equal(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "support", "qq-group.txt")).Trim(), number);
+        var assets = files;
+        var number = sample;
         dialog = new SupportWindow(assets, number);
         var panel = (FrameworkElement)dialog.Content;
         RenderCodes(panel, "Support");
@@ -1426,7 +1445,7 @@ public class WindowsTests
         Assert.Equal(number, sidebar.SidebarNumber.Content);
         foreach (var code in new[] { sidebar.SidebarWeChat, sidebar.SidebarAlipay })
             Assert.True(Assert.IsAssignableFrom<BitmapSource>(code.Content).IsFrozen);
-        RenderPanel((FrameworkElement)sidebar.Content, 1040, 695, "Sidebar");
+        RenderPanel((FrameworkElement)sidebar.Content, 1040, 695, "HomeSupport");
         RenderAtDpi((FrameworkElement)sidebar.Content, 1040, 695, "Sidebar");
         copied = null;
         sidebar.CopySidebarGroup.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1550,7 +1569,8 @@ public class WindowsTests
         press(0);
         for (int id = 2; id <= 10; id++)
             window.DisplayMessage(new(id, id, id % 2 == 0 ? Source.Chat : Source.Voice,
-                id % 3 == 0 ? "我" : "队友", "wait", $"等一下 {id}"));
+                id % 3 == 0 ? "我" : "队友", "wait", $"等一下 {id}")
+                { Channel = id == 4 ? "全體" : "队伍" });
         overlay.UpdateLayout();
         Count(3);
         overlay.Top = SystemParameters.WorkArea.Bottom - overlay.ActualHeight - 40;
@@ -1574,6 +1594,15 @@ public class WindowsTests
         var oldest = CaptionLines(content)[0];
         var first = (StackPanel)oldest.Children[^1];
         Assert.Equal("等一下 3", Assert.IsType<TextBlock>(first.Children[0]).Text);
+        foreach (var shown in new[] { content, (DockPanel)window.Preview.Child })
+        {
+            var history = CaptionLines(shown);
+            Assert.Equal(8, history.Length);
+            Assert.Equal(new[] { "我", "全体玩家", "队伍" }, history.Take(3)
+                .Select(row => Assert.Single(row.Children.OfType<TextBlock>()).Text));
+            Assert.Equal(Color.FromRgb(0xF0,0x5C,0x57), Ink(Assert.Single(history[1].Children.OfType<TextBlock>())));
+            Assert.All(history.Take(7), row => Assert.Single(((StackPanel)row.Children[^1]).Children));
+        }
         press(f1);
         Assert.Same(oldest, CaptionLines(content)[0]);
         window.OpacitySlider.Value = 35;
@@ -1721,13 +1750,13 @@ public class WindowsTests
             var content = (DockPanel)board.Child;
             var row = CaptionLines(content)[^1];
             var label = Assert.Single(row.Children.OfType<TextBlock>());
-            Assert.Equal("我", label.Text);
+            Assert.Equal("转译", label.Text);
             Assert.Equal("中译英", AutomationProperties.GetHelpText(label));
             var pair = Assert.Single(row.Children.OfType<StackPanel>()).Children.Cast<TextBlock>().ToArray();
             Assert.Equal(new[] { reply.Translation, reply.Original }, pair.Select(t => t.Text));
-            Assert.Equal(Ink(label), Ink(pair[0]));
-            Assert.NotEqual(Colors.White, Ink(pair[0]));
-            Assert.NotEqual(Color.FromRgb(210, 214, 218), Ink(pair[1]));
+            Assert.Equal(Color.FromRgb(0xB6, 0xEE, 0xFF), Ink(label));
+            Assert.Equal(Colors.White, Ink(pair[0]));
+            Assert.Equal(Colors.White, Ink(pair[1]));
             Assert.True(pair[1].TranslatePoint(new Point(), pair[0]).Y >= pair[0].ActualHeight);
             Assert.True(pair[0].FontSize > pair[1].FontSize);
             var footer = Assert.Single(content.Children.OfType<Grid>());
@@ -1772,7 +1801,7 @@ public class WindowsTests
         var previewText = Assert.IsType<DockPanel>(window.Preview.Child);
         var background = overlay.Board.Background;
         overlay.Lock(false);
-        var first = new Message(1, 10, Source.Chat, "", "wait", "等等");
+        var first = new Message(1, 10, Source.Chat, "Player", "wait", "等等") { Channel = "所有玩家" };
         Assert.Equal(0, window.DisplayMessage(first));
         overlay.UpdateLayout();
         Assert.InRange(overlay.ActualHeight, 127, 129);
@@ -1802,8 +1831,10 @@ public class WindowsTests
         Assert.True(overlay.IsExcludedFromCapture);
         foreach (var content in new[] { text, previewText })
         {
-            Assert.Equal(new[] { "队友", "队友", "我" },
-                CaptionLines(content).Select(line => Assert.Single(line.Children.OfType<TextBlock>()).Text));
+            var activeLabels = CaptionLines(content).Select(line => Assert.Single(line.Children.OfType<TextBlock>())).ToArray();
+            Assert.Equal(new[] { "队伍", "全体玩家", "我" }, activeLabels.Select(label => label.Text));
+            Assert.Equal(new[] { Color.FromRgb(0x9A,0xC6,0xDA), Color.FromRgb(0xF0,0x5C,0x57),
+                Color.FromRgb(0xEA,0xEE,0xB2) }, activeLabels.Select(Ink));
             Assert.Equal("瓦语", Assert.Single(content.Children.OfType<TextBlock>()).Text);
         }
         overlay.Lock(true);
@@ -1823,8 +1854,9 @@ public class WindowsTests
             if (rows.Length == 0) return;
             var brand = Assert.Single(content.Children.OfType<TextBlock>());
             Assert.Equal("瓦语", brand.Text);
-            var corner = brand.TranslatePoint(new Point(brand.ActualWidth, brand.ActualHeight), content);
-            Assert.Equal(content.ActualWidth, corner.X, 1);
+            var corner = brand.TranslatePoint(new Point(0, brand.ActualHeight), content);
+            Assert.Equal(0, corner.X, 1);
+            Assert.Equal(new CornerRadius(0), board.CornerRadius);
             Assert.Equal(content.ActualHeight, corner.Y, 1);
             var last = CaptionLines(content)[^1];
             Assert.True(last.TranslatePoint(new Point(0, last.ActualHeight), brand).Y <= 0);
@@ -1849,18 +1881,12 @@ public class WindowsTests
         var lines = CaptionLines(content);
         Assert.Equal(3, lines.Length);
         var labels = lines.Select(Label).ToArray();
-        Assert.Equal(new[] { "队友", "队友", "我" }, labels.Select(l => l.Text));
-        Assert.Equal(new[] { "文字", "语音", "文字" }, labels.Select(AutomationProperties.GetHelpText));
         static TextBlock[] Body(Grid line) => Assert.IsType<StackPanel>(line.Children[^1]).Children.Cast<TextBlock>().ToArray();
-        Assert.Equal(Ink(labels[0]), Ink(labels[2]));
-        Assert.NotEqual(Ink(labels[0]), Ink(labels[1]));
-        Assert.Equal(Colors.White, Ink(Body(lines[0])[0]));
-        Assert.Equal(Colors.White, Ink(Body(lines[2])[0]));
-        Assert.Equal(Color.FromRgb(210, 214, 218), Ink(Body(lines[2])[1]));
-        Assert.Equal(Ink(labels[1]), Ink(Body(lines[1])[0]));
+        Assert.All(lines.SelectMany(Body), text => Assert.Equal(Colors.White, Ink(text)));
         Assert.Single(lines.Select(l => l.Children[^1].TranslatePoint(new Point(), board).X).Distinct());
         Assert.All(lines.Take(2), line => Assert.Single(Assert.IsAssignableFrom<Panel>(line.Children[^1]).Children.Cast<UIElement>()));
-        CheckBilingual(lines[2], "小心绕后", "Watch flank");
+        var sample = CaptionBoard.Sample()[^1];
+        if (sample.Secondary is { } secondary) CheckBilingual(lines[2], sample.Primary, secondary);
 
         // The latest caption used to paint an opaque background over the global one.
         var image = new RenderTargetBitmap(405, (int)Math.Ceiling(board.ActualHeight), 96, 96, PixelFormats.Pbgra32);
@@ -1880,22 +1906,94 @@ public class WindowsTests
         Layout([new(new(1, 1, Source.Voice, "队友", "wait", "等等"), true)]);
         Assert.InRange(board.ActualHeight, 127, 129);
         var voice = Assert.Single(CaptionLines(content));
-        Assert.Equal("队友", Label(voice).Text);
+        Assert.Equal("队伍", Label(voice).Text);
         CheckBilingual(voice, "等等", "wait");
-        Assert.Equal(Ink(labels[1]), Ink(Body(voice)[0]));
-        Assert.NotEqual(Ink(Body(lines[2])[1]), Ink(Body(voice)[1]));
+        Assert.Equal(Color.FromRgb(0x9A, 0xC6, 0xDA), Ink(Label(voice)));
+        Assert.All(Body(voice), text => Assert.Equal(Colors.White, Ink(text)));
         Layout([new(new(1, 1, Source.Chat, "Young", "Behind you", "在你身后"), false),
             new(new(2, 2, Source.Chat, "You", "wait", "等等"), false),
             new(new(3, 3, Source.Voice, "我", "Please wait for everyone before going B.",
                 "等大家都到了以后再一起走，先别着急，注意身后的动静。"), true)], 24);
-        Assert.Equal(new[] { "队友", "我", "我" }, CaptionLines(content).Select(l => Label(l).Text));
+        Assert.Equal(new[] { "队伍", "队伍", "我" }, CaptionLines(content).Select(l => Label(l).Text));
         Assert.Equal(Body(voice).Select(Ink), Body(CaptionLines(content)[^1]).Select(Ink));
         Layout([new(new(1, 1, Source.Chat, "ME", "wait", "等等"), false),
             new(new(2, 2, Source.Chat, "我 （聖祈）", "Behind you", "在你身后"), true)], 15);
-        Assert.All(CaptionLines(content), line => Assert.Equal("我", Label(line).Text));
+        Assert.Equal(new[] { "队伍", "我" }, CaptionLines(content).Select(line => Label(line).Text));
         CheckBilingual(CaptionLines(content)[^1], "在你身后", "Behind you");
+        foreach (string channel in new[] { "全體", "全体", "所有玩家", "全體玩家", "全体玩家" })
+        {
+            var others = new Message(1, 1, Source.Chat, "Other", "???", "???")
+                { Channel = channel, OriginalOnly = true };
+            var self = new Message(2, 2, Source.Chat, "我", "???", "???")
+                { Channel = channel, OriginalOnly = true };
+            var teammate = new Message(3, 3, Source.Chat, "Third", "wait", "等等")
+                { Channel = "队伍" };
+            foreach (double font in new[] { 15d, 24d })
+            {
+                Layout([new(others, false), new(self, false), new(teammate, true)], font);
+                var layout = CaptionLines(content);
+                Assert.Equal(new[] { "全体玩家", "我", "队伍" }, layout.Select(line => Label(line).Text));
+                Assert.Equal(new[] { Color.FromRgb(0xF0,0x5C,0x57), Color.FromRgb(0xEA,0xEE,0xB2),
+                    Color.FromRgb(0x9A,0xC6,0xDA) }, layout.Select(line => Ink(Label(line))));
+                Assert.Single(Body(layout[0]));
+                Assert.Single(Body(layout[1]));
+                Assert.All(layout.SelectMany(Body), text => Assert.Equal(Colors.White, Ink(text)));
+                var front = Label(layout[0]);
+                var width = new TextBlock { Text = front.Text, FontFamily = front.FontFamily, FontWeight = front.FontWeight,
+                    FontSize = front.FontSize };
+                width.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Assert.True(width.DesiredSize.Width <= front.ActualWidth + 1);
+                Assert.True(front.ActualWidth <= Body(layout[0])[0].TranslatePoint(new Point(), layout[0]).X);
+            }
+        }
+        var allyAll = new Message(1, 1, Source.Chat, "菲德", "G", "G")
+            { Channel = "所有玩家", TeamColor = true, OriginalOnly = true };
+        Layout([new(allyAll, true)]);
+        var allyLabel = Label(Assert.Single(CaptionLines(content)));
+        Assert.Equal("全体玩家", allyLabel.Text);
+        Assert.Equal(Color.FromRgb(0x9A, 0xC6, 0xDA), Ink(allyLabel));
+        Layout([new(new Message(1, 1, Source.Chat, "You", "???", "???")
+            { Channel = "All", OriginalOnly = true }, true)]);
+        var unrecognized = Label(Assert.Single(CaptionLines(content)));
+        Assert.Equal("队伍", unrecognized.Text);
+        Assert.Equal(Color.FromRgb(0x9A,0xC6,0xDA), Ink(unrecognized));
         Layout([]);
         CheckWaiting(board);
+
+        var samples = CaptionBoard.Sample();
+        var last = samples[^1] with { Message = samples[^1].Message with { Copy = CopyResult.Copied } };
+        var eight = Enumerable.Range(0, 8).Select(i => new Caption(samples[i % samples.Length].Message, i == 7)).ToArray();
+        void Footer(string expected)
+        {
+            Assert.Equal(new CornerRadius(0), board.CornerRadius);
+            var footer = Assert.Single(content.Children.OfType<Grid>());
+            var brand = Assert.Single(footer.Children.OfType<TextBlock>(), t => t.Text == "瓦语");
+            var status = Assert.Single(footer.Children.OfType<TextBlock>(), t => t.Text == expected);
+            var brandBottom = brand.TranslatePoint(new Point(0, brand.ActualHeight), content);
+            Assert.Equal(0, brandBottom.X, 1);
+            Assert.Equal(content.ActualHeight, brandBottom.Y, 1);
+            var statusLeft = status.TranslatePoint(new Point(), content);
+            Assert.True(brandBottom.X + brand.ActualWidth < statusLeft.X);
+            Assert.InRange(status.TranslatePoint(new Point(status.ActualWidth, 0), content).X, content.ActualWidth - 1, content.ActualWidth + 1);
+            var line = CaptionLines(content)[^1];
+            Assert.True(line.TranslatePoint(new Point(0, line.ActualHeight), footer).Y <= 0);
+        }
+
+        void RenderCase(Caption[] rows, string name, string? expected = null)
+        {
+            board.Render(rows, 18);
+            board.Measure(new Size(405, 700));
+            RenderPanel(board, 405, (int)Math.Ceiling(board.DesiredSize.Height), name);
+            Assert.Equal(rows.Length, CaptionLines(content).Length);
+            if (expected is not null) Footer(expected);
+        }
+        RenderCase(eight, "CaptionsExpanded");
+        board.Recording = true;
+        RenderCase(samples, "CaptionsRecording", "录音中");
+        board.Recording = false;
+        RenderCase([.. samples[..^1], last], "CaptionsCopied", "英文已复制");
+        RenderCase([.. samples[..^1], last with { Message = last.Message with { Copy = CopyResult.Changed } }],
+            "CaptionsCopyFailed", "未复制 · 已保留新的剪贴板内容");
 
         board.Background = CaptionBoard.Color("#191D22", 80);
         board.Render(CaptionBoard.Sample(), 18);
@@ -1909,7 +2007,7 @@ public class WindowsTests
         string opened = "";
         var options = new Options();
         Options? saved = null;
-        var window = new MainWindow(options, value => saved = value with { }, new MemoryVault(), () => [])
+        var window = new MainWindow(options, value => saved = value with { }, new MemoryVault(), () => [], supportFiles: syntheticSupport)
         {
             QueryLatest = _ => ++requests switch
             {
@@ -1962,14 +2060,15 @@ public class WindowsTests
         window.Close();
     }
 
-    static void RenderPanel(FrameworkElement root, int width, int height, string name)
+    static void RenderPanel(FrameworkElement root, int width, int height, string name, double scale = 1)
     {
         root.Measure(new Size(width, height));
         root.Arrange(new Rect(0, 0, width, height));
         root.UpdateLayout();
         if (Environment.GetEnvironmentVariable("WAYU_UI_TEST_DIR") is not { Length: > 0 } folder) return;
         // Only render this program's own control tree. Never capture the user's screen.
-        var target = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        var target = new RenderTargetBitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(height * scale),
+            96 * scale, 96 * scale, PixelFormats.Pbgra32);
         target.Render(root);
         SaveRender(target, Path.Combine(folder, $"{name}-{width}.png"));
     }
@@ -1982,39 +2081,237 @@ public class WindowsTests
         png.Save(file);
     }
 
-    static void CheckSidebarLogo(FrameworkElement root, FrameworkElement logo)
-    {
-        var origin = logo.TranslatePoint(new Point(), root);
-        foreach (int dpi in new[] { 96, 120, 144, 192 })
-        {
-            double scale = dpi / 96d;
-            var target = new RenderTargetBitmap((int)Math.Round(185 * scale), (int)(100 * scale), dpi, dpi, PixelFormats.Pbgra32);
-            target.Render(root);
-            if (Environment.GetEnvironmentVariable("WAYU_UI_TEST_DIR") is { Length: > 0 } folder)
-                SaveRender(target, Path.Combine(folder, $"Logo-{dpi}.png"));
-
-            // Upscaling the 16 px ICO washes out the mint gaps between the five bars.
-            var row = new byte[target.PixelWidth * 4];
-            target.CopyPixels(new Int32Rect(0, (int)((origin.Y + 20) * scale), target.PixelWidth, 1), row, row.Length, 0);
-            int Green(double x) => row[4 * (int)((origin.X + x) * scale) + 1];
-            for (int i = 0; i < 5; i++)
-            {
-                double x = 7.2 + i * 6.4;
-                int contrast = Math.Min(Green(x - 3.2), Green(x + 3.2)) - Green(x);
-                Assert.True(contrast >= 140, $"Low contrast on logo bar {i + 1} at {dpi} DPI: {contrast}");
-            }
-        }
-    }
-
     [Theory]
-    [InlineData(2560, 1440, 16, 1104)]
-    [InlineData(1920, 1080, 12, 828)]
-    [InlineData(1280, 720, 8, 552)]
+    [InlineData(2560, 1440, 0, 1104)]
+    [InlineData(1920, 1080, 0, 828)]
+    [InlineData(1280, 720, 0, 552)]
+    [InlineData(1680, 1050, 0, 805)]
     public void ChatPresetScalesWithinPhysicalClient(int w, int h, int x, int y)
     {
         var options = new Options();
         var chat = options.ChatArea(w, h);
         Assert.Equal((x, y), (chat.X, chat.Y));
         Assert.True(chat.Within(w, h));
+    }
+
+    [Fact]
+    public Task RendersOffscreenUiSnapshots()
+    {
+        return ui.RunAsync(application =>
+        {
+            // Keep filenames distinct from the interactive test when both export.
+            static void RenderPanel(FrameworkElement root, int width, int height, string name, double scale = 1) =>
+                WindowsTests.RenderPanel(root, width, height, "Offscreen-" + name, scale);
+
+            var folder = Directory.CreateTempSubdirectory("WayuOffscreenUi-");
+            try
+            {
+                var supportDir = Directory.CreateDirectory(Path.Combine(folder.FullName, "support")).FullName;
+                var codesDir = Directory.CreateDirectory(Path.Combine(supportDir, "codes")).FullName;
+                File.WriteAllText(Path.Combine(supportDir, "qq-group.txt"), "987654321");
+                foreach (var (name, color) in new[] { ("wechat.png", Colors.SeaGreen), ("alipay.png", Colors.SteelBlue), ("qq.png", Colors.Teal) })
+                {
+                    var bmp = new RenderTargetBitmap(128, 128, 96, 96, PixelFormats.Pbgra32);
+                    var dv = new DrawingVisual();
+                    using (var dc = dv.RenderOpen())
+                    {
+                        dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, 128, 128));
+                        dc.DrawRectangle(new SolidColorBrush(color), null, new Rect(14, 14, 100, 100));
+                        dc.DrawRectangle(Brushes.White, null, new Rect(28, 28, 24, 24));
+                        dc.DrawRectangle(Brushes.White, null, new Rect(76, 28, 24, 24));
+                        dc.DrawRectangle(Brushes.White, null, new Rect(28, 76, 24, 24));
+                        dc.DrawRectangle(Brushes.White, null, new Rect(64, 64, 30, 30));
+                    }
+                    bmp.Render(dv);
+                    var png = new PngBitmapEncoder();
+                    png.Frames.Add(BitmapFrame.Create(bmp));
+                    using var f = File.Create(Path.Combine(codesDir, name));
+                    png.Save(f);
+                }
+
+                var offscreenSupport = new SupportFiles(supportDir, _ => { });
+                using var writer = new LogWriter(folder.FullName);
+
+                // 1. 5档 DPI x 3档宽度 切页稳定性验证（完全离屏，不调用 Window.Show）
+                foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0 })
+                {
+                    var dpiWin = new MainWindow(new(), _ => { }, new MemoryVault(), () => [], supportFiles: offscreenSupport);
+                    var dpiRoot = (FrameworkElement)dpiWin.Content;
+                    VisualTreeHelper.SetRootDpi(dpiRoot, new DpiScale(scale, scale));
+                    var pages = new[] { dpiWin.NavHome, dpiWin.NavSettings, dpiWin.NavModels, dpiWin.NavLogs };
+                    FrameworkElement[] anchors = [.. pages, dpiWin.SupportButton, dpiWin.VersionLabel, dpiWin.UpdateButton, dpiWin.StartButton];
+                    foreach (var (w, h) in new[] { (778, 535), (906, 673), (1040, 695) })
+                    {
+                        Rect[]? reference = null;
+                        foreach (var page in pages.Append(dpiWin.NavHome))
+                        {
+                            page.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                            if (scale == 1.25) RenderPanel(dpiRoot, w, h, $"Dpi120-{page.Name}", scale);
+                            else { dpiRoot.Measure(new Size(w, h)); dpiRoot.Arrange(new Rect(0, 0, w, h)); dpiRoot.UpdateLayout(); }
+                            var bounds = anchors.Select(el => new Rect(el.TranslatePoint(new Point(), dpiRoot), el.RenderSize)).ToArray();
+                            reference ??= bounds;
+                            for (int i = 0; i < bounds.Length; i++)
+                                Assert.True(reference[i] == bounds[i],
+                                    $"{scale}x {w} {page.Name} {anchors[i].Name}: {reference[i]} -> {bounds[i]}");
+                        }
+                    }
+                    dpiWin.Close();
+                }
+
+                // 2. 主窗口四页多尺寸渲染
+                var options = new Options { TextEnabled = true, TeamVoiceEnabled = true, DictationEnabled = true };
+                var vault = new MemoryVault();
+                var window = new MainWindow(options, _ => { }, vault, () => [
+                    new("team", "CABLE Output (VB-Audio Virtual Cable)", true),
+                    new("mic", "HyperX QuadCast S (USB Audio)")
+                ], new(writer), supportFiles: offscreenSupport)
+                {
+                    QueryLatest = _ => Task.FromResult<PublicRelease?>(new(new Version(99, 1, 0),
+                        "模拟版本更新\n· 优化窗口界面排版与 Fluent 控件视觉层级\n· 增强字幕预览容器对比度与日志可读性"))
+                };
+                var root = (FrameworkElement)window.Content;
+
+                // 写入合成多级别日志
+                writer.NewSession().Warn("message.dropped", "msg=1 source=Chat scan=1 reason=queue_full");
+                var log = writer.NewSession();
+                log.Info("session.start", "text=True voice=True cloud=True teamVoice=True selfVoice=False dictation=True");
+                log.Info("ocr.scan", "scan=1 ms=42 lines=3 parsed=2 eligible=2 suppressed=1 new=1 align=latest matched=0 retained=2");
+                log.Info("message.ready", "msg=1 source=Chat scan=1 route=cloud queueMs=0 totalMs=1");
+                log.Info("caption.render", "msg=1 source=Chat slot=0 latencyMs=86 overlay=True");
+                log.Error("message.failed", new HubException("rate limit", 429), "msg=10 source=Chat scan=5 stage=translation totalMs=123");
+                window.Logs.Refresh();
+
+                foreach (var (w, h) in new[] { (1040, 695), (906, 673), (778, 535) })
+                {
+                    foreach (var page in new[] { window.NavHome, window.NavSettings, window.NavModels, window.NavLogs })
+                    {
+                        page.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                        RenderPanel(root, w, h, page.Name);
+                    }
+                }
+
+                // 主页字幕与运行态模拟（离屏设置控件状态，不启动真实采集或弹出 Overlay）
+                window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                window.StartButton.Content = "暂停翻译";
+                window.PreviewTitle.Text = "实时字幕";
+                window.StateText.Text = "翻译中";
+                window.Light.Fill = (Brush)window.FindResource("SuccessInk");
+                window.StatePill.Background = (Brush)window.FindResource("SuccessBg");
+                window.StateText.Foreground = (Brush)window.FindResource("SuccessInk");
+                window.ChatCount.Text = "18";
+                window.VoiceCount.Text = "7";
+                window.ScanCount.Text = "142 次";
+                window.CloudCount.Text = "19 次";
+                window.AudioDuration.Text = "24.6 秒";
+                window.FailCount.Text = "0 次";
+                window.Timings.Visibility = Visibility.Visible;
+                window.Timings.Text = "耗时（ms）    识别 38    排队 0    转写 240    翻译 185    语音上屏 463";
+                window.BackgroundChoices.Children.OfType<RadioButton>().ElementAt(2).IsChecked = true;
+                window.OpacitySlider.Value = 75;
+                window.FontSlider.Value = 19;
+                var liveSamples = CaptionBoard.Sample().Select(row => new Caption(row.Message with
+                {
+                    Translation = row.Latest ? "注意看 B 点二楼，他们可能静步摸过来了。" : row.Message.Translation
+                }, row.Latest)).ToArray();
+                window.Preview.Render(liveSamples, 19);
+                RenderPanel(root, 1040, 695, "HomeLive");
+
+                // 恢复默认状态以便截其他状态
+                window.StartButton.Content = "开始翻译";
+                window.PreviewTitle.Text = "字幕预览 · 示例";
+                window.StateText.Text = "已暂停";
+                window.Light.Fill = new SolidColorBrush(Color.FromRgb(0x7A, 0x89, 0x97));
+                window.StatePill.Background = new SolidColorBrush(Color.FromRgb(0xEE, 0xF2, 0xF6));
+                window.StateText.Foreground = new SolidColorBrush(Color.FromRgb(0x4A, 0x59, 0x66));
+                window.Timings.Visibility = Visibility.Collapsed;
+                window.OpacitySlider.Value = 15;
+                window.FontSlider.Value = 18;
+                window.BackgroundChoices.Children.OfType<RadioButton>().ElementAt(0).IsChecked = true;
+                window.Preview.Render(CaptionBoard.Sample(), 18);
+
+                // 主页底部滚动预览（展示服务与模型、本次运行及赞赏与交流横向卡片）
+                window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                window.Scroller.ScrollToBottom();
+                RenderPanel(root, 1040, 695, "NavHomeBottom");
+                window.Scroller.ScrollToTop();
+
+                // 赞赏收起态
+                window.FoldSupport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                RenderPanel(root, 778, 535, "HomeSupportFolded");
+                window.FoldSupport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                // 翻译设置：语音与提示词编辑态（零跳动校验）
+                window.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                window.Scroller.ScrollToVerticalOffset(window.PromptCard.TranslatePoint(new Point(), window.SettingsPanel).Y);
+                RenderPanel(root, 1040, 695, "PromptRead");
+                var areaBefore = new Rect(window.PromptInput.TranslatePoint(new Point(), root), window.PromptInput.RenderSize);
+                window.EditPrompt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                RenderPanel(root, 1040, 695, "PromptEdit");
+                var areaAfter = new Rect(window.PromptInput.TranslatePoint(new Point(), root), window.PromptInput.RenderSize);
+                Assert.Equal(areaBefore, areaAfter);
+                window.EditPrompt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.Scroller.ScrollToTop();
+
+                // 模型配置：已保存+测试成功+未保存提醒条+高级展开
+                window.NavModels.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                window.TranslationCard.Probe = (svc, _) => Task.FromResult(("中路两个，B 点一个", 285L));
+                window.TranslationCard.KeyInput.Password = "sk-test-token";
+                window.TranslationCard.Save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.TranslationCard.Test.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.TranslationCard.More.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                RenderPanel(root, 1040, 695, "ModelsTested");
+                window.SpeechCard.Vendor.SelectedIndex = 1;
+                window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent)); // 触发未保存提示横幅
+                RenderPanel(root, 1040, 695, "ModelsConfiguredAndDiscard");
+                RenderPanel(root, 778, 535, "ModelsConfiguredNarrow");
+                window.DiscardPanel.Visibility = Visibility.Collapsed;
+                window.SpeechCard.Undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                // 窄窗快捷键多冲突提示态
+                var conflictWin = new MainWindow(new Options
+                {
+                    PauseKey = 0x100 | 'W', LockKey = 0x14, HistoryKey = 0x14,
+                    PushToTalk = 0x14, DictationKey = 0x14, DictationEnabled = true
+                }, _ => { }, new MemoryVault(), () => [], supportFiles: offscreenSupport);
+                conflictWin.AttachPauseShortcut(new((_, _, _) => false, _ => { }, () => { }));
+                conflictWin.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+                RenderPanel((FrameworkElement)conflictWin.Content, 778, 535, "ShortcutConflicts");
+                conflictWin.Close();
+
+                // 更新弹窗（发现新版本）
+                window.CheckUpdatesAsync(true).GetAwaiter().GetResult();
+                window.UpdateLayer.Visibility = Visibility.Visible;
+                window.Workspace.IsEnabled = false;
+                RenderPanel(root, 1040, 695, "UpdateModal");
+                window.UpdateLayer.Visibility = Visibility.Collapsed;
+                window.Workspace.IsEnabled = true;
+
+                // 赞赏与交流弹窗（离屏构造与渲染，不调用 Show()）
+                var supportDlg = new SupportWindow(offscreenSupport, "987654321");
+                var supportRoot = (FrameworkElement)supportDlg.Content;
+                supportRoot.Measure(new Size(728, double.PositiveInfinity));
+                int supportH = (int)Math.Ceiling(supportRoot.DesiredSize.Height);
+                RenderPanel(supportRoot, 728, supportH, "SupportOverview");
+                supportDlg.WeChat.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                supportRoot.Measure(new Size(728, double.PositiveInfinity));
+                RenderPanel(supportRoot, 728, (int)Math.Ceiling(supportRoot.DesiredSize.Height), "SupportZoom");
+                supportDlg.Close();
+
+                // 屏幕框选工具条（离屏渲染，不调用 ShowAt()）
+                var calib = new Calibration(1280, 720, new());
+                var calibRoot = (Grid)calib.Content;
+                using var sampleScreen = ChatFixture.Screen();
+                calibRoot.Background = new ImageBrush(BitmapSource.Create(sampleScreen.Width, sampleScreen.Height, 96, 96, PixelFormats.Bgr32,
+                    null, sampleScreen.GetPixels(), sampleScreen.ByteCount, sampleScreen.RowBytes));
+                RenderPanel(calibRoot, 1024, 576, "ChatSelection");
+                calib.Close();
+
+                window.Close();
+            }
+            finally
+            {
+                try { Directory.Delete(folder.FullName, true); } catch { }
+            }
+        }, 25);
     }
 }

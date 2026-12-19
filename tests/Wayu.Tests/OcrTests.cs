@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Net.Http;
+using System.Net.Http.Json;
 using SkiaSharp;
 using Xunit.Abstractions;
 
@@ -5,6 +8,243 @@ namespace Wayu.Tests;
 
 public class OcrTests(ITestOutputHelper output)
 {
+    static readonly SKColor Gold = SKColor.Parse("#FFE185"), Pink = SKColor.Parse("#FF9EF7"),
+        Purple = SKColor.Parse("#BAAFFF"), Blue = SKColor.Parse("#9AC6DA"),
+        Yellow = SKColor.Parse("#EAEEB2"), Red = SKColor.Parse("#F05C57");
+
+    static SKColor Blend(SKColor ink, SKColor background, double opacity)
+    {
+        byte Mix(byte a, byte b) => (byte)Math.Round(a * opacity + b * (1 - opacity));
+        return new(Mix(ink.Red, background.Red), Mix(ink.Green, background.Green), Mix(ink.Blue, background.Blue));
+    }
+
+    static SKBitmap InkFixture(SKColor prefix, SKColor sender, int scale, SKColor background, double opacity)
+    {
+        var frame = new SKBitmap(155 * scale, 20 * scale, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        using var canvas = new SKCanvas(frame);
+        using var paint = new SKPaint();
+        canvas.Clear(background);
+        canvas.Scale(scale);
+        void Strokes(int start, int glyphs, SKColor color)
+        {
+            paint.Color = Blend(color, background, opacity);
+            for (int glyph = 0; glyph < glyphs; glyph++)
+            {
+                int x = start + 7 * glyph;
+                canvas.DrawRect(x, 5, 2, 10, paint);
+                canvas.DrawRect(x + 2, 8, 2, 2, paint);
+                canvas.DrawRect(x + 4, 5, 1, 10, paint);
+            }
+        }
+        Strokes(6, 4, prefix);
+        Strokes(37, 4, sender);
+        Strokes(69, 10, SKColors.White);
+        return frame;
+    }
+
+    [Theory]
+    [InlineData(1, "#172b39", 1.0)]
+    [InlineData(2, "#303436", 0.92)]
+    public void PrefixInkSeparatesBroadcastSystemTeamAndAllFromSenderInk(int scale,
+        string background, double opacity)
+    {
+        var bg = SKColor.Parse(background);
+        ChatInk Read(SKColor prefix, SKColor sender)
+        {
+            using var frame = InkFixture(prefix, sender, scale, bg, opacity);
+            return LocalOcr.AnalyzeInk(frame, new SKRectI(1, 0, frame.Width, frame.Height));
+        }
+        Assert.Equal(ChatHeader.Broadcast, Read(Gold, Yellow).Header);
+        Assert.Equal(ChatHeader.System, Read(Pink, Yellow).Header);
+        Assert.Equal(ChatHeader.Party, Read(Purple, Yellow).Header);
+        Assert.Equal(ChatHeader.Team, Read(Blue, Blue).Header);
+        Assert.Equal(ChatHeader.All, Read(Red, Red).Header);
+        Assert.True(Read(Blue, Yellow).Self);
+        Assert.False(Read(Gold, Yellow).Self);
+        Assert.False(Read(Pink, Yellow).Self);
+        Assert.False(Read(Purple, Yellow).Self);
+        Assert.False(Read(Red, Red).Self);
+    }
+
+    [Fact]
+    public void WhiteAndIsolatedColorDoNotEstablishSpeakerOrChannel()
+    {
+        using var frame = InkFixture(SKColors.White, SKColors.White, 1, SKColor.Parse("#26343a"), 1);
+        frame.SetPixel(1, 5, Yellow);
+        frame.SetPixel(3, 4, Gold);
+        frame.SetPixel(130, 8, Pink);
+        var ink = LocalOcr.AnalyzeInk(frame, new SKRectI(0, 0, frame.Width, frame.Height));
+        Assert.Equal(ChatHeader.Unknown, ink.Header);
+        Assert.False(ink.Self);
+    }
+
+    [Fact]
+    public void ClippedLeftEdgeAndBrightBackdropAreConservativelyUnclassified()
+    {
+        using var full = InkFixture(Gold, Yellow, 1, SKColor.Parse("#26343a"), 1);
+        using var cropped = new SKBitmap();
+        Assert.True(full.ExtractSubset(cropped, new SKRectI(6, 0, full.Width, full.Height)));
+        var clipped = LocalOcr.AnalyzeInk(cropped, new SKRectI(0, 0, cropped.Width, cropped.Height));
+        Assert.Equal(ChatHeader.Unknown, clipped.Header);
+        Assert.False(clipped.Self);
+        using var wall = new SKBitmap(120, 20, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        wall.Erase(Gold);
+        Assert.Equal(default(ChatInk), LocalOcr.AnalyzeInk(wall, new SKRectI(0,0,wall.Width,wall.Height)));
+    }
+
+    // Real OCR fixture: render anonymized synthetic chat at a fixed baseline.
+    // Only the channel/speaker colors vary; glyphs never come from a capture.
+    static SKBitmap ColorChatFrame(bool displaced = false, bool editTail = false, string? tail = null, bool backdrop = false)
+    {
+        var frame = new SKBitmap(470, 245, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        using var canvas = new SKCanvas(frame);
+        canvas.Clear(SKColor.Parse("#172b39"));
+        using var face = SKTypeface.FromFamilyName("Microsoft YaHei UI");
+        using var font = new SKFont(face, 22);
+        using var paint = new SKPaint { IsAntialias = true };
+        if (backdrop)
+        {
+            paint.Color = SKColor.Parse("#344758");
+            canvas.DrawRect(55, 226, 240, 19, paint);
+        }
+        float y = displaced ? 31 : 25;
+        void Text(string text, float x, SKColor color)
+        {
+            paint.Color = color;
+            canvas.DrawText(text, x, y, SKTextAlign.Left, font, paint);
+        }
+        void Row(string channel, SKColor ink, string speaker, SKColor sender, string body)
+        {
+            float start = 14;
+            Text(channel, start, ink);
+            start += font.MeasureText(channel) + 8;
+            Text(speaker, start, sender);
+            start += font.MeasureText(speaker) + 7;
+            Text(body, start, SKColors.White);
+            y += 30;
+        }
+        Row("(廣播)", Gold, "聖祈:", Yellow, "11");
+        Row("(群組)", Purple, "玩家:", Yellow, "22");
+        Row("(隊伍)", Blue, "蘇法:", Blue, "111");
+        Row("(系統)", Pink, "消息:", Yellow, "999");
+        Text("999 continuation", 14, SKColors.White);
+        y += 30;
+        Row("(全體)", Red, "蘇法:", Red, tail ?? (editTail ? "2HP" : "1HP"));
+        Row("(廣播)", Gold, "消息:", Yellow, "33");
+        return frame;
+    }
+
+    [Fact]
+    public void ColorPreflightReducesRealInferenceWhileKeepingPixelCacheAndBoundaries()
+    {
+        using var frame = ColorChatFrame();
+        using var shifted = ColorChatFrame(displaced: true);
+        using var changed = ColorChatFrame(displaced: true, editTail: true);
+        using var before = new LocalOcr();
+        using var after = new LocalOcr();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var without = before.ReadDetailed(frame, default, useColor: false);
+        var beforeTime = timer.Elapsed.TotalMilliseconds;
+        timer.Restart();
+        var with = after.ReadDetailed(frame, default);
+        var afterTime = timer.Elapsed.TotalMilliseconds;
+        output.WriteLine($"frames=1/1 candidates={without.Candidates}/{with.Candidates} inferred={without.Inferred}/{with.Inferred} " +
+            $"filtered={without.Filtered}/{with.Filtered} rejected={without.Rejected}/{with.Rejected} " +
+            $"reused={without.Reused}/{with.Reused} ms={beforeTime:F1}/{afterTime:F1}");
+        Assert.Equal(without.Candidates, with.Candidates);
+        Assert.Equal(0, without.Filtered);
+        Assert.Equal(4, with.Filtered);
+        Assert.Equal(without.Inferred - with.Filtered, with.Inferred);
+        Assert.Equal(2, with.Rows.Count(row => row.Ink.Header == ChatHeader.Broadcast));
+        Assert.Single(with.Rows, row => row.Ink.Header == ChatHeader.System);
+        Assert.Single(with.Rows, row => row.Ink.Header == ChatHeader.Party);
+        Assert.Contains(with.Rows, row => row.Text.Contains("111"));
+
+        Assert.Throws<OperationCanceledException>(() => after.ReadDetailed(changed, new CancellationToken(true)));
+        var reusedWithout = before.ReadDetailed(shifted, default, useColor: false);
+        var reusedWith = after.ReadDetailed(shifted, default);
+        Assert.Equal(0, reusedWith.Inferred);
+        Assert.Equal(0, reusedWithout.Inferred);
+        Assert.Equal(without.Inferred, reusedWithout.Reused);
+        Assert.Equal(with.Inferred, reusedWith.Reused);
+
+        var changedWith = after.ReadDetailed(changed, default);
+        var changedWithout = before.ReadDetailed(changed, default, useColor: false);
+        output.WriteLine($"frames=3/3 cumulativeInferred={without.Inferred + reusedWithout.Inferred + changedWithout.Inferred}/" +
+            $"{with.Inferred + reusedWith.Inferred + changedWith.Inferred}; cumulativeReused=" +
+            $"{without.Reused + reusedWithout.Reused + changedWithout.Reused}/{with.Reused + reusedWith.Reused + changedWith.Reused}");
+        Assert.Equal(1, changedWith.Inferred);
+        Assert.Equal(1, changedWithout.Inferred);
+        Assert.Contains(changedWith.Rows, row => Language.Fingerprint(row.Text).Contains("2HP", StringComparison.Ordinal));
+        Assert.DoesNotContain(changedWith.Rows, row => Language.Fingerprint(row.Text).Contains("1HP", StringComparison.Ordinal));
+    }
+
+    sealed class ColorFixtureTranslation : HttpMessageHandler
+    {
+        public readonly ConcurrentQueue<string> Requests = new();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Requests.Enqueue(await request.Content!.ReadAsStringAsync(token));
+            return new() { Content = JsonContent.Create(new { choices = new[] { new { message = new { content = "模拟译文" } } } }) };
+        }
+    }
+
+    [Fact]
+    public async Task ColorBitmapAnalysisToSubtitlesMatchesTextOnlyOnKnownChannels()
+    {
+        using var frame = ColorChatFrame();
+        using var shifted = ColorChatFrame(displaced: true);
+        using var edited = ColorChatFrame(displaced: true, editTail: true);
+        using var before = new LocalOcr();
+        using var after = new LocalOcr();
+        async Task<(string[] Bodies, int Duplicates, int Misses)> Replay(LocalOcr engine, bool useColor)
+        {
+            using var handler = new ColorFixtureTranslation();
+            using var http = new HttpClient(handler);
+            ConcurrentQueue<Message> emitted = new();
+            using var ready = new SemaphoreSlim(0);
+            var session = new LiveSession(new(), new("color-fixture", client: http), message =>
+            {
+                emitted.Enqueue(message);
+                ready.Release();
+            }, _ => { }, Assert.Fail, default);
+            var tracker = new ChatTracker();
+            int duplicate = 0, missed = 0, expected = 0;
+            foreach (var frameAndTail in new[] { (frame, "1HP"), (shifted, ""), (edited, "2HP") })
+            {
+                var scan = engine.ReadDetailed(frameAndTail.Item1, default, useColor);
+                var rows = ChatParser.Parse(scan.Rows);
+                Assert.DoesNotContain(rows, row => row.Eligible && row.Body.Contains("continuation"));
+                session.AcceptScan(tracker, scan.Rows.Length, rows, expected * 1000);
+                if (frameAndTail.Item2 == "")
+                {
+                    // Dispatch decisions are synchronous even when model responses are async.
+                    duplicate += session.ChatRows - expected;
+                    continue;
+                }
+                expected++;
+                if (session.ChatRows < expected || !await ready.WaitAsync(TimeSpan.FromSeconds(4))) missed++;
+            }
+            var messages = emitted.ToArray();
+            var originals = messages.Select(message => Language.Fingerprint(message.Original)).ToArray();
+            Assert.Equal(new[] { "1HP", "2HP" }, originals);
+            Assert.All(messages, m => Assert.Equal("模拟译文", m.Translation));
+            Assert.Equal(2, handler.Requests.Count);
+            if (useColor)
+            {
+                Assert.All(messages, m => Assert.Equal("全体", ChatLine.NormalizeChannel(m.Channel!)));
+                Assert.All(messages, m => Assert.False(m.FromSelf));
+            }
+            Assert.Equal(0, duplicate);
+            Assert.Equal(0, missed);
+            return (originals, duplicate, missed);
+        }
+        var textOnly = await Replay(before, false);
+        var useColor = await Replay(after, true);
+        output.WriteLine($"frames=3/3, subtitles={textOnly.Bodies.Length}/{useColor.Bodies.Length}, " +
+            $"duplicates={textOnly.Duplicates}/{useColor.Duplicates}, missed={textOnly.Misses}/{useColor.Misses}");
+    }
+
     [Fact]
     public void FrameChangesAccumulateAcrossScansAndResetOnResize()
     {
@@ -32,6 +272,35 @@ public class OcrTests(ITestOutputHelper output)
         resized.Erase(SKColors.Black);
         Assert.True(changes.Changed(resized));
         Assert.False(changes.Changed(resized));
+    }
+
+    [Fact]
+    public void FrameChangesMustNotBeReplacedByALabelOnlyColorSummary()
+    {
+        using var a = ColorChatFrame(tail: "A");
+        using var aBackground = ColorChatFrame(tail: "A", backdrop: true);
+        using var b = ColorChatFrame(tail: "B");
+        using var hp1 = ColorChatFrame(tail: "1HP");
+        using var hp2 = ColorChatFrame(tail: "2HP");
+        var shape = new FrameChanges();
+        ChatInk[]? reference = null;
+        int changedOutline = 0, changedLabels = 0, outlineMisses = 0, labelMisses = 0;
+        foreach (var (frame, contentChanged) in new[] { (a, true), (aBackground, false), (b, true), (hp1, true), (hp2, true) })
+        {
+            var labels = LocalOcr.Rows(frame).Select(box => LocalOcr.AnalyzeInk(frame, box)).ToArray();
+            bool outlineTrigger = shape.Changed(frame);
+            bool labelTrigger = reference == null || !labels.SequenceEqual(reference);
+            reference = labels;
+            if (outlineTrigger) changedOutline++;
+            if (labelTrigger) changedLabels++;
+            if (contentChanged && !outlineTrigger) outlineMisses++;
+            if (contentChanged && !labelTrigger) labelMisses++;
+            if (!contentChanged) Assert.False(outlineTrigger);
+        }
+        output.WriteLine($"5 frames (one dark backdrop-only): existing shape triggers={changedOutline} misses={outlineMisses}; " +
+            $"label-only color summary triggers={changedLabels} misses={labelMisses} before timer fallback.");
+        Assert.Equal(0, outlineMisses);
+        Assert.True(labelMisses >= 2);
     }
 
     [Fact]
@@ -84,14 +353,34 @@ public class OcrTests(ITestOutputHelper output)
         Assert.Equal(new[] { "go B", "Watch flank", "go B", "wait" }, parsed.Select(p => p.Body));
         Assert.All(parsed, p => Assert.True(p.Eligible));
         var tracker = new ChatTracker();
-        Assert.Equal(4, tracker.Advance(parsed).Count());
+        Assert.Same(parsed[^1], Assert.Single(tracker.Advance(parsed)));
         Assert.Empty(tracker.Advance(parsed));
         Assert.True(ChatParser.IsSelfLabel(parsed[^1].Speaker));
         Assert.All(parsed[..^1], row => Assert.False(ChatParser.IsSelfLabel(row.Speaker)));
     }
 
     [Fact]
-    public void ScrollingAndResendingReusePixelsButStillAdvanceTheChat()
+    public void ChannelFilteringStopsWrappedNoticesButLeavesLiteralEnglishLabelsOrdinary()
+    {
+        var rows = ChatParser.Parse([
+            "（隊伍）甲：系统有问题", "请等一下",
+            "[ 系統 ] 我：系统通知", "通知续行",
+            "（廣播）我：广播通知", "广播续行",
+            "( 全體玩家 ) 乙：好了", "(Broadcast) Charlie: ok",
+            "(System) Dana: normal", "(Team) Eli: hello", "(All) Fred: all"
+        ]).Where(row => row.Eligible).ToArray();
+        Assert.Equal(new[] { "系统有问题 请等一下", "好了", "ok", "normal", "hello", "all" },
+            rows.Select(row => row.Body));
+
+        var tracker = new ChatTracker();
+        Assert.Same(rows[^1], Assert.Single(tracker.Advance(rows, 0, out var first)));
+        Assert.Equal(6, first.Retained);
+        Assert.Empty(tracker.Advance(rows, 220, out var stable));
+        Assert.Equal(6, stable.Retained);
+    }
+
+    [Fact]
+    public void ScrollingAndEqualTailReusePixelsWithoutRewinding()
     {
         using var screen = ChatFixture.Screen();
         var r = ChatFixture.Chat;
@@ -103,13 +392,14 @@ public class OcrTests(ITestOutputHelper output)
         var tracker = new ChatTracker();
         var initial = engine.Read(first, default, out int boxes, out int reused);
         Assert.Equal((2, 0), (boxes, reused));
-        Assert.Equal(2, tracker.Advance(ChatParser.Parse(initial)).Count());
+        Assert.Equal("Watch flank", Assert.Single(tracker.Advance(ChatParser.Parse(initial))).Body);
 
         // The same two lines moved down and a second copy of line one arrived.
         var next = engine.Read(moved, default, out boxes, out reused);
         Assert.Equal((3, 3), (boxes, reused));
         Assert.Equal(new[] { initial[0], initial[1], initial[0] }, next);
-        Assert.Equal("go B", Assert.Single(tracker.Advance(ChatParser.Parse(next))).Body);
+        Assert.Empty(tracker.Advance(ChatParser.Parse(next), 100, out var unchanged));
+        Assert.Equal(2, unchanged.Retained);
         Assert.Empty(tracker.Advance(ChatParser.Parse(engine.Read(moved, default))));
     }
 

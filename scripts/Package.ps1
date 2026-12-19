@@ -13,6 +13,10 @@ $WayuPackage = $WayuGuides + @(
     'licenses/ONNX-Notices.txt', 'licenses/ONNX-Runtime.txt', 'licenses/RapidOcrNet.txt',
     'licenses/PaddleOCR.txt', 'licenses/PaddleOCR-Notice.txt', 'licenses/Silero.txt',
     'licenses/SkiaSharp-Notices.txt', 'licenses/SkiaSharp.txt',
+    'Microsoft.Windows.SDK.NET.dll', 'WinRT.Runtime.dll', 'SharpGen.Runtime.dll', 'SharpGen.Runtime.COM.dll',
+    'Vortice.Direct3D11.dll', 'Vortice.DirectX.dll', 'Vortice.DXGI.dll', 'Vortice.Mathematics.dll',
+    'licenses/WindowsSdk.rtf', 'licenses/CsWinRT.txt', 'licenses/SharpGenTools.txt',
+    'licenses/Vortice.Windows.txt', 'licenses/Vortice.Mathematics.txt',
     'models/silero_vad.onnx', 'models/zh.onnx', 'models/zh.txt'
 )
 function Assert-WayuSetup {

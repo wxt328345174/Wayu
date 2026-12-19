@@ -39,7 +39,7 @@ internal sealed record Provider(string Id, string Name, string Address, string[]
     };
 }
 
-internal static class Providers
+internal static partial class Providers
 {
     public const string HyAsr = "hy-asr-3.0";
     public const string QwenAsr = "qwen3-asr-flash";
@@ -69,11 +69,21 @@ internal static class Providers
     public static string BailianBase(string workspace) => workspace.Length == 0 ? "" :
         $"https://{workspace}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 
+    [GeneratedRegex(@"\Aak-[0-9]{8}-[0-9a-fA-F]{32}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex AllocationKeyIdPattern();
+
+    internal static bool IsAllocationKeyId(string? value) =>
+        value is { Length: 44 } && AllocationKeyIdPattern().IsMatch(value);
+
+    internal static bool ContainsKey(string? text, string key) =>
+        !string.IsNullOrEmpty(text) && key.Length > 0 &&
+        (text == key || key.Length >= 8 && text.Contains(key, StringComparison.Ordinal));
+
     public static bool LooksLikeSecret(string value) =>
         value.StartsWith("sk-", StringComparison.OrdinalIgnoreCase) ||
         value.StartsWith("AKID", StringComparison.Ordinal) ||
         value.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
-        Regex.IsMatch(value, @"^ak-\d{8}-[a-fA-F0-9]{32}$");
+        IsAllocationKeyId(value);
 
     public static bool ValidModel(string? name) => name is { Length: > 0 and <= 200 } &&
         !LooksLikeSecret(name) && !name.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '?' or '#' or '\\' or '@');
@@ -82,12 +92,12 @@ internal static class Providers
     {
         if (key.Length == 0) throw new HubException("请填写此服务的 API 密钥。");
         if (key.Length > 1200 || key.Any(c => c is < '!' or > '~') ||
-            key.StartsWith("AKID", StringComparison.Ordinal) || Regex.IsMatch(key, @"^ak-\d{8}-[a-fA-F0-9]{32}$"))
+            key.StartsWith("AKID", StringComparison.Ordinal) || IsAllocationKeyId(key))
             throw new HubException("请填写完整 API 密钥，不能使用 Key ID 或云账号凭据。");
     }
 }
 
-internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Request, Uri? Directory)
+internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Request, Uri? Directory)
 {
     // Bind credentials to the effective targets, including the model catalog, tenant and protocol.
     // Do not use a caller-supplied credential name, or a case-insensitive URL path comparison.
@@ -102,10 +112,9 @@ internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Reque
     public void ValidateCredential(string key)
     {
         Providers.ValidateKey(key);
-        if (Profile.Model == key || Profile.Workspace == key || key.Length >= 8 &&
-            (Profile.Model.Contains(key, StringComparison.Ordinal) || Profile.Workspace.Contains(key, StringComparison.Ordinal) ||
-             Request.AbsolutePath.Contains(key, StringComparison.Ordinal) ||
-             Directory?.AbsolutePath.Contains(key, StringComparison.Ordinal) == true))
+        if (Providers.ContainsKey(Profile.Model, key) || Providers.ContainsKey(Profile.Workspace, key) ||
+            key.Length >= 8 && (Request.AbsolutePath.Contains(key, StringComparison.Ordinal) ||
+                Directory?.AbsolutePath.Contains(key, StringComparison.Ordinal) == true))
             throw new HubException("请只在密钥栏中填写 API 密钥。");
     }
 
@@ -115,8 +124,19 @@ internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Reque
         ["hy"] = "/tenlai/asrproxy/hy/sentence_recognition", ["qwen"] = "/chat/completions"
     };
 
-    public static bool IsLocal(string? address) => address != null &&
-        Regex.IsMatch(address, @"\Ahttp://(127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?(/|\z)", RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\Ahttp://(127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?(/|\z)", RegexOptions.CultureInvariant)]
+    private static partial Regex LocalAddressPattern();
+
+    [GeneratedRegex(@"\A[a-z0-9][a-z0-9-]{0,61}\z")]
+    private static partial Regex BailianWorkspacePattern();
+
+    [GeneratedRegex(@"\A[A-Za-z0-9_-]*\z")]
+    private static partial Regex AnthropicWorkspacePattern();
+
+    [GeneratedRegex(@"\Aqwen3-asr-flash(-[0-9]{4}-[0-9]{2}-[0-9]{2})?\z")]
+    private static partial Regex QwenSyncPattern();
+
+    public static bool IsLocal(string? address) => address != null && LocalAddressPattern().IsMatch(address);
 
     static bool SafePath(string path) => path.Length <= 1024 && path.StartsWith('/') &&
         !path.Contains("//") && path.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '/' or '.' or '~' or ':') &&
@@ -135,9 +155,9 @@ internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Reque
         if (workspace == null || workspace.Length > 80 || Providers.LooksLikeSecret(workspace) ||
             (provider.Id switch
             {
-                "bailian" => !Regex.IsMatch(workspace, @"\A[a-z0-9][a-z0-9-]{0,61}\z") ||
+                "bailian" => !BailianWorkspacePattern().IsMatch(workspace) ||
                     profile.Address != Providers.BailianBase(workspace),
-                "anthropic" => !Regex.IsMatch(workspace, @"\A[A-Za-z0-9_-]*\z"),
+                "anthropic" => !AnthropicWorkspacePattern().IsMatch(workspace),
                 _ => workspace.Length > 0
             })) throw new HubException("请检查业务空间或工作区 ID。");
 
@@ -188,5 +208,5 @@ internal sealed record ModelEndpoint(bool Voice, ModelProfile Profile, Uri Reque
         return new(voice, profile with { Address = custom ? uri.AbsoluteUri : root, Model = model }, request, list);
     }
 
-    public static bool QwenSync(string id) => Regex.IsMatch(id, @"\Aqwen3-asr-flash(-[0-9]{4}-[0-9]{2}-[0-9]{2})?\z");
+    public static bool QwenSync(string id) => QwenSyncPattern().IsMatch(id);
 }

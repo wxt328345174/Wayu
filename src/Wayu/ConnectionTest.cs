@@ -6,7 +6,7 @@ namespace Wayu;
 internal static class ConnectionTest
 {
     // SAPI renders a fixed phrase straight to RAM, with no capture or playback device.
-    internal static byte[] VoiceSample()
+    static byte[] VoiceSample()
     {
         static dynamic Create(string name) => Activator.CreateInstance(Type.GetTypeFromProgID(name, true)!)!;
         dynamic? voice = null, stream = null, format = null, voices = null, selected = null;

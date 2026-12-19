@@ -86,8 +86,10 @@ internal sealed class ModelClient(ModelEndpoint endpoint, string key, HttpClient
 
     // A proxy may echo credentials even on a successful response. Keep them out of the UI,
     // the saved model name and the text forwarded from recognition to another service.
-    bool EchoesKey(string? text) => !Profile.LocalWithoutKey && key.Length > 0 && text != null &&
-        (text == key || key.Length >= 8 && text.Contains(key, StringComparison.Ordinal));
+    static readonly string[] ExcludedModelTerms =
+        ["embedding", "image", "tts", "realtime", "moderation", "video", "rerank"];
+
+    bool EchoesKey(string? text) => !Profile.LocalWithoutKey && Providers.ContainsKey(text, key);
 
     static string? Field(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) &&
@@ -216,7 +218,8 @@ internal sealed class ModelClient(ModelEndpoint endpoint, string key, HttpClient
         if (Voice && Profile.Provider == "tencent") return id == Providers.HyAsr;
         if (Voice && Profile.Provider == "bailian") return ModelEndpoint.QwenSync(id);
         var lower = id.ToLowerInvariant();
-        if (new[] { "embedding", "image", "tts", "realtime", "moderation", "video", "rerank" }.Any(lower.Contains)) return false;
+        foreach (var term in ExcludedModelTerms)
+            if (lower.Contains(term, StringComparison.Ordinal)) return false;
         bool asr = lower.Contains("transcribe") || lower.Contains("whisper") || lower.Contains("asr") || lower.Contains("sensevoice");
         if (!Voice) return !asr;
         if (lower.Contains("live") || lower.Contains("filetrans")) return false;

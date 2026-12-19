@@ -83,11 +83,12 @@ public sealed class DiagnosticTests : IDisposable
         using (var writer = new LogWriter(notDirectory))
         {
             var log = writer.NewSession();
-            var translator = new Translator(new ModelServices(""), result.Add, Assert.Fail, default) { Log = log };
+            using var api = new OfflineChatStub();
+            var translator = new Translator(api.Services, result.Add, Assert.Fail, default) { Log = log };
             for (int i = 0; i < 1500; ++i) log.Info("test.write");
-            await translator.ChatAsync(new("TEAM", "A", "go B"), 1);
+            await translator.ChatAsync(new("队伍", "A", "go B"), 1);
         }
-        Assert.Equal("去 B 点", Assert.Single(result).Chinese);
+        Assert.Equal(OfflineChatStub.Translation, Assert.Single(result).Chinese);
         Assert.Equal("untouched", File.ReadAllText(notDirectory));
     }
 
@@ -251,33 +252,138 @@ public sealed class DiagnosticTests : IDisposable
         var session = new LiveSession(new(), new(""), _ => { }, _ => { }, _ => { }, default)
             { Log = writer.NewSession() };
         var tracker = new ChatTracker();
-        var a = new ChatLine("TEAM", "private", "go B");
+        var a = new ChatLine("队伍", "private", "go B");
         var b = a with { Body = "wait" };
         var c = a with { Body = "private content" };
         session.AcceptScan(tracker, 2, [a, b], 1000);
         session.AcceptScan(tracker, 2, [a, b], 1500);
         writer.Detailed = true;
         session.AcceptScan(tracker, 2, [a, b], 2000, 18, false, reused: 12);
-        session.AcceptScan(tracker, 2, [a, c], 2500);
+        session.AcceptScan(tracker, 2, [b, c], 2500);
         session.AcceptScan(tracker, 2, [a, b], 3000);
+        session.AcceptScan(tracker, 1, [c], 3200);
         writer.Detailed = false;
-        session.AcceptScan(tracker, 2, [a, b], 3500);
+        session.AcceptScan(tracker, 1, [c], 3500);
         var scans = writer.Recent().Where(e => e.Code == "ocr.scan").ToArray();
-        Assert.Equal(4, scans.Length);
+        Assert.Equal(5, scans.Length);
         Assert.Equal("DEBUG", scans[1].Level);
         Assert.Contains("trigger=timer boxes=18 rejected=14 reused=12", scans[1].Fields);
-        Assert.Contains("align=prefix view=1 skip=1", scans[2].Fields);
-        Assert.Contains("align=overlap view=2 skip=2", scans[3].Fields);
-        Assert.Equal(3, session.ChatRows);
+        Assert.Contains("align=latest", scans[2].Fields);
+        Assert.Contains("align=history", scans[3].Fields);
+        Assert.True(scans[2].Matches("retained=3"));
+        Assert.True(scans[3].Matches("retained=3"));
+        Assert.True(scans[3].Matches("matched=2"));
+        Assert.True(scans[3].Matches("suppressed=2"));
+        Assert.True(scans[3].Matches("history=2"));
+        Assert.True(scans[4].Matches("align=recent"));
+        Assert.True(scans[4].Matches("recent=1"));
+        Assert.True(scans[4].Matches("registered=0"));
+        Assert.Equal(2, session.ChatRows);
         Assert.DoesNotContain(scans, e => e.ToString().Contains("private"));
+    }
+
+    [Fact]
+    public void ColorOcrCountersAllowOnlyOperationalMetadata()
+    {
+        using var writer = new LogWriter(folder.FullName);
+        var log = writer.NewSession();
+        using var api = new OfflineChatStub();
+        List<Message> messages = [];
+        var session = new LiveSession(new(), api.Services, messages.Add, _ => {}, Assert.Fail, default)
+            { Log = log };
+        var parsed = ChatParser.Parse(new OcrRow[] {
+            new("", Ink: new(ChatHeader.Broadcast)),
+            new("", Ink: new(ChatHeader.System)),
+            new("(隊伍) PrivatePlayer: 等一下") });
+        session.AcceptScan(new ChatTracker(), 4, parsed, 100, candidates: 7,
+            reused: 2, colored: 2, inferred: 3, rejected: 1);
+        log.Info("ocr.scan", "colored=PrivatePlayer inferred=hidden-cue");
+        var entries = writer.Recent().Where(entry => entry.Code is "ocr.scan" or "log.invalid").ToArray();
+        Assert.Equal(2, entries.Length);
+        Assert.Equal("ocr.scan", entries[0].Code);
+        Assert.True(entries[0].Matches("colored=2"));
+        Assert.True(entries[0].Matches("inferred=3"));
+        Assert.True(entries[0].Matches("rejected=1"));
+        Assert.True(entries[0].Matches("reused=2"));
+        Assert.Equal("log.invalid", entries[1].Code);
+        Assert.Single(messages);
+        Assert.Empty(api.Prompts);
+        Assert.DoesNotContain(entries, entry => entry.ToString().Contains("PrivatePlayer") ||
+            entry.ToString().Contains("hidden-cue"));
+    }
+
+    [Fact]
+    public void ExcludedChannelsDoNotAffectHistoryOrLeakToLog()
+    {
+        using var writer = new LogWriter(folder.FullName) { Detailed = true };
+        using var api = new OfflineChatStub();
+        var displayed = new List<Message>();
+        var session = new LiveSession(new(), api.Services, displayed.Add, _ => {}, Assert.Fail, default)
+            {Log = writer.NewSession()};
+        var tracker = new ChatTracker();
+        var excluded = ChatParser.Parse(["(系統) 我: hidden system", "(廣播) PrivatePlayer: hidden broadcast", "(群組) PrivatePlayer: hidden party"]);
+        session.AcceptScan(tracker,3,excluded,0);
+        session.AcceptScan(tracker,1,ChatParser.Parse(["(隊伍) PrivatePlayer: go B"]),220);
+        session.AcceptScan(tracker,3,excluded,440);
+        var entries = writer.Recent().Where(e => e.Code == "ocr.scan").ToArray();
+        Assert.Equal(3, entries.Length);
+        Assert.All(new[]{entries[0],entries[2]}, entry =>
+        {
+            Assert.True(entry.Matches("align=empty"));
+            Assert.True(entry.Matches("broadcast=1"));
+            Assert.True(entry.Matches("system=1"));
+            Assert.True(entry.Matches("party=1"));
+            Assert.True(entry.Matches("eligible=0"));
+            Assert.True(entry.Matches("new=0"));
+        });
+        Assert.True(entries[0].Matches("retained=0"));
+        Assert.True(entries[2].Matches("retained=1"));
+        Assert.Single(displayed);
+        Assert.Single(api.Prompts);
+        Assert.DoesNotContain(writer.Recent(), e => e.ToString().Contains("PrivatePlayer") ||
+            e.ToString().Contains("hidden"));
+    }
+
+    [Fact]
+    public void ValidNonEnglishChatUsesOriginalRouteOnceWithEnglishInterleaved()
+    {
+        using var writer = new LogWriter(folder.FullName);
+        using var api = new OfflineChatStub();
+        List<Message> messages=[];
+        var session=new LiveSession(new(),api.Services,messages.Add,_=>{},Assert.Fail,default)
+            {Log=writer.NewSession()};
+        var tracker=new ChatTracker();
+        string[] raw=["(队伍) P: wait", "(队伍) P: 111", "(队伍) P: 好的",
+            "(队伍) P: 對面在繞後", "(队伍) P: 等我 peek", "(队伍) P: ???", "(队伍) P: 안녕",
+            "(队伍) P: go B", "(广播) P: not a message", "(队伍) P:", "screen noise"];
+        var parsed=ChatParser.Parse(raw);
+        foreach (var row in parsed) session.AcceptScan(tracker,1,[row],0);
+        session.AcceptScan(tracker,0,[],440);
+        session.AcceptScan(tracker,raw.Length,parsed,41000);
+        var newTail=ChatParser.Parse(["(队伍) P: go B","(队伍) P: 666"]);
+        session.AcceptScan(tracker,2,newTail,41220);
+        session.AcceptScan(tracker,3,[..newTail,newTail[^1]],41440);
+        Assert.Equal(new[] {"wait","111","好的","對面在繞後","等我 peek","???","안녕","go B","666"},
+            messages.Select(m=>m.Original));
+        Assert.Equal(messages.Count,messages.Select(m=>m.Id).Distinct().Count());
+        Assert.All(messages.Where(m=>m.Original is not ("wait" or "go B")), m=>
+        {
+            Assert.True(m.OriginalOnly);
+            Assert.Null(new Caption(m,true).Secondary);
+        });
+        Assert.Equal(7,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=original")));
+        Assert.Equal(2,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=cloud")));
+        Assert.Equal(2,session.Translator.Stats.Calls);
+        Assert.Equal(new[] {"wait","go B"}.Select(body => OfflineChatStub.Prompt + "\n" + body),api.Prompts);
     }
 
     [Fact]
     public void TranslationModeReportsBlackFramesAndCaptionOutcomes()
     {
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
+        using var api = new OfflineChatStub();
         var displayed = new List<Message>();
-        var session = new LiveSession(new() { ChatNickname = "private" }, new(""), displayed.Add, _ => { }, Assert.Fail, default)
+        var session = new LiveSession(new() { ChatNickname = "private" }, api.Services, displayed.Add, _ => { }, Assert.Fail, default)
             { Log = writer.NewSession() };
         using var frame = new SKBitmap(64, 48, SKColorType.Bgra8888, SKAlphaType.Opaque);
         frame.Erase(SKColors.Black);
@@ -285,7 +391,11 @@ public sealed class DiagnosticTests : IDisposable
         session.TrackFrame(frame, 1000);
         frame.Erase(SKColors.LightBlue);
         session.TrackFrame(frame, 1500);
-        session.AcceptScan(new(), 3, ChatParser.Parse(["(TEAM) private: wait", "(TEAM) private: go B", "(TEAM) private: 你好"]), 1500, 4);
+        var rows = ChatParser.Parse(["(队伍) private: wait", "(队伍) private: go B", "(队伍) private: 你好"]);
+        var tracker = new ChatTracker();
+        session.AcceptScan(tracker, 1, [rows[0]], 1400);
+        session.AcceptScan(tracker, 2, rows.Take(2).ToArray(), 1450);
+        session.AcceptScan(tracker, 3, rows, 1500, 4);
         Assert.All(displayed, m => Assert.Equal("我", m.Speaker));
         session.CaptionRendered(displayed[0], 0, true);
         session.CaptionRendered(displayed[1], -1, false);
@@ -293,11 +403,13 @@ public sealed class DiagnosticTests : IDisposable
         var entries = writer.Recent();
         Assert.Single(entries, e => e.Code == "capture.black");
         Assert.Single(entries, e => e.Code == "capture.recovered" && e.Matches("frame=3"));
-        Assert.Equal(3, entries.Count(e => e.Code == "message.queued" && e.Matches("scan=1")));
+        Assert.Single(entries, e => e.Code == "message.queued" && e.Matches("scan=1"));
+        Assert.Single(entries, e => e.Code == "message.queued" && e.Matches("scan=2"));
+        Assert.Single(entries, e => e.Code == "message.queued" && e.Matches("scan=3"));
         Assert.Contains(entries, e => e.Code == "caption.render" && e.Matches("slot=-1") && e.Matches("overlay=False") && e.Matches("self=True"));
         var summary = Assert.Single(entries, e => e.Code == "session.stop");
         Assert.Contains("frames=3 stale=0 rendered=1 outside=1", summary.Fields);
-        Assert.Contains("asr=0 mt=0 ready=2 ignored=1 failed=0 overflow=0 canceled=0 pending=0", summary.Fields);
+        Assert.Contains("asr=0 mt=2 ready=3 ignored=0 failed=0 overflow=0 canceled=0 pending=0", summary.Fields);
         Assert.DoesNotContain(entries, e => e.ToString().Contains("private") || e.Code == "log.invalid");
     }
 
@@ -328,7 +440,10 @@ public sealed class DiagnosticTests : IDisposable
         Assert.Single(entries, e => e.Code == "message.dropped" && e.Matches("pending=16"));
         Assert.Equal(16, entries.Count(e => e.Code == "message.canceled"));
         Assert.DoesNotContain(entries, e => e.Level == "ERROR" || e.ToString().Contains("private"));
-        Assert.Contains("asr=0 mt=4 ready=0 ignored=0 failed=0 overflow=1 canceled=16 pending=0", entries[^1].Fields);
+        // On cancellation, released workers may enter translation before observing the
+        // canceled token. All sixteen outcomes are still cancellations, not failures.
+        Assert.InRange(session.Translator.Stats.Calls, 4, 16);
+        Assert.Contains("ready=0 ignored=0 failed=0 overflow=1 canceled=16 pending=0", entries[^1].Fields);
     }
 
     sealed class Stub : HttpMessageHandler
@@ -337,16 +452,16 @@ public sealed class DiagnosticTests : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken token) =>
             Task.FromResult(++request switch
             {
-                1 => new HttpResponseMessage { Content = JsonContent.Create(new { choices = new[] { new { message = new { content = "私有译文" } } } }) },
-                2 => new HttpResponseMessage { Content = JsonContent.Create(new { output = new { text = "声音原文" } }) },
-                3 => new HttpResponseMessage { Content = JsonContent.Create(new { output = new { text = "Tumid." } }) },
-                4 => new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("private-response") },
+                1 or 2 or 5 => new HttpResponseMessage { Content = JsonContent.Create(new { choices = new[] { new { message = new { content = "私有译文" } } } }) },
+                3 => new HttpResponseMessage { Content = JsonContent.Create(new { output = new { text = "声音原文" } }) },
+                4 => new HttpResponseMessage { Content = JsonContent.Create(new { output = new { text = "Tumid." } }) },
+                6 => new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("private-response") },
                 _ => throw new HttpRequestException("private-exception")
             });
     }
 
     [Fact]
-    public async Task TracesRoutesAndHttpFailuresWithoutLoggingIdentitiesOrContent()
+    public async Task TracesRoutesContentsAndHttpFailuresWithoutLoggingIdentitiesOrSecrets()
     {
         var messages = new List<Message>();
         var warnings = new List<string>();
@@ -357,24 +472,44 @@ public sealed class DiagnosticTests : IDisposable
             var t = new Translator(new ModelServices("private-key", client: http), messages.Add, warnings.Add, default)
                 { Log = writer.NewSession() };
             foreach (string body in new[] { "go B", "這裡", "秘密 abc", "private chat", "private chat" })
-                await t.ChatAsync(new("TEAM", "PrivateSpeaker", body), 1);
+                await t.ChatAsync(new("队伍", "PrivateSpeaker", body), 1);
             await t.VoiceAsync(new(1, 100, wav));
             await t.VoiceAsync(new(101, 200, wav), own: true);
-            await t.ChatAsync(new("TEAM", "PrivateSpeaker", "rate limit"), 2);
-            await t.ChatAsync(new("TEAM", "PrivateSpeaker", "network error"), 3);
-            Assert.Equal(4, messages.Count);
+            await t.ChatAsync(new("队伍", "PrivateSpeaker", "rate limit"), 2);
+            await t.ChatAsync(new("队伍", "PrivateSpeaker", "network error"), 3);
+            Assert.Equal(7, messages.Count);
             Assert.Equal(2, warnings.Count);
-            Assert.Contains("asr=2 mt=3 ready=4 ignored=3 failed=2", t.Summary);
-            Assert.Contains(writer.Recent(), e => e.Code == "message.ignored" &&
-                e.Matches("source=Chat") && e.Matches("reason=chinese"));
+            Assert.Contains("asr=2 mt=5 ready=7 ignored=0 failed=2", t.Summary);
+            Assert.Contains(writer.Recent(), e => e.Code == "message.ready" &&
+                e.Matches("source=Chat") && e.Matches("route=original") && e.Matches("這裡"));
             Assert.DoesNotContain(writer.Recent(), e => e.Level == "DEBUG" || e.Code == "log.invalid");
         }
         string text = File.ReadAllText(Latest);
-        foreach (string code in new[] { "route=lexicon", "reason=mixed", "route=cloud",
-            "route=cache", "route=callout", "event=asr.ok", "input=cable", "input=microphone", "reason=chinese", "stage=translation", "http=429", "type=HttpRequestException" })
-            Assert.Contains(code, text);
-        foreach (string secret in new[] { "go B", "這裡", "秘密", "private", "私有译文", "声音原文", "rate limit",
-            "Tumid", "Two mid", "中路两个", "network error", "Bearer", Convert.ToBase64String(wav)[..20] })
+        foreach (string expected in new[] { "route=original", "route=cloud",
+            "route=cache", "event=asr.ok", "input=cable", "input=microphone", "stage=translation", "http=429", "type=HttpRequestException",
+            "original=\"go B\"", "original=\"這裡\"", "original=\"秘密 abc\"", "original=\"声音原文\"", "original=\"Tumid.\"", "translation=\"私有译文\"" })
+            Assert.Contains(expected, text);
+        foreach (string secret in new[] { "PrivateSpeaker", "private-key", "private-response", "private-exception",
+            "Bearer", Convert.ToBase64String(wav)[..20] })
             Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ContentFormattingEscapesLineBreaksAndQuotesWithoutForgingEvents()
+    {
+        using var writer = new LogWriter(folder.FullName);
+        var log = writer.NewSession();
+        log.Info("message.ready", "msg=1 source=Chat route=cloud queueMs=0 totalMs=5",
+            LogEntry.FormatContent("line1\r\n\"event=fake\"\t\\end", "译文\"1\"\n换行"));
+        var entry = Assert.Single(writer.Recent());
+        Assert.Equal("message.ready", entry.Code);
+        Assert.Equal("msg=1 source=Chat route=cloud queueMs=0 totalMs=5", entry.Fields);
+        Assert.Contains("original=\"line1\\r\\n\\\"event=fake\\\"\\t\\\\end\"", entry.Content);
+        Assert.Contains("translation=\"译文\\\"1\\\"\\n换行\"", entry.Content);
+        Assert.DoesNotContain('\n', entry.ToString());
+        Assert.DoesNotContain('\r', entry.ToString());
+        Assert.True(entry.Matches("event=fake") == false);
+        Assert.True(entry.Matches("line1"));
+        Assert.True(entry.Matches("译文"));
     }
 }

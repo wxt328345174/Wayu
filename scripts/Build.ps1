@@ -34,6 +34,12 @@ try {
         }
     }
 
+    # The WinRT projection must support the Windows 11 capture border API.
+    foreach ($name in 'Microsoft.Windows.SDK.NET.dll','WinRT.Runtime.dll') {
+        if ((Get-FileHash -LiteralPath (Join-Path $staging $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $tested $name)).Hash) {
+            throw "Published $name differs from the tested Windows SDK."
+        }
+    }
     $nuget = (Get-Content -LiteralPath 'src\Wayu\obj\project.assets.json' -Raw -Encoding UTF8 | ConvertFrom-Json).packageFolders.PSObject.Properties.Name | Select-Object -First 1
     $licenses = New-Item -Path (Join-Path $staging 'licenses') -ItemType Directory -Force
     $files = @{
@@ -49,6 +55,17 @@ try {
         Copy-Item -LiteralPath (Join-Path $nuget $entry.Key) -Destination (Join-Path $licenses.FullName $entry.Value)
     }
     Copy-Item -LiteralPath 'third_party\NAudio\LICENSE' -Destination (Join-Path $licenses.FullName 'NAudio.txt')
+
+    $graphicsLicenses = @{
+        'third_party\WindowsSdk\LICENSE' = 'WindowsSdk.rtf'
+        'third_party\CsWinRT\LICENSE' = 'CsWinRT.txt'
+        'third_party\SharpGenTools\LICENSE' = 'SharpGenTools.txt'
+        'third_party\VorticeWindows\LICENSE' = 'Vortice.Windows.txt'
+        'third_party\VorticeMathematics\LICENSE' = 'Vortice.Mathematics.txt'
+    }
+    foreach ($entry in $graphicsLicenses.GetEnumerator()) {
+        Copy-Item -LiteralPath $entry.Key -Destination (Join-Path $licenses.FullName $entry.Value)
+    }
     $guideRoot = if (Test-Path -LiteralPath 'public' -PathType Container) { Join-Path $root 'public' } else { $root }
     foreach ($document in $WayuGuides) {
         $destination = Join-Path $staging $document

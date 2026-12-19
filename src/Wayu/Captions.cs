@@ -20,9 +20,10 @@ public sealed class CaptionBoard : Border
         b.Freeze();
         return b;
     }
-    static readonly SolidColorBrush Speech = Color("#B6EEFF"), SpeechOriginal = Color("#A0CBD7");
+    static readonly SolidColorBrush Speech = Color("#B6EEFF");
+    static readonly SolidColorBrush Self = Color("#EAEEB2"), Team = Color("#9AC6DA"), All = Color("#F05C57");
     static readonly SolidColorBrush Warning = Color("#FFD4A6");
-    static readonly SolidColorBrush Neutral = Color("#F2F3F5"), Original = Color("#D2D6DA");
+    static readonly SolidColorBrush Neutral = Color("#F2F3F5");
     static readonly SolidColorBrush Divider = Color("#FFFFFF", 14);
     internal static readonly SolidColorBrush DefaultBorder = Color("#FFFFFF", 22);
     readonly DockPanel layout = new();
@@ -34,13 +35,14 @@ public sealed class CaptionBoard : Border
         MinHeight = WaitingHeight;
         BorderBrush = DefaultBorder;
         BorderThickness = new(1);
-        CornerRadius = new(11);
+        CornerRadius = new(0);
         Padding = new(16, 8, 16, 4);
         layout.Effect = new DropShadowEffect { BlurRadius = 3, ShadowDepth = 1, Direction = 270, Opacity = 1 };
         Child = layout;
         UseLayoutRounding = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
     }
+    static readonly FontFamily CaptionFont = new("Segoe UI, Microsoft YaHei UI");
     static TextBlock Text(string value, double font, Brush color) => new()
     {
         Text = value,
@@ -48,18 +50,15 @@ public sealed class CaptionBoard : Border
         Foreground = color,
         VerticalAlignment = VerticalAlignment.Top,
         TextTrimming = TextTrimming.CharacterEllipsis,
-        FontFamily = new("Segoe UI, Microsoft YaHei UI")
+        FontFamily = CaptionFont
     };
-    public static Caption[] Sample(int count = Timeline.DefaultCapacity)
+    public static Caption[] Sample()
     {
-        static Message Example(int id, Source source, string speaker, string english) =>
-            new(id, id, source, speaker, english, Lexicon.Phrases[Lexicon.Key(english)]);
-        Message[] sample = [Example(1, Source.Chat, "聖祈", "Wait for me"),
-            Example(2, Source.Voice, "蘇法", "Two mid, one B"),
-            Example(3, Source.Chat, "我", "Watch flank"),
-            Example(4, Source.Voice, "蘇法", "They're rotating B.")];
-        count = Math.Min(count, sample.Length);
-        return sample.Take(count).Select((m, i) => new Caption(m, i == count - 1)).ToArray();
+        Message[] sample = [
+            new(1, 1, Source.Chat, "聖祈", "Wait for me", "等我一下") { Channel = "队伍" },
+            new(2, 2, Source.Voice, "蘇法", "Two mid, one B", "中路两个，B 点一个"),
+            new(3, 3, Source.Chat, "我", "Watch flank", "小心绕后") { Channel = "队伍" }];
+        return sample.Select((m, i) => new Caption(m, i == sample.Length - 1)).ToArray();
     }
     public void Render(Caption[] rows, double fontSize, double heightLimit = double.PositiveInfinity)
     {
@@ -69,17 +68,14 @@ public sealed class CaptionBoard : Border
         InvalidateMeasure();
         if (rows.Length == 0 && !Recording) return;
 
-        // Reserve a footer outside the wrapping text.
+        // Keep the brand and the optional status outside the subtitle rows.
         var brand = Text("瓦语", 14, Neutral);
         brand.FontWeight = FontWeights.Bold;
-        brand.HorizontalAlignment = HorizontalAlignment.Right;
-        FrameworkElement footer = brand;
+        brand.HorizontalAlignment = HorizontalAlignment.Left;
+        brand.VerticalAlignment = VerticalAlignment.Bottom;
+        TextBlock? status = null;
         if (Recording)
-        {
-            var status = Text("录音中", 13, Speech);
-            status.FontWeight = FontWeights.SemiBold;
-            footer = new Grid { Children = { status, brand } };
-        }
+            status = Text("录音中", 13, Speech);
         else if (rows[^1] is { Latest: true, Message.Copy: { } copy })
         {
             string note = copy switch
@@ -89,9 +85,24 @@ public sealed class CaptionBoard : Border
                 CopyResult.Busy => "未复制 · 剪贴板被占用",
                 _ => "未复制 · 剪贴板不可用"
             };
-            var status = Text(note, 13, copy == CopyResult.Copied ? Speech : Warning);
+            status = Text(note, 13, copy == CopyResult.Copied ? Speech : Warning);
+        }
+        FrameworkElement footer = brand;
+        if (status != null)
+        {
             status.FontWeight = FontWeights.SemiBold;
-            footer = new Grid { Children = { status, brand } };
+            status.VerticalAlignment = VerticalAlignment.Bottom;
+            status.TextAlignment = TextAlignment.Right;
+            status.TextWrapping = TextWrapping.Wrap;
+            status.TextTrimming = TextTrimming.None;
+            status.Margin = new(8, 0, 0, 0);
+            var band = new Grid();
+            band.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            band.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            Grid.SetColumn(status, 1);
+            band.Children.Add(brand);
+            band.Children.Add(status);
+            footer = band;
         }
         DockPanel.SetDock(footer, Dock.Bottom);
         layout.Children.Add(footer);
@@ -105,11 +116,14 @@ public sealed class CaptionBoard : Border
                 lines.Children.Add(new Border { Height = 1, Background = Divider, Margin = new(0, 6, 0, 6) });
 
             var m = row.Message;
-            bool speech = m.Source is Source.Voice or Source.Dictation;
+            bool dictation = m.Source == Source.Dictation;
+            bool all = m.Source == Source.Chat && m.Channel != null && ChatLine.NormalizeChannel(m.Channel) == "全体";
             var line = new Grid();
-            line.ColumnDefinitions.Add(new() { Width = new(2 * labelSize + 12) });
+            line.ColumnDefinitions.Add(new() { Width = new(4 * labelSize + 12) });
             line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-            var who = Text(m.FromSelf ? "我" : "队友", labelSize, speech ? Speech : Neutral);
+            string label = dictation ? "转译" : m.FromSelf ? "我" : all ? "全体玩家" : "队伍";
+            var brush = dictation ? Speech : m.FromSelf ? Self : all && !m.TeamColor ? All : Team;
+            var who = Text(label, labelSize, brush);
             who.FontWeight = FontWeights.SemiBold;
             who.Margin = new(0, (fontSize - labelSize) * 0.75, 0, 0);
             AutomationProperties.SetHelpText(who, m.Source switch
@@ -119,14 +133,14 @@ public sealed class CaptionBoard : Border
             line.Children.Add(who);
 
             var pair = new StackPanel();
-            var primary = Text(row.Primary, fontSize, speech ? Speech : Brushes.White);
+            var primary = Text(row.Primary, fontSize, Brushes.White);
             primary.TextWrapping = TextWrapping.Wrap;
             if (m.Source != Source.Dictation || !row.Latest) primary.MaxHeight = fontSize * 3.15;
             primary.FontWeight = FontWeights.SemiBold;
             pair.Children.Add(primary);
             if (row.Secondary is { } secondary)
             {
-                var original = Text(secondary, Math.Max(13, fontSize - 4), speech ? SpeechOriginal : Original);
+                var original = Text(secondary, Math.Max(13, fontSize - 4), Brushes.White);
                 original.TextWrapping = TextWrapping.Wrap;
                 if (m.Source != Source.Dictation) original.MaxHeight = fontSize * 2.5;
                 original.Margin = new(0, 2, 0, 0);

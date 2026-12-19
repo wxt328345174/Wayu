@@ -192,6 +192,7 @@ public partial class VoiceTests
             {
                 CreateOcr = () => { ocr++; throw new InvalidOperationException(); },
                 RunAudio = (_, token) => { polls++; waiting.TrySetResult(); return Task.Delay(Timeout.Infinite, token); },
+                OpenCapture = (_, _, _) => throw new InvalidOperationException("Capture should not be opened"),
                 FindScreen = _ => throw new InvalidOperationException("Screen should not be queried")
             };
             var worker = session.RunAsync();
@@ -359,17 +360,24 @@ public partial class VoiceTests
     }
 
     [Fact]
-    public async Task MockAsrSkipsChineseAndMixedAndReceivesOnlyWav()
+    public async Task MockAsrShowsNonEnglishOnceWithoutMtAndReceivesOnlyWav()
     {
-        string[] words = ["中路两个", "wait，先别走", "Two mid", "Don't rotate"];
+        string[] words = ["中路两个", "先别走", "wait，先别走", "別 peek", "了解です", "120", "Two mid",
+            "Don't rotate", "", "……", "[BLANK_AUDIO]", "［背景音乐］", "<|nospeech|>"];
         List<Message> messages = [];
         int calls = 0;
+        List<string> mtPrompts = [];
         var clips = new List<Clip>();
         var gate = new Utterances(new Marker(), clips.Add);
         gate.Gate(true); gate.Feed(Sound(271), 280); gate.Gate(false);
         var clip = Assert.Single(clips);
         using var http = new HttpClient(new Fake((req, root, _) =>
         {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/chat/completions"))
+            {
+                mtPrompts.Add(root.GetProperty("messages")[0].GetProperty("content").GetString()!);
+                return Task.FromResult(Translated($"模拟译文 {mtPrompts.Count}"));
+            }
             Assert.Equal("/v1/tenlai/asrproxy/hy/sentence_recognition", req.RequestUri!.AbsolutePath);
             Assert.Equal("hy-asr-3.0", root.GetProperty("model").GetString());
             Assert.Equal(1, root.GetProperty("source_type").GetInt32());
@@ -378,12 +386,40 @@ public partial class VoiceTests
             return Task.FromResult(Transcript(words[calls++]));
         }));
         var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default);
-        for (int i = 0; i < 4; i++) await t.VoiceAsync(clip, i % 2 == 1);
-        Assert.Equal(4, calls);
-        Assert.Equal(new[] { "中路两个", "别转点" }, messages.Select(m => m.Chinese));
-        Assert.Equal("Two mid", messages[0].Original);
-        Assert.Equal(new[] { "队友", "我" }, messages.Select(m => m.Speaker));
-        Assert.Equal(1084, t.Stats.AudioMs);
+        for (int i = 0; i < words.Length; i++) await t.VoiceAsync(clip, i % 2 == 1);
+        Assert.Equal(words.Length, calls);
+        Assert.Equal(words.Length + 2, t.Stats.Calls);
+        Assert.Equal(new[] { Lexicon.Prompt("Two mid"), Lexicon.Prompt("Don't rotate") }, mtPrompts);
+        Assert.Equal(words.Take(6).Concat(["模拟译文 1", "模拟译文 2"]), messages.Select(m => m.Chinese));
+        Assert.Equal("Two mid", messages[6].Original);
+        Assert.Equal(new[] { "队友", "我", "队友", "我", "队友", "我", "队友", "我" },
+            messages.Select(m => m.Speaker));
+        Assert.All(messages.Take(6), m =>
+        {
+            Assert.True(m.OriginalOnly);
+            Assert.Equal(m.Original, new Caption(m, true).Primary);
+            Assert.Null(new Caption(m, true).Secondary);
+            Assert.Equal(m.Original, new Caption(m, false).Primary);
+        });
+        Assert.NotNull(new Caption(messages[6], true).Secondary);
+        Assert.Equal(271 * words.Length, t.Stats.AudioMs);
+    }
+
+    [Fact]
+    public async Task FailedRecognitionDoesNotPublishSubtitle()
+    {
+        var messages = new List<Message>();
+        var warnings = new List<string>();
+        using var http = new HttpClient(new Fake((req, _, _) =>
+        {
+            Assert.EndsWith("sentence_recognition", req.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest));
+        }));
+        var t = new Translator(new ModelServices("demo", client: http), messages.Add, warnings.Add, default);
+        await t.VoiceAsync(new(1, 100, new byte[3244]));
+        Assert.Empty(messages);
+        Assert.Single(warnings);
+        Assert.Equal(1, t.Stats.Calls);
     }
 
     [Fact]
@@ -399,7 +435,7 @@ public partial class VoiceTests
         var messages = new List<Message>();
         var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, stop.Token);
         var first = t.ChatAsync(new("TEAM", "A", "please wait another minute"), 0);
-        await t.ChatAsync(new("TEAM", "B", "Wait"), 2);
+        await t.ChatAsync(new("TEAM", "B", "等等"), 2);
         Assert.Equal("等等", Assert.Single(messages).Chinese);
         stop.Cancel(); release.SetResult(); await first;
         Assert.Single(messages);
@@ -408,12 +444,15 @@ public partial class VoiceTests
     [Fact]
     public async Task RateLimitDoesNotBlockLaterMessages()
     {
-        using var http = new HttpClient(new Fake((_, _, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)429))));
+        int requests = 0;
+        using var http = new HttpClient(new Fake((_, _, _) => Task.FromResult(++requests == 1
+            ? new HttpResponseMessage(HttpStatusCode.TooManyRequests) : Translated("模拟译文"))));
         List<Message> rows = []; List<string> warnings = [];
         var t = new Translator(new ModelServices("demo", client: http), rows.Add, warnings.Add, default);
         await t.ChatAsync(new("TEAM", "A", "come and meet me"), 0);
         await t.ChatAsync(new("TEAM", "A", "go B"), 1);
         Assert.Contains("限流", Assert.Single(warnings));
-        Assert.Equal("去 B 点", Assert.Single(rows).Chinese);
+        Assert.Equal("模拟译文", Assert.Single(rows).Chinese);
+        Assert.Equal(2, requests);
     }
 }

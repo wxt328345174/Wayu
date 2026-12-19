@@ -53,7 +53,11 @@ public partial class VoiceTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var http = new HttpClient(new Fake(async (_, root, ct) =>
         {
-            if (!root.TryGetProperty("data_len", out var size)) return Translated("Private reply.");
+            if (!root.TryGetProperty("data_len", out var size))
+            {
+                var prompt = root.GetProperty("messages")[0].GetProperty("content").GetString();
+                return Translated(prompt == Lexicon.Prompt("go B") ? "模拟译文" : "Private reply.");
+            }
             await release.Task.WaitAsync(ct);
             return Transcript(size.GetInt32() == reply.Wav.Length ? "等我一下" : "go B");
         }));
@@ -64,14 +68,20 @@ public partial class VoiceTests
             using (var writer = new LogWriter(folder.FullName) { Detailed = detailed })
             {
                 var messages = new ConcurrentQueue<Message>();
+                var chatReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var options = new Options { TextEnabled = true, TeamVoiceEnabled = true, SelfVoiceEnabled = true, DictationEnabled = true, PushToTalk = 'V' };
-                var live = new LiveSession(options, new("private-key", client: http), messages.Enqueue, _ => { }, Assert.Fail, default)
+                var live = new LiveSession(options, new("private-key", client: http), message =>
+                    {
+                        messages.Enqueue(message);
+                        if (message.Source == Source.Chat) chatReady.TrySetResult();
+                    }, _ => { }, Assert.Fail, default)
                     { Log = writer.NewSession() };
                 // Audio requests can still be in flight after each key has been released.
                 var team = live.Translator.VoiceAsync(voice);
                 var self = live.Translator.VoiceAsync(voice, own: true);
                 var outgoing = live.Translator.DictateAsync(reply, presses.Begin());
                 live.AcceptScan(new(), 1, [new("Team", "PrivatePlayer", "go B")], Environment.TickCount64);
+                await chatReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(Source.Chat, Assert.Single(messages).Source);
                 if (clipboardChanged) clipboard.Sequence++;
                 release.SetResult();
@@ -82,8 +92,10 @@ public partial class VoiceTests
             }
             var disk = File.ReadAllLines(Path.Combine(folder.FullName, "wayu.log"));
             Assert.Equal(entries.Select(e => e.ToString()), disk);
-            Assert.DoesNotContain(disk, line => line.Contains("private", StringComparison.OrdinalIgnoreCase) ||
-                line.Contains("等我") || line.Contains("go B") || line.Contains("去 B 点") || line.Contains("event=log.invalid"));
+            Assert.DoesNotContain(disk, line => line.Contains("private-key", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("PrivatePlayer", StringComparison.OrdinalIgnoreCase) || line.Contains("event=log.invalid"));
+            Assert.Contains(disk, line => line.Contains("original=\"等我一下\"") && line.Contains("translation=\"Private reply.\""));
+            Assert.Contains(disk, line => line.Contains("original=\"go B\"") && line.Contains("translation=\"模拟译文\""));
             Assert.Equal(clipboardChanged ? 0 : 1, clipboard.Writes.Count);
             var session = entries.Where(e => e.Session == 1).ToArray();
             Assert.Equal("log.marker", session[^1].Code);
@@ -246,32 +258,8 @@ public partial class VoiceTests
         Assert.Equal(english, await hub.Translation.TranslateAsync(chinese, default, toEnglish: true));
         Assert.Equal(chinese, await hub.Translation.TranslateAsync(english, default));
 
-        var outgoing = prompts[0];
-        Assert.Contains("VALORANT 国际服", outgoing);
-        Assert.Contains("尽可能简短", outgoing);
-        Assert.Contains("常见英文缩写", outgoing);
-        Assert.Contains("阿拉伯数字", outgoing);
-        Assert.Contains("否定和不确定性", outgoing);
-        Assert.Contains("只输出一行英文", outgoing);
-        Assert.Contains("句末句号", outgoing);
-        Assert.EndsWith("\n" + chinese, outgoing);
-        Assert.Equal(Lexicon.Prompt(english), prompts[1]);
-        Assert.DoesNotContain("常见英文缩写", prompts[1]);
-        Assert.DoesNotContain("【风格示例】", prompts[1]);
-    }
-
-    [Fact]
-    public void DictationExamplesKeepTacticalDetailsInTheSourceOnly()
-    {
-        const string body = "高台好像有两个，先别回防";
-        string prompt = Lexicon.EnglishPrompt(body);
-        var parts = prompt.Split(["【风格示例】\n", "【示例结束】"], StringSplitOptions.None);
-        Assert.Equal(3, parts.Length);
-        Assert.Contains("高台 翻译成 heaven", parts[0]);
-        Assert.Contains("回防 翻译成 retake", parts[0]);
-        Assert.Equal("这次我的锅 → my bad\n我在赶来的路上 → omw\n这波打得漂亮 → nice play\n", parts[1]);
-        Assert.StartsWith("只模仿写法，所有信息以最后的原话为准。", parts[2]);
-        Assert.EndsWith("\n" + body, parts[2]);
+        Assert.Equal("将以下中文翻译成自然、简短的 VALORANT 游戏英语，保留原意和语气，只输出一行英文。\n" + chinese, prompts[0]);
+        Assert.Equal("将以下 VALORANT 游戏交流内容翻译成简体中文，保留原意和语气，只输出简短自然的译文。\n" + english, prompts[1]);
     }
 
     [Fact]
@@ -292,7 +280,7 @@ public partial class VoiceTests
         Assert.Equal("hy-mt3-lite", saved.Model);
         Assert.Equal("译为英语\n简短自然\n等我一下", Lexicon.EnglishPrompt("等我一下", saved.EnglishPrompt));
         var withExamples = "使用短句\n【风格示例】\n漂亮 → nice\n译为英文";
-        Assert.Equal("使用短句\n中路 翻译成 mid\n【风格示例】\n漂亮 → nice\n译为英文\n中路有人",
+        Assert.Equal("使用短句\n【风格示例】\n漂亮 → nice\n译为英文\n中路有人",
             Lexicon.EnglishPrompt("中路有人", withExamples));
     }
 
@@ -326,8 +314,8 @@ public partial class VoiceTests
         await first.DictateAsync(Spoken(), presses.Begin());
         await first.ChatAsync(new("team", "tester", incoming), 1);
         await Session().DictateAsync(Spoken(), presses.Begin());
-        Assert.Equal(new[] { $"中路 翻译成 mid\n{custom}\n{chinese}", Lexicon.Prompt(incoming),
-            Lexicon.EnglishPrompt(chinese) }, prompts);
+        Assert.Equal(new[] { $"{custom}\n{chinese}", Lexicon.Prompt(incoming),
+            Lexicon.EnglishPrompt(chinese, null) }, prompts);
         Assert.Equal(new[] { "wait for me mid", "wait for me mid", "wait for me at mid" }, clipboard.Writes);
     }
 
@@ -358,17 +346,22 @@ public partial class VoiceTests
             var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default) { Log = writer.NewSession() };
             await t.VoiceAsync(clip, true);
             await t.VoiceAsync(clip);
-            Assert.Empty(messages);
+            Assert.Equal(new[] { "我", "队友" }, messages.Select(m => m.Speaker));
+            Assert.All(messages, m =>
+            {
+                Assert.Equal(Source.Voice, m.Source);
+                Assert.True(m.OriginalOnly);
+                Assert.Equal(chinese, m.Chinese);
+            });
             Assert.Empty(clipboard.Writes);
+            messages.Clear();
             var timeline = new Timeline();
             timeline.Add(new(-1, Environment.TickCount64 - 1, Source.Chat, "队友", "wait", "等等"));
             await t.DictateAsync(clip, presses.Begin());
             await t.DictateAsync(clip, presses.Begin());
             Assert.Equal(5, t.Stats.Calls); // Four ASR calls, one MT and one cache hit.
             var prompt = Assert.Single(prompts);
-            Assert.Contains("翻译为英语", prompt);
-            Assert.Contains("中路 翻译成 mid", prompt);
-            Assert.EndsWith(chinese, prompt);
+            Assert.Equal(Lexicon.DefaultEnglishPrompt + "\n" + chinese, prompt);
             Assert.Equal(new[] { english, english }, clipboard.Writes);
             Assert.Equal(3, clipboard.Attempts);
             Assert.Equal(2, messages.Count);
@@ -389,8 +382,9 @@ public partial class VoiceTests
             Assert.Equal("go B", rows[2].Secondary);
             var logs = writer.Recent();
             Assert.Equal(2, logs.Count(entry => entry.Code == "clipboard.copied"));
-            Assert.DoesNotContain(logs, entry => entry.Code == "log.invalid" || entry.ToString().Contains("中路") ||
-                entry.ToString().Contains("peek") || entry.ToString().Contains("demo"));
+            Assert.DoesNotContain(logs, entry => entry.Code == "log.invalid" || entry.ToString().Contains("demo"));
+            Assert.Contains(logs, entry => entry.Code == "asr.ok" && entry.Matches("中路兩個"));
+            Assert.Contains(logs, entry => entry.Code == "translation.ok" && entry.Matches(english));
         }
         finally
         {

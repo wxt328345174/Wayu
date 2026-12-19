@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Net.Http;
 using System.Text;
@@ -6,8 +7,9 @@ using System.Threading.Channels;
 
 namespace Wayu;
 
-// Only fixed event codes and operational metadata belong here. Never pass OCR, names,
-// API payloads, user settings, or exception messages (even through interpolation).
+// Operational metadata is strictly allowlisted in ValidField; optional escaped
+// original/translation content belongs only in the dedicated Content payload.
+// Never pass speaker names, drafts, API keys, raw responses, or exception messages.
 internal readonly record struct LogScope(LogWriter? Writer, int Session = 0)
 {
     public LogScope NewSession() => Writer?.NewSession() ?? default;
@@ -16,7 +18,7 @@ internal readonly record struct LogScope(LogWriter? Writer, int Session = 0)
     {
         if (Detailed) Writer!.Post(Session, "DEBUG", code, fields);
     }
-    public void Info(string code, string fields = "") => Writer?.Post(Session, "INFO", code, fields);
+    public void Info(string code, string fields = "", string content = "") => Writer?.Post(Session, "INFO", code, fields, content);
     public void Warn(string code, string fields = "") => Writer?.Post(Session, "WARN", code, fields);
 
     public void Error(string code, Exception error, string fields = "")
@@ -27,6 +29,7 @@ internal readonly record struct LogScope(LogWriter? Writer, int Session = 0)
             HubException { Status: int status } => $" http={status}",
             HttpRequestException http => $" network={http.HttpRequestError}",
             OperationCanceledException => " reason=timeout",
+            CaptureUnavailableException capture => $" reason={capture.DiagnosticReason}",
             System.ComponentModel.Win32Exception win => $" native={win.NativeErrorCode}",
             _ => ""
         };
@@ -34,10 +37,59 @@ internal readonly record struct LogScope(LogWriter? Writer, int Session = 0)
     }
 }
 
-internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Session, string Level, string Code, string Fields)
+internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Session, string Level, string Code, string Fields, string Content = "")
 {
+    public string DisplayFields => string.IsNullOrEmpty(Content) ? Fields :
+        string.IsNullOrEmpty(Fields) ? Content : $"{Fields} {Content}";
+
     public override string ToString() =>
-        FormattableString.Invariant($"{Time:yyyy-MM-ddTHH:mm:ss.fffzzz} {Level} run={Run} session={Session} event={Code} {Fields}").TrimEnd();
+        FormattableString.Invariant($"{Time:yyyy-MM-ddTHH:mm:ss.fffzzz} {Level} run={Run} session={Session} event={Code} {DisplayFields}").TrimEnd();
+
+    static string FormatText(string key, string value)
+    {
+        var sb = new StringBuilder(key.Length + Math.Min(value.Length, 400) + 6);
+        sb.Append(key).Append("=\"");
+        int count = 0;
+        bool truncated = false;
+        foreach (var rune in value.EnumerateRunes())
+        {
+            if (count >= 400) { truncated = true; break; }
+            switch (rune.Value)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    if (rune.Value < 0x20 || rune.Value == 0x7F)
+                        sb.Append($"\\u{rune.Value:X4}");
+                    else
+                        sb.Append(rune);
+                    break;
+            }
+            count++;
+        }
+        if (truncated) sb.Append("...");
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    internal static string FormatContent(string? original = null, string? translation = null)
+    {
+        if (string.IsNullOrEmpty(original))
+            return string.IsNullOrEmpty(translation) ? "" : FormatText("translation", translation);
+        if (string.IsNullOrEmpty(translation))
+            return FormatText("original", original);
+        return $"{FormatText("original", original)} {FormatText("translation", translation)}";
+    }
+
+    static readonly SearchValues<char> ScreenChars = SearchValues.Create("0123456789x");
+    static readonly SearchValues<char> BoxChars = SearchValues.Create("0123456789,-");
+    static readonly SearchValues<char> VersionChars = SearchValues.Create("0123456789.");
+    static readonly SearchValues<char> HexUpperChars = SearchValues.Create("0123456789ABCDEF");
+    static readonly SearchValues<char> TypeNameChars = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+    static readonly SearchValues<char> IntChars = SearchValues.Create("0123456789-");
 
     // Check the same metadata before it reaches the preview, clipboard or disk.
     [GeneratedRegex(@"\A[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\z")]
@@ -54,31 +106,32 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "copy" => value is "Copied" or "Changed" or "Busy" or "Failed",
             "input" => value is "cable" or "microphone",
             "trigger" => value is "change" or "timer",
-            "align" => value is "empty" or "initial" or "overlap" or "prefix" or "unmatched",
-            "route" => value is "lexicon" or "callout" or "cache" or "cloud",
+            "align" => value is "empty" or "latest" or "history" or "recent" or "pending",
+            "route" => value is "original" or "cache" or "cloud",
             "stage" => value is "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch",
             "state" => value is "loading" or "listening" or "screen_missing" or "reading" or "resolution_mismatch" or "retry",
             "reason" => value is "no_source" or "missing_key" or "voice_route"
                 or "queue_full" or "timeout" or "canceled" or "released" or "invalid" or "device" or "error"
                 or "empty" or "too_long" or "unsupported" or "mixed" or "chinese" or "no_words" or "gap" or "no_chinese"
-                or "held" or "conflict" or "too_short",
+                or "held" or "conflict" or "too_short" or "initialize_failed" or "target_missing" or "target_closed"
+                or "size_changed" or "frame_failed" or "cursor_disable_failed" or "no_first_frame",
             "enabled" or "text" or "teamVoice" or "selfVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
                 or "detailed" or "microphone" or "duplicate" or "dictation" or "expanded" or "raw" or "self" or "locked"
                 => value is "True" or "False",
             "voice" => value is "True" or "False" || !value.ContainsAnyExceptInRange('0', '9'),
-            "screen" or "calibrated" => !value.ContainsAnyExcept("0123456789x"),
-            "box" or "chat" => !value.ContainsAnyExcept("0123456789,-"),
-            "version" => !value.ContainsAnyExcept("0123456789."),
-            "hr" => value.Length == 10 && value.StartsWith("0x") && !value[2..].ContainsAnyExcept("0123456789ABCDEF"),
-            "type" => value.EndsWith("Exception") && !value.ContainsAnyExcept("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"),
+            "screen" or "calibrated" => !value.ContainsAnyExcept(ScreenChars),
+            "box" or "chat" => !value.ContainsAnyExcept(BoxChars),
+            "version" => !value.ContainsAnyExcept(VersionChars),
+            "hr" => value.Length == 10 && value.StartsWith("0x") && !value[2..].ContainsAnyExcept(HexUpperChars),
+            "type" => value.EndsWith("Exception") && !value.ContainsAnyExcept(TypeNameChars),
             "network" => Enum.TryParse<HttpRequestError>(value, out var error) && value.SequenceEqual(error.ToString()),
             "ms" or "ageMs" or "audioMs" or "queueMs" or "totalMs" or "durationMs" or "latencyMs" or "receivedMs" or "silentMs"
-                or "msg" or "slot" or "scan" or "scans" or "frame" or "frames" or "boxes" or "rejected" or "reused" or "lines" or "parsed"
-                or "eligible" or "repeated" or "new" or "view" or "skip" or "broadcast" or "invalid" or "stale" or "rendered"
+                or "msg" or "slot" or "scan" or "scans" or "frame" or "frames" or "boxes" or "rejected" or "reused" or "colored" or "inferred" or "lines" or "parsed"
+                or "eligible" or "suppressed" or "new" or "matched" or "retained" or "history" or "recent" or "registered" or "system" or "broadcast" or "party" or "invalid" or "stale" or "rendered"
                 or "outside" or "duplicates" or "requests" or "asr" or "mt" or "ready" or "ignored" or "failed" or "dropped" or "overflow"
                 or "canceled" or "pending" or "packets" or "voicedFrames" or "segments" or "gaps" or "discarded"
                 or "number" or "count" or "osBuild" or "code" or "native" or "http" or "id"
-                => !value.ContainsAnyExcept("0123456789-"),
+                => !value.ContainsAnyExcept(IntChars),
             _ => false
         };
     }
@@ -92,10 +145,11 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
         return true;
     }
 
-    public static LogEntry Create(string run, int session, string level, string code, string fields) =>
+    public static LogEntry Create(string run, int session, string level, string code, string fields, string content = "") =>
         level is "INFO" or "WARN" or "ERROR" or "DEBUG" &&
-        code.Length <= 64 && EventCode().IsMatch(code) && fields.Length <= 1024 && ValidMetadata(fields)
-            ? new(DateTimeOffset.Now, run, session, level, code, fields)
+        code.Length <= 64 && EventCode().IsMatch(code) && fields.Length <= 1024 && ValidMetadata(fields) &&
+        content.Length <= 2048 && !content.AsSpan().ContainsAny("\r\n")
+            ? new(DateTimeOffset.Now, run, session, level, code, fields, content)
             : new(DateTimeOffset.Now, run, session, "WARN", "log.invalid", "reason=metadata");
 
     public bool Matches(string query)
@@ -103,7 +157,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
         if (query.Length == 0) return true;
         const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
         if (!query.Contains('=')) return Code.Contains(query, ignoreCase) || Fields.Contains(query, ignoreCase) ||
-            Level.Equals(query, ignoreCase);
+            Content.Contains(query, ignoreCase) || Level.Equals(query, ignoreCase);
         // Exact field boundaries distinguish msg=1 from msg=10.
         if (query.StartsWith("session=", ignoreCase)) return query.Equals($"session={Session}", ignoreCase);
         if (query.StartsWith("event=", ignoreCase)) return query.AsSpan(6).Equals(Code, ignoreCase);
@@ -178,10 +232,10 @@ internal sealed class LogWriter : IDisposable
         }
     }
 
-    public void Post(int sessionId, string level, string code, string fields)
+    public void Post(int sessionId, string level, string code, string fields, string content = "")
     {
         if (closing) return;
-        Remember(LogEntry.Create(Run, sessionId, level, code, fields), persist: true);
+        Remember(LogEntry.Create(Run, sessionId, level, code, fields, content), persist: true);
     }
 
     string PathFor(int index) => Path.Combine(Folder, index == 0 ? "wayu.log" : $"wayu.{index}.log");

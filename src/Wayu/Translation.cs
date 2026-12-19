@@ -16,14 +16,14 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
     public Metrics Stats => new(asrCalls + mtCalls, audioMs, failed + overflow, asrMs, mtMs, queueMs);
     internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Volatile.Read(ref pending)}";
     public Task ChatAsync(ChatLine line, long at, int scan = 0) => !line.Eligible ? Task.CompletedTask :
-        RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan);
+        RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam);
     public Task VoiceAsync(Clip clip, bool own = false) =>
         RunAsync(Source.Voice, own ? "我" : "队友", "", clip, clip.Start, own: own);
     internal Task DictateAsync(Clip clip, DictationRequest request) =>
         RunAsync(Source.Dictation, "我", "", clip, clip.Start, own: true, dictation: request);
 
     async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0, bool own = false,
-        DictationRequest? dictation = null)
+        DictationRequest? dictation = null, string? channel = null, bool teamColor = false)
     {
         if (session.IsCancellationRequested || dictation is { Current: false }) return;
         var ct = dictation?.Token ?? session;
@@ -60,40 +60,33 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 Interlocked.Add(ref audioMs, clip.DurationMs);
                 body = await (services.Speech ?? throw new HubException("请先配置语音识别。")).RecognizeAsync(clip.Wav, ct);
                 Interlocked.Exchange(ref asrMs, timer.ElapsedMilliseconds);
-                Log.Info("asr.ok", $"{trace} ms={timer.ElapsedMilliseconds}");
+                Log.Info("asr.ok", $"{trace} ms={timer.ElapsedMilliseconds}", LogEntry.FormatContent(original: body));
                 dictation?.CheckCurrent();
             }
             stage = "language";
             if (body.Length is 0 or > 400)
             {
                 Interlocked.Increment(ref ignored);
-                Log.Info("message.ignored", $"{trace} reason={(body.Length == 0 ? "empty" : "too_long")}");
+                Log.Info("message.ignored", $"{trace} reason={(body.Length == 0 ? "empty" : "too_long")}",
+                    body.Length > 0 ? LogEntry.FormatContent(original: body) : "");
                 if (dictation != null) error("未识别到有效短句，未复制。");
                 return;
             }
-            var action = Language.Classify(body, source, out var reason);
+            var action = source == Source.Voice ? Language.ClassifyVoiceCaption(body, out var reason) :
+                Language.Classify(body, source, out reason);
             if (action == ActionKind.Ignore)
             {
                 Interlocked.Increment(ref ignored);
-                Log.Info("message.ignored", $"{trace} reason={reason}");
+                Log.Info("message.ignored", $"{trace} reason={reason}", LogEntry.FormatContent(original: body));
                 if (dictation != null) error("未识别到中文，未复制。");
                 return;
             }
             string? translation;
             string route;
-            if (dictation == null && Lexicon.Phrases.TryGetValue(Lexicon.Key(body), out translation))
+            if (action == ActionKind.ShowOriginal)
             {
-                route = "lexicon";
-            }
-            else if (source == Source.Voice && VoiceCallouts.Restore(body) is { } clauses)
-            {
-                route = "callout";
-                if (!clauses[0].Tentative)
-                {
-                    string english = string.Join(", ", clauses.Select(c => c.English));
-                    body = char.ToUpperInvariant(english[0]) + english[1..];
-                }
-                translation = string.Join("，", clauses.Select(Lexicon.Translate));
+                translation = body;
+                route = "original";
             }
             else
             {
@@ -111,7 +104,7 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                     Interlocked.Increment(ref mtCalls);
                     translation = await services.Translation.TranslateAsync(body, ct, toEnglish: dictation != null, englishPrompt: EnglishPrompt);
                     Interlocked.Exchange(ref mtMs, timer.ElapsedMilliseconds);
-                    Log.Info("translation.ok", $"{trace} ms={timer.ElapsedMilliseconds}");
+                    Log.Info("translation.ok", $"{trace} ms={timer.ElapsedMilliseconds}", LogEntry.FormatContent(translation: translation));
                     dictation?.CheckCurrent();
                     lock (translations) { if (translations.Count >= 200) translations.Clear(); translations[body] = translation; }
                 }
@@ -131,8 +124,17 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
             }
             stage = "dispatch";
             Interlocked.Increment(ref ready);
-            Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={queued.ElapsedMilliseconds}");
-            display(new(serial, at, source, speaker, body, translation, clip?.LastSound) { Copy = copy });
+            string readyContent = action == ActionKind.ShowOriginal
+                ? LogEntry.FormatContent(original: body)
+                : LogEntry.FormatContent(original: body, translation: translation);
+            Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={queued.ElapsedMilliseconds}", readyContent);
+            display(new(serial, at, source, speaker, body, translation, clip?.LastSound)
+            {
+                Channel = channel,
+                TeamColor = teamColor,
+                Copy = copy,
+                OriginalOnly = action == ActionKind.ShowOriginal
+            });
         }
         catch (OperationCanceledException) when (session.IsCancellationRequested || dictation is { Current: false })
         {

@@ -74,10 +74,9 @@ internal sealed class ModelStore
         }
     }
 
-    public string Read(ModelEndpoint endpoint)
+    string ReadSaved(ModelEndpoint saved)
     {
-        var saved = ModelEndpoint.Resolve(Current.For(endpoint.Voice), endpoint.Voice);
-        if (endpoint.Scope != saved.Scope || endpoint.Profile.LocalWithoutKey) return "";
+        if (saved.Profile.LocalWithoutKey) return "";
         string target;
         if (MigrationPending && saved.OfficialTencent) target = LegacyTarget;
         else if (saved.Profile.Credential != Guid.Empty) target = saved.Target(saved.Profile.Credential);
@@ -85,10 +84,16 @@ internal sealed class ModelStore
         return vault.Read(target) ?? throw new HubException("无法读取 Windows 凭据管理器，请稍后重试。");
     }
 
+    public string Read(ModelEndpoint endpoint)
+    {
+        var saved = ModelEndpoint.Resolve(Current.For(endpoint.Voice), endpoint.Voice);
+        return endpoint.Scope != saved.Scope ? "" : ReadSaved(saved);
+    }
+
     public bool Configured(bool voice)
     {
         var endpoint = ModelEndpoint.Resolve(Current.For(voice), voice);
-        try { return endpoint.Profile.LocalWithoutKey || Read(endpoint).Length > 0; }
+        try { return endpoint.Profile.LocalWithoutKey || ReadSaved(endpoint).Length > 0; }
         catch (HubException) { return false; }
     }
 
@@ -97,7 +102,7 @@ internal sealed class ModelStore
         var source = ModelEndpoint.Resolve(Current.Translation, false);
         if (!destination.Voice || !destination.OfficialTencent || !source.OfficialTencent)
             throw new HubException("仅两项都使用广州官方地址时可复制密钥。");
-        string key = Read(source);
+        string key = ReadSaved(source);
         Providers.ValidateKey(key);
         return key;
     }
@@ -105,7 +110,7 @@ internal sealed class ModelStore
     public ModelClient Client(bool voice)
     {
         var endpoint = ModelEndpoint.Resolve(Current.For(voice), voice);
-        return new ModelClient(endpoint, Read(endpoint));
+        return new ModelClient(endpoint, ReadSaved(endpoint));
     }
 
     public void Save(ModelEndpoint draft, string replacement, bool clear)

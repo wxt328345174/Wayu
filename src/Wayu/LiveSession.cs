@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Windows.Security.Authorization.AppCapabilityAccess;
 
 namespace Wayu;
 
@@ -42,38 +43,87 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         black = blank;
     }
 
-    internal void AcceptScan(ChatTracker tracker, int lines, IReadOnlyList<ChatLine> rows, long now,
-        int? candidates = null, bool changed = true, int reused = 0)
+    sealed record PendingChat(ChatMatchKey Key, int Lines, int Eligible, IReadOnlyList<ChatLine> Rows,
+        int Candidates, int Reused, int Colored, int Inferred, int Rejected, long At);
+
+    void LogScan(int lines, IReadOnlyList<ChatLine> rows, long now, ChatTracker.Alignment match, int added,
+        int? candidates, bool changed, int reused, int colored, int? inferred, int? rejected, bool updateLastScan)
     {
-        Scans++;
-        var fresh = tracker.Advance(rows, out var match);
-        int added = fresh.Length;
-        int eligible = rows.Count(row => row.Eligible);
+        int eligible = 0, broadcast = 0, system = 0, party = 0;
+        foreach (var row in rows)
+        {
+            if (row.Eligible) eligible++;
+            switch (ChatLine.NormalizeChannel(row.Channel))
+            {
+                case "广播": broadcast++; break;
+                case "系统": system++; break;
+                case "群组": party++; break;
+            }
+        }
         var snapshot = (lines, rows.Count, eligible);
         // Report changes immediately and periodically summarize identical OCR snapshots.
         bool report = Scans == 1 || added != 0 || snapshot != lastScan || now >= nextScanLog;
         if (report || Log.Detailed)
         {
-            int broadcast = rows.Count(row => ChatParser.IsBroadcast(row.Channel));
-            string fields = $"scan={Scans} ms={OcrMs} lines={lines} parsed={rows.Count} eligible={eligible} repeated={eligible - added} new={added}" +
-                $" align={match.Kind} view={match.View} skip={match.Skipped} broadcast={broadcast} invalid={rows.Count - eligible - broadcast}";
+            string fields = $"scan={Scans} ms={OcrMs} lines={lines} parsed={rows.Count} eligible={eligible} suppressed={eligible - added} new={added}" +
+                $" align={match.Kind} matched={match.Matched} retained={match.Retained} history={match.History} recent={match.Recent} registered={match.Registered} broadcast={broadcast} system={system} party={party} invalid={rows.Count - eligible - broadcast - system - party}";
             if (candidates is int boxes)
-                fields += $" frame={frames} trigger={(changed ? "change" : "timer")} boxes={boxes} rejected={Math.Min(LocalOcr.MaxLines, boxes) - lines} reused={reused}";
+                fields += $" frame={frames} trigger={(changed ? "change" : "timer")} boxes={boxes} rejected={rejected ?? (Math.Min(LocalOcr.MaxLines, boxes) - lines)} reused={reused} colored={colored} inferred={inferred ?? (Math.Min(LocalOcr.MaxLines, boxes) - reused - colored)}";
             if (report)
             {
                 Log.Info("ocr.scan", fields);
-                lastScan = snapshot;
+                if (updateLastScan) lastScan = snapshot;
                 nextScanLog = now + 5000;
             }
             else Log.Debug("ocr.scan", fields);
         }
+    }
+
+    void DispatchRows(ChatLine[] fresh, long at)
+    {
         foreach (var line in fresh)
         {
             ChatRows++;
-            // Resolve the label only after alignment, keeping senders distinct in the tracker.
-            var chat = line.MatchesNickname(settings.ChatNickname) ? line with { Speaker = "我" } : line;
-            _ = Translator.ChatAsync(chat, now, Scans);
+            // Display the same local identity the tracker used without changing the parsed row.
+            var chat = line.IsSelf(settings.ChatNickname) ? line with { Speaker = "我" } : line;
+            _ = Translator.ChatAsync(chat, at, Scans);
         }
+    }
+
+    internal void AcceptScan(ChatTracker tracker, int lines, IReadOnlyList<ChatLine> rows, long now,
+        int? candidates = null, bool changed = true, int reused = 0, int colored = 0,
+        int? inferred = null, int? rejected = null)
+    {
+        var plan = tracker.Evaluate(rows, settings.ChatNickname);
+        AcceptScan(tracker, in plan, lines, rows, now, candidates, changed, reused, colored, inferred, rejected);
+    }
+
+    void AcceptScan(ChatTracker tracker, in ChatTracker.ScanPlan plan, int lines, IReadOnlyList<ChatLine> rows, long now,
+        int? candidates = null, bool changed = true, int reused = 0, int colored = 0,
+        int? inferred = null, int? rejected = null)
+    {
+        Scans++;
+        var fresh = tracker.Commit(in plan, out var match);
+        LogScan(lines, rows, now, match, fresh.Length, candidates, changed, reused, colored, inferred, rejected, updateLastScan: true);
+        DispatchRows(fresh, now);
+    }
+
+    void HoldPendingScan(int lines, IReadOnlyList<ChatLine> rows, long now, ChatTracker.Alignment preview,
+        int candidates, bool changed, int reused, int colored, int inferred, int rejected)
+    {
+        Scans++;
+        LogScan(lines, rows, now, preview, 0, candidates, changed, reused, colored, inferred, rejected, updateLastScan: false);
+    }
+
+    void CommitPending(ChatTracker tracker, ref PendingChat? pending, long now)
+    {
+        if (pending is not { } candidate) return;
+        pending = null;
+        var fresh = tracker.Advance(candidate.Rows, candidate.At, out var match, settings.ChatNickname);
+        LogScan(candidate.Lines, candidate.Rows, now, match, fresh.Length,
+            candidate.Candidates, changed: false, candidate.Reused, candidate.Colored,
+            candidate.Inferred, candidate.Rejected, updateLastScan: true);
+        DispatchRows(fresh, candidate.At);
     }
 
     internal void CaptionRendered(Message message, int slot, bool overlay, bool duplicate = false)
@@ -101,7 +151,9 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     internal Action<bool>? DictationRecording { get; init; }
     internal Func<AudioLane, CancellationToken, Task> RunAudio { get; init; } = (lane, token) => lane.RunAsync(token);
     internal Func<string, CaptureScreen?> FindScreen { get; init; } = CaptureScreen.Find;
-    internal Func<CaptureScreen, Region, SkiaSharp.SKBitmap> Capture { get; init; } = (screen, box) => screen.Copy(box);
+    internal Func<Task<AppCapabilityAccessStatus>> RequestBorderless { get; init; } = WgcCapture.RequestBorderlessAsync;
+    internal Func<CaptureScreen, Region, bool, ICaptureFeed> OpenCapture { get; init; } =
+        (screen, box, borderless) => new WgcCapture(screen, box, borderless);
     internal Func<LocalOcr> CreateOcr { get; init; } = () => new LocalOcr();
 
     public async Task RunAsync()
@@ -160,81 +212,188 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         }
     }
 
+    internal async Task<bool> AllowBorderlessAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            return await RequestBorderless().WaitAsync(ct) == AppCapabilityAccessStatus.Allowed;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { return false; } // Optional permission, independent of capture access.
+    }
+
     async Task ReadChatAsync(LocalOcr ocr, CancellationToken ct)
     {
-        CaptureScreen? previous = null;
+        (CaptureScreen Screen, Region Box)? geometry = null;
+        ICaptureFeed? feed = null;
+        bool? borderless = null;
+        long openedAt = 0;
+        bool gotFrame = false;
         var changes = new FrameChanges();
         var tracker = new ChatTracker();
         long lastRead = 0;
-        while (!ct.IsCancellationRequested)
+        PendingChat? pending = null;
+
+        void CloseCapture()
         {
-            long now = Environment.TickCount64;
-            try
-            {
-                var screen = FindScreen(settings.ChatDisplay);
-                if (screen == null || screen.Resolve(settings) is not { } box)
-                {
-                    if (screen != null && state != "resolution_mismatch")
-                        Log.Warn("capture.mismatch", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH}");
-                    State(screen == null ? "screen_missing" : "resolution_mismatch",
-                        (screen == null ? "显示器已断开" : "请重新框选") + (ReadsVoice ? " · 语音运行中" : ""));
-                    previous = null;
-                    await Task.Delay(500, ct);
-                    continue;
-                }
-                if (previous != screen)
-                {
-                    previous = screen;
-                    changes = new();
-                    tracker = new();
-                    ocr.ClearCache();
-                    Log.Info("capture.geometry", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH} chat={box.X},{box.Y},{box.Width},{box.Height}");
-                }
-                using var image = Capture(screen, box);
-                State("reading", ReadsVoice ? "文字与语音翻译中" : "文字翻译中");
-                TrackFrame(image, now);
-                bool changed = changes.Changed(image);
-                if (changed || now - lastRead > 1800)
-                {
-                    lastRead = now;
-                    try
-                    {
-                        var timer = Stopwatch.StartNew();
-                        var lines = ocr.Read(image, ct, out int boxes, out int reused);
-                        var rows = ChatParser.Parse(lines);
-                        OcrMs = timer.ElapsedMilliseconds;
-                        ct.ThrowIfCancellationRequested();
-                        if (FindScreen(settings.ChatDisplay) != screen)
-                        {
-                            previous = null;
-                            stale++;
-                            Log.Info("ocr.stale", $"scan={++Scans} frame={frames} ms={OcrMs}");
-                        }
-                        else AcceptScan(tracker, lines.Length, rows, now, boxes, changed, reused);
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                    catch (Exception ex)
-                    {
-                        if (now >= nextOcrError)
-                        {
-                            Log.Error("ocr.failed", ex);
-                            nextOcrError = now + 5000;
-                            warn("文字识别失败，请检查聊天区域。");
-                        }
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex)
-            {
-                if (now >= nextCaptureError)
-                {
-                    Log.Error("capture.failed", ex);
-                    nextCaptureError = now + 5000;
-                }
-                State("retry", ReadsVoice ? "文字重试中 · 语音运行中" : "取图重试中");
-            }
-            await Task.Delay((int)Math.Max(20, 220 - (Environment.TickCount64 - now)), ct);
+            pending = null;
+            var old = feed;
+            feed = null;
+            try { old?.Dispose(); }
+            catch (Exception ex) { Log.Error("capture.close_failed", ex); }
         }
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                long now = Environment.TickCount64;
+                int interval = 220;
+                try
+                {
+                    var screen = FindScreen(settings.ChatDisplay);
+                    if (screen == null || screen.Resolve(settings) is not { } box)
+                    {
+                        CloseCapture();
+                        geometry = null;
+                        if (screen != null && state != "resolution_mismatch")
+                            Log.Warn("capture.mismatch", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH}");
+                        State(screen == null ? "screen_missing" : "resolution_mismatch",
+                            (screen == null ? "显示器已断开" : "请重新框选") + (ReadsVoice ? " · 语音运行中" : ""));
+                        interval = 500;
+                        continue;
+                    }
+
+                    if (geometry != (screen, box))
+                    {
+                        CloseCapture();
+                        geometry = (screen, box);
+                        Log.Info("capture.geometry", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH} chat={box.X},{box.Y},{box.Width},{box.Height}");
+                    }
+
+                    if (feed == null)
+                    {
+                        // Ask once per translation session, never on every device recovery.
+                        borderless ??= await AllowBorderlessAsync(ct);
+                        ct.ThrowIfCancellationRequested();
+                        feed = OpenCapture(screen, box, borderless.Value);
+                        if (feed is WgcCapture wgc)
+                            Log.Info(wgc.BorderlessRequested ? "capture.borderless_requested" : "capture.system_border");
+                        openedAt = Environment.TickCount64;
+                        gotFrame = false;
+                        changes = new();
+                        ocr.ClearCache();
+                        lastRead = 0;
+                    }
+
+                    using var image = feed.Read();
+                    if (image == null)
+                    {
+                        // WGC can go quiet on an unchanged display; confirm a pending tail
+                        // after one polling cycle without needing another frame or OCR scan.
+                        if (pending != null && now - pending.At >= 180)
+                            CommitPending(tracker, ref pending, now);
+                        // WGC can go quiet on an unchanged display; do not turn that into a
+                        // blank frame. Only a newly opened session has a first-frame deadline.
+                        if (!gotFrame && now - openedAt >= 5000)
+                            throw new CaptureUnavailableException("no_first_frame");
+                        continue;
+                    }
+
+                    gotFrame = true;
+                    State("reading", ReadsVoice ? "文字与语音翻译中" : "文字翻译中");
+                    TrackFrame(image, now);
+                    bool changed = changes.Changed(image);
+                    if (changed || now - lastRead > 1800)
+                    {
+                        lastRead = now;
+                        try
+                        {
+                            var timer = Stopwatch.StartNew();
+                            var scan = ocr.ReadDetailed(image, ct);
+                            var rows = ChatParser.Parse(scan.Rows);
+                            OcrMs = timer.ElapsedMilliseconds;
+                            ct.ThrowIfCancellationRequested();
+                            if (FindScreen(settings.ChatDisplay) != screen)
+                            {
+                                CloseCapture();
+                                geometry = null;
+                                stale++;
+                                Log.Info("ocr.stale", $"scan={++Scans} frame={frames} ms={OcrMs}");
+                            }
+                            else
+                            {
+                                int lines = scan.Rows.Count(row => row.Text.Length != 0);
+                                int eligible = 0;
+                                foreach (var row in rows)
+                                    if (row.Eligible) eligible++;
+                                var plan = tracker.Evaluate(rows, settings.ChatNickname);
+                                if (!plan.EmitTail)
+                                {
+                                    pending = null;
+                                    AcceptScan(tracker, in plan, lines, rows, now,
+                                        scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
+                                }
+                                else if (pending != null && ChatTracker.SameCandidate(pending.Key, plan.Keys[^1]))
+                                {
+                                    if (eligible > pending.Eligible)
+                                    {
+                                        CommitPending(tracker, ref pending, now);
+                                        AcceptScan(tracker, lines, rows, now,
+                                            scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
+                                    }
+                                    else
+                                    {
+                                        pending = null;
+                                        AcceptScan(tracker, in plan, lines, rows, now,
+                                            scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
+                                    }
+                                }
+                                else
+                                {
+                                    pending = new(plan.Keys[^1], lines, eligible, rows, scan.Candidates, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected, now);
+                                    HoldPendingScan(lines, rows, now, tracker.PreviewPending(in plan),
+                                        scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
+                                }
+                            }
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                        catch (Exception ex)
+                        {
+                            if (now >= nextOcrError)
+                            {
+                                Log.Error("ocr.failed", ex);
+                                nextOcrError = now + 5000;
+                                warn("文字识别失败，请检查聊天区域。");
+                            }
+                        }
+                    }
+                    else if (pending != null && now - pending.At >= 180)
+                    {
+                        CommitPending(tracker, ref pending, now);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex)
+                {
+                    CloseCapture();
+                    if (now >= nextCaptureError)
+                    {
+                        Log.Error("capture.failed", ex);
+                        nextCaptureError = now + 5000;
+                    }
+                    State("retry", ReadsVoice ? "Windows 图形采集不可用，正在重试 · 语音运行中" :
+                        "Windows 图形采集不可用，正在重试");
+                    interval = 1000;
+                }
+                finally
+                {
+                    if (!ct.IsCancellationRequested)
+                        await Task.Delay((int)Math.Max(20, interval - (Environment.TickCount64 - now)), ct);
+                }
+            }
+        }
+        finally { CloseCapture(); }
     }
 }
