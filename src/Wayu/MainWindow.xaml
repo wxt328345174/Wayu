@@ -486,8 +486,21 @@
                     <Border Name="AudioCard" Style="{StaticResource Card}" Margin="0,12,0,0">
                       <StackPanel>
                         <DockPanel Margin="0,0,0,12">
-                          <Button Content="刷新设备" Style="{StaticResource SubtleButton}" BorderBrush="{StaticResource Line}" Background="{StaticResource SurfaceSubtle}"
-                                  Tag="&#xE72C;" Click="RefreshDevices" DockPanel.Dock="Right" MinHeight="28" Padding="10,3" FontSize="12"/>
+                          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Border Name="TeamListenPassHint" Visibility="Collapsed" CornerRadius="4"
+                                    Background="{StaticResource SuccessBg}" BorderBrush="{StaticResource SuccessBorder}" BorderThickness="1"
+                                    Padding="8,3" Margin="0,0,8,0" VerticalAlignment="Center">
+                              <TextBlock Name="TeamListenPassText" Foreground="{StaticResource SuccessInk}" FontSize="11.5" FontWeight="SemiBold" Text="检测通过"/>
+                            </Border>
+                            <Button Name="CheckTeamListenButton" Content="检测" Style="{StaticResource SubtleButton}" BorderBrush="{StaticResource Line}" Background="{StaticResource SurfaceSubtle}"
+                                    Tag="&#xE9D5;" Click="CheckTeamListen" MinHeight="28" Padding="10,3" FontSize="12" Margin="0,0,8,0"
+                                    ToolTip="检测语音设备配置与麦克风权限"/>
+                            <Button Name="OpenSoundSettingsButton" Content="打开声音设置" Style="{StaticResource SubtleButton}" BorderBrush="{StaticResource Line}" Background="{StaticResource SurfaceSubtle}"
+                                    Tag="&#xE767;" Click="OpenSystemSoundSettings" MinHeight="28" Padding="10,3" FontSize="12" Margin="0,0,8,0"
+                                    ToolTip="打开 Windows 声音面板「录制」页，配置 CABLE Output 侦听。"/>
+                            <Button Content="刷新设备" Style="{StaticResource SubtleButton}" BorderBrush="{StaticResource Line}" Background="{StaticResource SurfaceSubtle}"
+                                    Tag="&#xE72C;" Click="RefreshDevices" MinHeight="28" Padding="10,3" FontSize="12"/>
+                          </StackPanel>
                           <StackPanel Orientation="Horizontal">
                             <Border Style="{StaticResource IconBadge}" Width="24" Height="24" Margin="0,0,8,0">
                               <TextBlock Text="&#xE720;" FontFamily="{StaticResource Symbols}" FontSize="12.5" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
@@ -505,6 +518,21 @@
                           <ComboBox Grid.Column="1" Grid.Row="1" Name="Mic" AutomationProperties.Name="麦克风" ItemTemplate="{StaticResource DeviceName}"
                                     ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" SelectionChanged="OptionChanged"/>
                         </Grid>
+                        <Border Name="TeamListenCard" Visibility="Collapsed" CornerRadius="6" BorderThickness="1" Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource Line}" Padding="10,8" Margin="0,10,0,0">
+                          <StackPanel>
+                            <DockPanel>
+                              <Border Name="TeamListenBadge" DockPanel.Dock="Left" CornerRadius="4" BorderThickness="1" Padding="7,1.5" Margin="0,0,8,0"
+                                      VerticalAlignment="Center" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}">
+                                <TextBlock Name="TeamListenBadgeText" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                              </Border>
+                              <TextBlock Name="TeamListenTitle" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Ink}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <TextBlock Name="TeamListenGuide" Style="{StaticResource Note}" FontSize="12" LineHeight="18" Margin="0,5,0,0"/>
+                            <Button Name="OpenMicPrivacyButton" Visibility="Collapsed" Content="打开麦克风权限" Style="{StaticResource SubtleButton}"
+                                    BorderBrush="{StaticResource WarningBorder}" Background="{StaticResource Surface}" Foreground="{StaticResource WarningInk}"
+                                    Tag="&#xE72E;" Click="OpenMicrophonePrivacySettings" HorizontalAlignment="Left" MinHeight="26" Padding="10,2" FontSize="12" Margin="0,8,0,0"/>
+                          </StackPanel>
+                        </Border>
                         <Border Background="{StaticResource SurfaceSubtle}" CornerRadius="5" Padding="10,6" Margin="0,10,0,0">
                           <TextBlock Name="SelfVoiceHint" Style="{StaticResource Note}" FontSize="12"/>
                         </Border>

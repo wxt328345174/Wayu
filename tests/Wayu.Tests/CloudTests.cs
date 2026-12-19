@@ -75,4 +75,28 @@ public class CloudTests
         await Assert.ThrowsAsync<HubException>(() => ConnectionTest.RunAsync(hub, default, () => [1, 2]));
         Assert.Equal(1, stub.Calls);
     }
+
+    [Fact]
+    public void SelectVoiceFallsBackFromUsEnglishToOtherEnglishChineseAndAnyVoice()
+    {
+        Assert.Null(ConnectionTest.SelectVoice([]));
+
+        var us = ConnectionTest.SelectVoice([("Microsoft", "804"), ("Microsoft", "409")]);
+        Assert.Equal((1, ConnectionTest.EnglishPhrase), us);
+
+        var uk = ConnectionTest.SelectVoice([("Microsoft", "804"), ("Microsoft", "809")]);
+        Assert.Equal((1, ConnectionTest.EnglishPhrase), uk);
+
+        var thirdPartyEn = ConnectionTest.SelectVoice([("Microsoft", "804"), ("Other", "409;809")]);
+        Assert.Equal((1, ConnectionTest.EnglishPhrase), thirdPartyEn);
+
+        var msZh = ConnectionTest.SelectVoice([("Other", "411"), ("Microsoft", "804")]);
+        Assert.Equal((1, ConnectionTest.ChinesePhrase), msZh);
+
+        var anyZh = ConnectionTest.SelectVoice([("Other", "411"), ("Other", "404")]);
+        Assert.Equal((1, ConnectionTest.ChinesePhrase), anyZh);
+
+        var fallbackAny = ConnectionTest.SelectVoice([("Other", "411")]);
+        Assert.Equal((0, ConnectionTest.EnglishPhrase), fallbackAny);
+    }
 }

@@ -455,4 +455,154 @@ public partial class VoiceTests
         Assert.Equal("模拟译文", Assert.Single(rows).Chinese);
         Assert.Equal(2, requests);
     }
+
+    [Fact]
+    public void TeamListenEvaluationCoversAllStates()
+    {
+        var headset = new PlaybackEndpoint("headset", "扬声器", false, "BH900 PRO");
+        var speaker = new PlaybackEndpoint("speaker", "扬声器", false, "Realtek(R) Audio");
+        var cableRender = new PlaybackEndpoint("cable-in", "CABLE Input", true, "VB-Audio Virtual Cable");
+
+        var unconfigured = TeamListenCheck.Evaluate("", false, default);
+        Assert.Equal(TeamListenState.Unknown, unconfigured.State);
+        Assert.False(unconfigured.Passed);
+        Assert.Equal("待配置", unconfigured.Badge);
+
+        var unknown = TeamListenCheck.Evaluate("cable-out", true, default);
+        Assert.Equal(TeamListenState.Unknown, unknown.State);
+        Assert.False(unknown.Passed);
+        Assert.Equal("待确认", unknown.Badge);
+
+        var defaultCable = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, headset.Id, [headset, cableRender], cableRender, headset));
+        Assert.Equal(TeamListenState.DefaultRenderIsCable, defaultCable.State);
+        Assert.True(defaultCable.IsWarning);
+        Assert.Equal("default_render_cable", defaultCable.LogReason);
+
+        var commCable = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, headset.Id, [headset, cableRender], headset, cableRender));
+        Assert.Equal(TeamListenState.DefaultRenderIsCable, commCable.State);
+        Assert.Equal("default_render_cable", commCable.LogReason);
+
+        var disabled = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, false, "", [headset, cableRender], headset, headset));
+        Assert.Equal(TeamListenState.ListenDisabled, disabled.State);
+        Assert.True(disabled.IsWarning);
+        Assert.Equal("listen_disabled", disabled.LogReason);
+
+        var defaultMissing = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, "", [cableRender], null, null));
+        Assert.Equal(TeamListenState.TargetUnavailable, defaultMissing.State);
+        Assert.Equal("listen_target_missing", defaultMissing.LogReason);
+
+        var targetMissing = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, "old-headset", [headset, cableRender], headset, headset));
+        Assert.Equal(TeamListenState.TargetUnavailable, targetMissing.State);
+        Assert.Equal("listen_target_missing", targetMissing.LogReason);
+
+        var loopback = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, cableRender.Id, [headset, cableRender], headset, headset));
+        Assert.Equal(TeamListenState.TargetIsCable, loopback.State);
+        Assert.Equal("listen_loopback", loopback.LogReason);
+
+        // 独立桌面麦无同名播放设备，不按系统默认播放设备误报
+        var desktopMic = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, speaker.Id, [headset, speaker, cableRender], headset, headset, "USB Mic"));
+        Assert.Equal(TeamListenState.Ok, desktopMic.State);
+        Assert.True(desktopMic.Passed);
+
+        // 未选麦克风时同样不按系统默认播放设备误报
+        var noMic = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, speaker.Id, [headset, speaker, cableRender], headset, headset, ""));
+        Assert.Equal(TeamListenState.Ok, noMic.State);
+        Assert.True(noMic.Passed);
+
+        // 同耳麦麦克风（BH900 PRO），侦听指向其他设备（Realtek）则提示未通过
+        var micMismatch = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, speaker.Id, [headset, speaker, cableRender], speaker, speaker, "BH900 PRO"));
+        Assert.Equal(TeamListenState.TargetDiffersFromMicrophone, micMismatch.State);
+        Assert.False(micMismatch.Passed);
+        Assert.Equal("listen_target_mismatch", micMismatch.LogReason);
+        Assert.Contains("BH900 PRO", micMismatch.Guide);
+
+        // 同耳麦麦克风，侦听指向该耳麦（直接或经默认设备）均通过
+        var okDefault = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, "", [headset, speaker, cableRender], headset, headset, "BH900 PRO"));
+        Assert.Equal(TeamListenState.Ok, okDefault.State);
+        Assert.True(okDefault.Passed);
+        Assert.Equal("正常", okDefault.Badge);
+        Assert.Contains(headset.Label, okDefault.Summary);
+
+        var okDirect = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, headset.Id, [headset, speaker, cableRender], speaker, speaker, "BH900 PRO"));
+        Assert.Equal(TeamListenState.Ok, okDirect.State);
+        Assert.True(okDirect.Passed);
+        Assert.Equal("正常", okDirect.Badge);
+        Assert.Contains(headset.Label, okDirect.Summary);
+
+        // 麦克风隐私权限被拒（优先拦截）
+        var denied = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, headset.Id, [headset, cableRender], headset, headset, "BH900 PRO",
+                MicrophoneAccessAllowed: false));
+        Assert.Equal(TeamListenState.MicrophoneAccessDenied, denied.State);
+        Assert.Equal("mic_access_denied", denied.LogReason);
+        Assert.Equal("无权限", denied.Badge);
+
+        // CABLE Input 播放端被禁用
+        var cableRenderMissing = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, headset.Id, [headset, speaker], headset, headset));
+        Assert.Equal(TeamListenState.CableRenderMissing, cableRenderMissing.State);
+        Assert.Equal("cable_render_missing", cableRenderMissing.LogReason);
+
+        // CABLE Output 静音或音量为 0
+        var cableOutMuted = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, headset.Id, [headset, cableRender], headset, headset, TeamCaptureMuted: true));
+        Assert.Equal(TeamListenState.EndpointMuted, cableOutMuted.State);
+        Assert.Equal("audio_muted", cableOutMuted.LogReason);
+        Assert.Contains("CABLE Output", cableOutMuted.Title);
+
+        // CABLE Input 全部静音或音量为 0
+        var mutedCableRender = cableRender with { Volume = 0f };
+        var cableInMuted = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, headset.Id, [headset, mutedCableRender], headset, headset));
+        Assert.Equal(TeamListenState.EndpointMuted, cableInMuted.State);
+        Assert.Equal("audio_muted", cableInMuted.LogReason);
+        Assert.Contains("CABLE Input", cableInMuted.Title);
+
+        // 侦听目标耳机静音
+        var mutedHeadset = headset with { Muted = true };
+        var targetMuted = TeamListenCheck.Evaluate("cable-out", true,
+            new(true, true, headset.Id, [mutedHeadset, cableRender], mutedHeadset, mutedHeadset));
+        Assert.Equal(TeamListenState.EndpointMuted, targetMuted.State);
+        Assert.Equal("audio_muted", targetMuted.LogReason);
+        Assert.Contains(headset.Label, targetMuted.Title);
+
+        // 纯麦克风模式：不要求 VB-CABLE
+        var micOnlyOk = TeamListenCheck.Evaluate("", false,
+            new(true, false, "", [headset], headset, headset, "USB Mic",
+                MicrophoneAccessAllowed: true, MicrophoneAvailable: true, MicrophoneMuted: false, MicrophoneVolume: 0.8f),
+            checkTeam: false, checkMicrophone: true);
+        Assert.Equal(TeamListenState.Ok, micOnlyOk.State);
+        Assert.True(micOnlyOk.Passed);
+        Assert.Contains("麦克风", micOnlyOk.Summary);
+
+        var micOnlyMissing = TeamListenCheck.Evaluate("", false,
+            new(true, false, "", [headset], headset, headset, MicrophoneAvailable: false),
+            checkTeam: false, checkMicrophone: true);
+        Assert.Equal(TeamListenState.MicrophoneUnavailable, micOnlyMissing.State);
+        Assert.Equal("mic_unavailable", micOnlyMissing.LogReason);
+
+        var micOnlyMuted = TeamListenCheck.Evaluate("", false,
+            new(true, false, "", [headset], headset, headset, MicrophoneAvailable: true, MicrophoneMuted: true, MicrophoneVolume: 0.8f),
+            checkTeam: false, checkMicrophone: true);
+        Assert.Equal(TeamListenState.EndpointMuted, micOnlyMuted.State);
+        Assert.Equal("audio_muted", micOnlyMuted.LogReason);
+        Assert.Contains("麦克风", micOnlyMuted.Title);
+
+        var nothingEnabled = TeamListenCheck.Evaluate("", false,
+            new(true, false, "", [headset], headset, headset),
+            checkTeam: false, checkMicrophone: false);
+        Assert.Equal(TeamListenState.Unknown, nothingEnabled.State);
+        Assert.False(nothingEnabled.Passed);
+    }
 }

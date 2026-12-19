@@ -14,6 +14,9 @@ public partial class MainWindow : Window
     readonly ModelStore models;
     RadioButton? afterDiscard;
     readonly Func<List<AudioChoice>> listDevices;
+    readonly Func<string, bool, string, bool, bool, TeamListenReport> inspectTeamListen;
+    TeamListenReport teamListen = TeamListenCheck.Evaluate("", false, default);
+    bool teamInputAvailable;
     readonly LogScope appLog;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     bool ready, closing, refreshing, pickingArea;
@@ -33,6 +36,8 @@ public partial class MainWindow : Window
     readonly DispatcherTimer captionKeyTimer = new() { Interval = TimeSpan.FromMilliseconds(32) };
     bool historyOpen, lockKeyDown;
     int VisibleCount => historyOpen ? Timeline.HistoryCapacity : Timeline.DefaultCapacity;
+    internal Action OpenSoundSettings { get; init; } = AudioChoice.OpenSoundRecordingSettings;
+    internal Action OpenMicPrivacySettings { get; init; } = AudioChoice.OpenMicrophonePrivacySettings;
     internal Func<int, bool> CaptionKeyHeld { get; init; } = TalkKey.Held;
     internal Func<LiveSession, CancellationToken, Task> RunSession { get; init; } = (session, _) => session.RunAsync();
     internal Func<Window, Options, (Region Box, int Width, int Height, string Device)?> PickChatArea { get; init; } = Calibration.Pick;
@@ -46,12 +51,16 @@ public partial class MainWindow : Window
         };
     }
     internal MainWindow(Options settings, Action<Options> save, IModelVault vault,
-        Func<List<AudioChoice>>? listDevices = null, LogScope log = default, SupportFiles? supportFiles = null)
+        Func<List<AudioChoice>>? listDevices = null, LogScope log = default, SupportFiles? supportFiles = null,
+        Func<string, bool, string, bool, bool, TeamListenReport>? inspectTeamListen = null)
     {
         this.settings = settings;
         this.save = save;
         models = new ModelStore(settings, vault, save);
         this.listDevices = listDevices ?? AudioChoice.Devices;
+        this.inspectTeamListen = inspectTeamListen ?? (listDevices == null
+            ? TeamListenCheck.Inspect
+            : (id, available, _, checkTeam, checkMic) => TeamListenCheck.Evaluate(id, available, default, checkTeam, checkMic));
         this.supportFiles = supportFiles ?? SupportFiles.Installed;
         appLog = log;
         InitializeComponent();
@@ -282,6 +291,32 @@ public partial class MainWindow : Window
             selected == NavLogs ? "日志仅保存在本机，不含对话、音频或密钥。" :
             selected == NavSettings && running != null ? "暂停后可修改录音键、设备和翻译设置。" : Privacy;
     }
+    void OpenSystemSoundSettings(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            OpenSoundSettings();
+            Feedback.Text = "已打开 Windows 声音面板「录制」页。配置 CABLE Output 侦听后，回到瓦语点「检测」。";
+        }
+        catch (Exception ex)
+        {
+            appLog.Error("audio.sound_panel_failed", ex);
+            Feedback.Text = "无法打开系统声音面板，请按 Win + R 输入 mmsys.cpl 后回车，打开「录制」页。";
+        }
+    }
+    void OpenMicrophonePrivacySettings(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            OpenMicPrivacySettings();
+            Feedback.Text = "已打开 Windows 麦克风隐私设置。开启「允许桌面应用访问你的麦克风」后，回到瓦语点「检测」。";
+        }
+        catch (Exception ex)
+        {
+            appLog.Error("audio.mic_privacy_failed", ex);
+            Feedback.Text = "无法打开麦克风隐私设置，请打开 Windows「设置 → 隐私和安全性 → 麦克风」开启桌面应用权限。";
+        }
+    }
     string ModelHint => running != null ? "暂停后可修改或测试模型。" :
         models.Warning ?? "密钥保存在 Windows 凭据管理器。测试会发送固定短句或合成语音，可能计费。";
 
@@ -478,21 +513,82 @@ public partial class MainWindow : Window
                 inputs.Insert(0, new(settings.Microphone, string.IsNullOrEmpty(settings.Microphone) ? "请选择本人麦克风" : "上次使用的麦克风不可用"));
             Mic.ItemsSource = inputs;
             Mic.SelectedItem = inputs.First(d => d.Id == settings.Microphone);
+            teamInputAvailable = devices.Any(d => d.Cable && d.Id.Length > 0 && d.Id == settings.TeamInput);
+            if (TeamListenCard.Visibility == Visibility.Visible) RunTeamListenCheck(logWarning: false);
             return devices;
         }
         catch (Exception ex)
         {
             Device.ItemsSource = Mic.ItemsSource = null;
+            teamInputAvailable = false;
+            teamListen = TeamListenCheck.Evaluate("", false, default);
+            TeamListenCard.Visibility = Visibility.Collapsed;
+            TeamListenPassHint.Visibility = Visibility.Collapsed;
+            OpenMicPrivacyButton.Visibility = Visibility.Collapsed;
             appLog.Error("audio.devices_failed", ex);
             Feedback.Text = "暂时无法列出录音设备，请稍后刷新。";
             return [];
         }
         finally { refreshing = false; }
     }
+    void RunTeamListenCheck(bool logWarning)
+    {
+        if (Device.SelectedItem is AudioChoice selected)
+            teamInputAvailable = selected.Cable && selected.Id.Length > 0 && selected.Id == settings.TeamInput;
+        else
+            teamInputAvailable = false;
+        bool checkTeam = settings.TeamVoiceEnabled || teamInputAvailable;
+        bool checkMic = settings.NeedsMicrophone || !string.IsNullOrEmpty(settings.Microphone);
+        try { teamListen = inspectTeamListen(settings.TeamInput, teamInputAvailable, settings.Microphone, checkTeam, checkMic); }
+        catch (Exception ex)
+        {
+            appLog.Error("audio.listen_check_failed", ex);
+            teamListen = TeamListenCheck.Evaluate(settings.TeamInput, teamInputAvailable, default, checkTeam, checkMic);
+        }
+        if (teamListen.Passed)
+        {
+            TeamListenCard.Visibility = Visibility.Collapsed;
+            OpenMicPrivacyButton.Visibility = Visibility.Collapsed;
+            TeamListenPassHint.ToolTip = teamListen.Title;
+            TeamListenPassHint.Visibility = Visibility.Visible;
+            return;
+        }
+        TeamListenPassHint.Visibility = Visibility.Collapsed;
+        bool warn = teamListen.IsWarning;
+        string bg = warn ? "WarningBg" : "SurfaceSubtle";
+        string border = warn ? "WarningBorder" : "Line";
+        string ink = warn ? "WarningInk" : "Muted";
+        TeamListenCard.Background = (Brush)FindResource(bg);
+        TeamListenCard.BorderBrush = (Brush)FindResource(border);
+        TeamListenBadge.Background = (Brush)FindResource("Surface");
+        TeamListenBadge.BorderBrush = (Brush)FindResource(border);
+        TeamListenBadgeText.Foreground = (Brush)FindResource(ink);
+        TeamListenBadgeText.Text = teamListen.Badge;
+        TeamListenTitle.Text = teamListen.Title;
+        TeamListenTitle.Foreground = (Brush)FindResource(warn ? "WarningInk" : "Ink");
+        TeamListenGuide.Text = teamListen.Guide;
+        OpenMicPrivacyButton.Visibility = teamListen.State == TeamListenState.MicrophoneAccessDenied
+            ? Visibility.Visible : Visibility.Collapsed;
+        TeamListenCard.Visibility = Visibility.Visible;
+        if (logWarning && teamListen.LogReason != null)
+            appLog.Warn("audio.listen_warn", $"reason={teamListen.LogReason}");
+    }
+    void CheckTeamListen(object sender, RoutedEventArgs e)
+    {
+        if (running == null)
+        {
+            LoadDevices();
+            Persist();
+        }
+        RunTeamListenCheck(logWarning: true);
+        Feedback.Text = teamListen.Summary;
+    }
     void RefreshDevices(object sender, RoutedEventArgs e)
     {
+        bool wasVisible = TeamListenCard.Visibility == Visibility.Visible;
         var devices = LoadDevices();
-        Feedback.Text = AudioChoice.Validate(settings, devices) ?? "设备已刷新。";
+        var problem = AudioChoice.Validate(settings, devices);
+        Feedback.Text = problem ?? (wasVisible && teamListen.Passed ? teamListen.Summary : "设备已刷新。");
         Persist();
     }
     string DictationKeyLabel => ((TalkKey)DictationButton.SelectedItem).ShortLabel;
@@ -516,6 +612,11 @@ public partial class MainWindow : Window
         if (TalkButton.SelectedItem is TalkKey key) settings.PushToTalk = key.Code;
         if (DictationButton.SelectedItem is TalkKey dictation) settings.DictationKey = dictation.Code;
         RefreshAudioOptions();
+        if (sender == Device || sender == Mic)
+        {
+            if (TeamListenCard.Visibility == Visibility.Visible) RunTeamListenCheck(logWarning: false);
+            else TeamListenPassHint.Visibility = Visibility.Collapsed;
+        }
         Persist(); RefreshLabels();
     }
     void SaveToggle(object sender, RoutedEventArgs e)

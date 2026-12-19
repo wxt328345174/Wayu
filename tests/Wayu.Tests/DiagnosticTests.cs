@@ -512,4 +512,22 @@ public sealed class DiagnosticTests : IDisposable
         Assert.True(entry.Matches("line1"));
         Assert.True(entry.Matches("译文"));
     }
+
+    [Theory]
+    [InlineData("listen_disabled")]
+    [InlineData("listen_target_missing")]
+    [InlineData("listen_loopback")]
+    [InlineData("default_render_cable")]
+    [InlineData("listen_target_mismatch")]
+    [InlineData("mic_access_denied")]
+    [InlineData("cable_render_missing")]
+    [InlineData("audio_muted")]
+    [InlineData("mic_unavailable")]
+    public void ListenWarningReasonsPassLogAllowlist(string reason)
+    {
+        var entry = LogEntry.Create("run12345", 1, "WARN", "audio.listen_warn", $"reason={reason}");
+        Assert.Equal("WARN", entry.Level);
+        Assert.Equal("audio.listen_warn", entry.Code);
+        Assert.Equal($"reason={reason}", entry.Fields);
+    }
 }

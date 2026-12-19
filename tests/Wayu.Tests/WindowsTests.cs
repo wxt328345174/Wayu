@@ -211,6 +211,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
                 CheckCaptionReset();
                 CheckReleasePanel();
                 CheckShortcutConflicts();
+                CheckTeamListenAlerts(logs.FullName);
                 var options = new Options { TextEnabled = true };
                 Options? saved = null;
                 int heldKey = 0;
@@ -1280,6 +1281,96 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
             Assert.True(hint.TranslatePoint(new Point(0, hint.ActualHeight), window.ChatCard).Y < 0);
         }
         window.Close();
+    }
+
+    static void CheckTeamListenAlerts(string folder)
+    {
+        var alertDir = Path.Combine(folder, "listen-alerts");
+        try
+        {
+            using var writer = new LogWriter(alertDir);
+            var headset = new PlaybackEndpoint("headset", "扬声器", false, "BH900 PRO");
+            var cableRender = new PlaybackEndpoint("cable-in", "CABLE Input", true, "VB-Audio Virtual Cable");
+            var current = TeamListenCheck.Evaluate("team", true,
+                new(true, false, "", [headset, cableRender], headset, headset, "BH900 PRO",
+                    MicrophoneAccessAllowed: true, MicrophoneAvailable: true));
+            int soundPanelOpened = 0;
+            int micPrivacyOpened = 0;
+            string? inspectedMic = null;
+            var options = new Options { TextEnabled = false, TeamVoiceEnabled = true, TeamInput = "team", Microphone = "mic" };
+            var window = new MainWindow(options, _ => { }, new MemoryVault(),
+                () => [new("team", "CABLE Output (VB-Audio Virtual Cable)", true), new("mic", "麦克风 (BH900 PRO)")],
+                new(writer), supportFiles: syntheticSupport,
+                inspectTeamListen: (id, available, mic, checkTeam, checkMic) =>
+                {
+                    inspectedMic = mic;
+                    return available && id == "team" ? current : TeamListenCheck.Evaluate(id, available, default, checkTeam, checkMic);
+                })
+            {
+                OpenSoundSettings = () => soundPanelOpened++,
+                OpenMicPrivacySettings = () => micPrivacyOpened++
+            };
+
+            // 初始不常驻显示提示卡片、通过标记或权限按钮
+            Assert.Equal(Visibility.Collapsed, window.TeamListenCard.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.TeamListenPassHint.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.OpenMicPrivacyButton.Visibility);
+
+            window.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            var root = (FrameworkElement)window.Content;
+            RenderPanel(root, 778, 535, "AudioCardButtonsNarrow");
+            Assert.True(window.CheckTeamListenButton.TranslatePoint(new Point(0, 0), window.AudioCard).X >= 0);
+            Assert.True(window.OpenSoundSettingsButton.TranslatePoint(new Point(window.OpenSoundSettingsButton.ActualWidth, 0), window.AudioCard).X <= window.AudioCard.ActualWidth);
+
+            // 点击「检测」未通过（侦听未开）：展开提示卡片、隐藏权限按钮、记录告警日志
+            window.CheckTeamListenButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal("mic", inspectedMic);
+            Assert.Equal(Visibility.Visible, window.TeamListenCard.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.TeamListenPassHint.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.OpenMicPrivacyButton.Visibility);
+            Assert.Equal("需配置", window.TeamListenBadgeText.Text);
+            Assert.Contains("打开声音设置", window.TeamListenGuide.Text);
+            Assert.Contains("检测未通过", window.Feedback.Text);
+            Assert.Contains(writer.Recent(), e => e.Code == "audio.listen_warn" && e.Matches("reason=listen_disabled"));
+
+            window.OpenSoundSettingsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(1, soundPanelOpened);
+
+            // 麦克风隐私权限被拒时显示「打开麦克风权限」按钮并可点击跳转
+            current = TeamListenCheck.Evaluate("team", true,
+                new(true, true, headset.Id, [headset, cableRender], headset, headset, "BH900 PRO",
+                    MicrophoneAccessAllowed: false, MicrophoneAvailable: true));
+            window.CheckTeamListenButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(Visibility.Visible, window.TeamListenCard.Visibility);
+            Assert.Equal(Visibility.Visible, window.OpenMicPrivacyButton.Visibility);
+            Assert.Equal("无权限", window.TeamListenBadgeText.Text);
+            window.OpenMicPrivacyButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(1, micPrivacyOpened);
+            Assert.Contains(writer.Recent(), e => e.Code == "audio.listen_warn" && e.Matches("reason=mic_access_denied"));
+
+            // 修复后再点「检测」：自动收起卡片与权限按钮，按钮旁显示绿色「检测通过」
+            current = TeamListenCheck.Evaluate("team", true,
+                new(true, true, headset.Id, [headset, cableRender], headset, headset, "BH900 PRO",
+                    MicrophoneAccessAllowed: true, MicrophoneAvailable: true));
+            window.CheckTeamListenButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(Visibility.Collapsed, window.TeamListenCard.Visibility);
+            Assert.Equal(Visibility.Collapsed, window.OpenMicPrivacyButton.Visibility);
+            Assert.Equal(Visibility.Visible, window.TeamListenPassHint.Visibility);
+            Assert.Equal("检测通过", window.TeamListenPassText.Text);
+            Assert.Contains("检测通过", window.Feedback.Text);
+            RenderPanel(root, 778, 535, "AudioCardPassHintNarrow");
+            Assert.True(window.TeamListenPassHint.TranslatePoint(new Point(0, 0), window.AudioCard).X >= 0);
+            Assert.True(window.TeamListenPassHint.TranslatePoint(new Point(window.TeamListenPassHint.ActualWidth, 0), window.CheckTeamListenButton).X <= 0);
+
+            // 变更设备后收起旧的通过标记
+            window.Mic.RaiseEvent(new SelectionChangedEventArgs(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, Array.Empty<object>(), Array.Empty<object>()));
+            Assert.Equal(Visibility.Collapsed, window.TeamListenPassHint.Visibility);
+            window.Close();
+        }
+        finally
+        {
+            if (Directory.Exists(alertDir)) Directory.Delete(alertDir, true);
+        }
     }
 
     static void CheckGlobalShortcut(MainWindow window, Options settings, Func<int> saved)
