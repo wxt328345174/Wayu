@@ -676,8 +676,8 @@ internal sealed class VoiceGate
 }
 
 internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector detector, Action<Clip, DictationRequest?> emit,
-    Action<string> warn, LogScope log, IReplyClipboard clipboard, Action? dictationStarted = null,
-    Func<SideButtonListener?>? listen = null, Action<bool>? recording = null)
+    Action<string> warn, LogScope log, IReplyClipboard clipboard,
+    Func<SideButtonListener?>? listen = null, Action<DictationRequest, ReplyPhase>? phaseChanged = null)
 {
     string Input => microphone ? "microphone" : "cable";
 
@@ -705,8 +705,19 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
             try
             {
                 var request = presses?.Begin();
-                if (request != null) dictationStarted?.Invoke();
-                await RecordAsync(ct, keys, request);
+                bool submitted = false;
+                void Submit(Clip clip)
+                {
+                    submitted = true;
+                    emit(clip, request);
+                }
+                try { await RecordAsync(ct, keys, request, Submit); }
+                finally
+                {
+                    // Do not collapse an existing header between consecutive recordings.
+                    // After the gate closes, a submitted clip owns the status until translation finishes.
+                    if (request != null && !submitted) phaseChanged?.Invoke(request, ReplyPhase.Idle);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
@@ -718,7 +729,7 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         }
     }
 
-    async Task RecordAsync(CancellationToken ct, MicrophoneKeys? keys, DictationRequest? request)
+    async Task RecordAsync(CancellationToken ct, MicrophoneKeys? keys, DictationRequest? request, Action<Clip> submit)
     {
         bool stopped = false;
         var source = request == null ? Source.Voice : Source.Dictation;
@@ -749,14 +760,14 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         if (recorder.WaveFormat is not { SampleRate: 16000, BitsPerSample: 16, Channels: 1 })
             throw new NotSupportedException();
         if (!CanStart()) return;
-        var gate = new VoiceGate(detector, clip => emit(clip, request), Permission, onRelease: request != null);
+        var gate = new VoiceGate(detector, submit, Permission, onRelease: request != null);
         recorder.RecordingStopped += (_, _) => Volatile.Write(ref stopped, true);
         recorder.DataAvailable += gate.Samples;
         try
         {
             recorder.StartRecording();
             log.Info("audio.open", $"{trace} ms={Environment.TickCount64 - started}");
-            if (request != null) recording?.Invoke(true);
+            if (request != null) phaseChanged?.Invoke(request, ReplyPhase.Recording);
             long nextReport = Environment.TickCount64 + 5000;
             while (gate.Poll())
             {
@@ -772,7 +783,6 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         finally
         {
             gate.Discard();
-            if (request != null) recording?.Invoke(false);
             recorder.DataAvailable -= gate.Samples;
             var stats = gate.Stats;
             string reason = ct.IsCancellationRequested ? "canceled" : Volatile.Read(ref stopped) ? "device" :

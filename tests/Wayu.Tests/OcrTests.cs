@@ -135,6 +135,47 @@ public class OcrTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void ChangingBackdropDoesNotDuplicateAnUnmatchedColoredNickname()
+    {
+        using var engine = new LocalOcr();
+        using var api = new OfflineChatStub();
+        List<Message> messages = [];
+        var session = new LiveSession(new() { ChatNickname = "測試測試玩家" }, api.Services,
+            messages.Add, _ => {}, Assert.Fail, default);
+        using var face = SKTypeface.FromFamilyName("Microsoft YaHei UI");
+        using var font = new SKFont(face, 22);
+        using var paint = new SKPaint { IsAntialias = true };
+        var tracker = new ChatTracker();
+        LiveSession.PendingChat? pending = null;
+        foreach (var (background, self) in new[] { ("#172b39", true), ("#702532", false) })
+        {
+            using var frame = new SKBitmap(480, 56, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using var canvas = new SKCanvas(frame);
+            canvas.Clear(SKColor.Parse(background));
+            float x = 14;
+            foreach (var (text, color) in new[] { ("(隊伍)", Blue), ("測試玩家:", Yellow), ("You can go Sage.", SKColors.White) })
+            {
+                paint.Color = color.WithAlpha(200);
+                canvas.DrawText(text, x, 34, SKTextAlign.Left, font, paint);
+                x += font.MeasureText(text) + 8;
+            }
+            for (int read = 0; read < 2; read++)
+            {
+                var scan = engine.ReadDetailed(frame, default);
+                var rows = ChatParser.Parse(scan.Rows);
+                var line = Assert.Single(rows);
+                Assert.Equal(self, line.ColorSelf);
+                Assert.Equal("測試玩家", line.Speaker);
+                Assert.Equal("You can go Sage.", line.Body);
+                session.ProcessChatScan(tracker, ref pending, scan, rows, session.Scans * 220L, true);
+            }
+        }
+        Assert.True(Assert.Single(messages).FromSelf);
+        Assert.Equal(1, tracker.Count);
+        Assert.Single(api.Prompts);
+    }
+
+    [Fact]
     public void ColorPreflightReducesRealInferenceWhileKeepingPixelCacheAndBoundaries()
     {
         using var frame = ColorChatFrame();

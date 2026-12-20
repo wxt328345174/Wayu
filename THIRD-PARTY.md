@@ -1,5 +1,7 @@
 # 第三方说明
 
+「测试语音」内置两段离线合成并重采样为 16 kHz 的短句。英文使用 eSpeak NG，日文使用 Open JTalk 和 [MMDAgent](https://www.mmdagent.jp/) 的 HTS Voice “Mei”（© 2009–2013 Nagoya Institute of Technology, Department of Computer Science，[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)）。程序仅包含生成的音频。
+
 瓦语参考了 [Game Translator Lens](https://github.com/xzh329040/game-translator-lens) 的画面行序思路与 [Callout](https://github.com/iStorry/callout) 的音源和断句思路。本版没有复制这两个项目的代码或二进制文件。各依赖及模型保留各自许可，随包文件见 `licenses/`。
 
 | 项目 | 用途与来源 | 许可与随包文件 |

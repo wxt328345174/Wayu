@@ -7,7 +7,7 @@ namespace Wayu.Tests;
 public sealed class CaptionFooterTests
 {
     [Fact]
-    public void LongCopyFailureWrapsBesideTheBrandInsteadOfOnTopOfIt()
+    public void LongCopyFailureWrapsBesideTheTranslationAboveTheBrand()
     {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
@@ -15,36 +15,35 @@ public sealed class CaptionFooterTests
             try
             {
                 var board = new CaptionBoard();
-                var caption = new Caption(new Message(1, 1, Source.Dictation, "我",
-                    "掩护我", "Cover me") { Copy = CopyResult.Changed }, true);
-                board.Render([caption], 18);
+                board.Reply = new Message(1, 1, Source.Dictation, "我",
+                    "掩护我", "Cover me") { Copy = CopyResult.Changed };
+                board.Render([], 18);
                 const double width = 150;
                 board.Measure(new Size(width, double.PositiveInfinity));
                 board.Arrange(new Rect(0, 0, width, board.DesiredSize.Height));
 
                 var content = Assert.IsType<DockPanel>(board.Child);
-                var footer = Assert.Single(content.Children.OfType<Grid>());
-                var text = footer.Children.OfType<TextBlock>().ToArray();
-                Assert.Equal(2, text.Length);
-                var brand = text[0];
-                var status = text[1];
+                var brand = Assert.Single(content.Children.OfType<TextBlock>());
+                var line = Assert.IsType<Grid>(board.ReplyLine!.Child);
+                var text = line.Children.OfType<TextBlock>().OrderBy(Grid.GetColumn).ToArray();
+                var status = text[^1];
+                var translation = text[1];
+                Assert.True(translation.ActualWidth > 0);
+                Assert.True(translation.TranslatePoint(new Point(translation.ActualWidth, 0), status).X <= 0);
                 Assert.Equal("瓦语", brand.Text);
                 Assert.Equal("未复制 · 已保留新的剪贴板内容", status.Text);
                 Assert.Equal(TextAlignment.Right, status.TextAlignment);
                 Assert.Equal(TextWrapping.Wrap, status.TextWrapping);
                 Assert.Equal(TextTrimming.None, status.TextTrimming);
                 Assert.True(status.ActualHeight > brand.ActualHeight);
-                Assert.Equal(new CornerRadius(0), board.CornerRadius);
+                Assert.Equal(new CornerRadius(10), board.CornerRadius);
 
                 var brandBottom = brand.TranslatePoint(new Point(0, brand.ActualHeight), content);
                 Assert.Equal(0, brandBottom.X, 1);
                 Assert.Equal(content.ActualHeight, brandBottom.Y, 1);
                 var statusRight = status.TranslatePoint(new Point(status.ActualWidth, 0), content);
                 Assert.Equal(content.ActualWidth, statusRight.X, 1);
-                Assert.True(status.TranslatePoint(new Point(), footer).X >=
-                    brand.TranslatePoint(new Point(brand.ActualWidth, 0), footer).X);
-                var lines = Assert.Single(content.Children.OfType<StackPanel>());
-                Assert.True(lines.TranslatePoint(new Point(0, lines.ActualHeight), footer).Y <= 0.5);
+                Assert.True(status.TranslatePoint(new Point(0, status.ActualHeight), brand).Y <= 0);
             }
             catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
         }) { IsBackground = true };

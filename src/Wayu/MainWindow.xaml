@@ -175,7 +175,7 @@
                             <TextBlock Name="PreviewHint" FontSize="11.5" Foreground="{StaticResource Muted}"/>
                           </Border>
                         </DockPanel>
-                        <!-- 字幕预览外围舞台容器（CaptionBoard 本体保持原生直角与样式） -->
+                        <!-- 字幕预览背景，字幕框与置顶窗共用圆角样式 -->
                         <Border CornerRadius="7" Background="#1A242F" BorderBrush="#2A3947" BorderThickness="1" Padding="11,10">
                           <Grid Name="PreviewArea" Width="405" MinHeight="168" HorizontalAlignment="Center" Background="{StaticResource PreviewScenery}">
                             <Border Background="#38121B24" IsHitTestVisible="False"/>

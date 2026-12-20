@@ -497,7 +497,7 @@ public partial class VoiceTests
             ReplyClipboard = clipboard,
             RunAudio = (_, token) => { waiting.TrySetResult(); return Task.Delay(Timeout.Infinite, token); },
             CreateOcr = () => throw new InvalidOperationException("OCR should stay off"),
-            DictationStarted = () => Assert.Fail("No shortcut pressed")
+            ReplyPhaseChanged = (_, _) => Assert.Fail("No shortcut pressed")
         };
         var run = session.RunAsync();
         try { await waiting.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
@@ -522,8 +522,14 @@ public partial class VoiceTests
         var clipboard = new MemoryClipboard();
         using var presses = new DictationPresses(clipboard, default);
         List<string> warnings = [];
-        var t = new Translator(new("demo", client: http), _ => Assert.Fail(), warnings.Add, default);
-        await t.DictateAsync(Spoken(), presses.Begin());
+        List<ReplyPhase> phases = [];
+        var live = new LiveSession(new(), new("demo", client: http), _ => Assert.Fail(), _ => { }, warnings.Add, default)
+        {
+            ReplyPhaseChanged = (_, phase) => phases.Add(phase)
+        };
+        await live.TranslateReplyAsync(Spoken(), presses.Begin());
+        Assert.Equal(new[] { ReplyPhase.Translating, ReplyPhase.Idle }, phases);
+        var t = live.Translator;
         Assert.Contains("限流", Assert.Single(warnings));
         Assert.Equal(0, clipboard.Attempts);
         Assert.Equal(beforeRecognition ? 1 : 2, t.Stats.Calls);

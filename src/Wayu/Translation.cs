@@ -30,14 +30,14 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
     internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Volatile.Read(ref pending)}";
 
     public Task ChatAsync(ChatLine line, long at, int scan = 0) => Plan.Japan || !line.Eligible ? Task.CompletedTask :
-        RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam);
+        RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam, author: line.Author);
     public Task VoiceAsync(Clip clip) =>
         RunAsync(Source.Voice, "队友", "", clip, clip.Start);
     internal Task DictateAsync(Clip clip, DictationRequest request) =>
         RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request);
 
     async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0,
-        DictationRequest? dictation = null, string? channel = null, bool teamColor = false)
+        DictationRequest? dictation = null, string? channel = null, bool teamColor = false, ChatAuthor? author = null)
     {
         if (session.IsCancellationRequested || dictation is { Current: false }) return;
         var ct = dictation?.Token ?? session;
@@ -136,8 +136,7 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 stage = "clipboard";
                 copy = await dictation.CopyAsync(translation);
                 dictation.CheckCurrent();
-                // Time the outgoing entry at delivery, so it is the latest bilingual row even
-                // when incoming messages arrived while we were dictating.
+                // Timestamp the temporary reply when the clipboard result is ready.
                 at = Environment.TickCount64;
                 if (copy == CopyResult.Copied) Log.Info("clipboard.copied", trace);
                 else Log.Warn("clipboard.skipped", $"{trace} copy={copy}");
@@ -150,6 +149,7 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
             Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={queued.ElapsedMilliseconds}", readyContent);
             display(new(serial, at, source, speaker, body, translation, clip?.LastSound)
             {
+                Author = author,
                 Channel = channel,
                 TeamColor = teamColor,
                 Copy = copy,

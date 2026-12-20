@@ -48,7 +48,8 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         black = blank;
     }
 
-    internal sealed record PendingChat(ChatMatchKey Key, int Lines, int Eligible, IReadOnlyList<ChatLine> Rows,
+    internal Action<ChatAuthor>? ChatAuthorChanged { get; init; }
+    internal sealed record PendingChat(ChatTracker.ScanPlan Plan, int Lines, int Eligible, IReadOnlyList<ChatLine> Rows,
         int Candidates, int Reused, int Colored, int Inferred, int Rejected, long At);
 
     void LogScan(int lines, IReadOnlyList<ChatLine> rows, long now, ChatTracker.Alignment match, int added,
@@ -84,13 +85,12 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         }
     }
 
-    void DispatchRows(ChatLine[] fresh, long at)
+    void DispatchRows(ChatTracker tracker, ChatLine[] fresh, long at)
     {
         foreach (var line in fresh)
         {
             ChatRows++;
-            // Display the same local identity the tracker used without changing the parsed row.
-            var chat = line.IsSelf(settings.ChatNickname) ? line with { Speaker = "我" } : line;
+            var chat = line with { Author = tracker.AttachAuthor(line) };
             _ = Translator.ChatAsync(chat, at, Scans);
         }
     }
@@ -108,9 +108,9 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         int? inferred = null, int? rejected = null)
     {
         Scans++;
-        var fresh = tracker.Commit(in plan, out var match);
+        var fresh = tracker.Commit(in plan, out var match, ChatAuthorChanged);
         LogScan(lines, rows, now, match, fresh.Length, candidates, changed, reused, colored, inferred, rejected, updateLastScan: true);
-        DispatchRows(fresh, now);
+        DispatchRows(tracker, fresh, now);
     }
 
     void HoldPendingScan(int lines, IReadOnlyList<ChatLine> rows, long now, ChatTracker.Alignment preview,
@@ -124,11 +124,11 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     {
         if (pending is not { } candidate) return;
         pending = null;
-        var fresh = tracker.Advance(candidate.Rows, candidate.At, out var match, settings.ChatNickname);
+        var fresh = tracker.Commit(candidate.Plan, out var match, ChatAuthorChanged);
         LogScan(candidate.Lines, candidate.Rows, now, match, fresh.Length,
             candidate.Candidates, changed: false, candidate.Reused, candidate.Colored,
             candidate.Inferred, candidate.Rejected, updateLastScan: true);
-        DispatchRows(fresh, candidate.At);
+        DispatchRows(tracker, fresh, candidate.At);
     }
 
     internal void ProcessChatScan(ChatTracker tracker, ref PendingChat? pending, OcrScan scan,
@@ -138,15 +138,18 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         int eligible = 0;
         foreach (var row in rows)
             if (row.Eligible) eligible++;
-        var plan = tracker.Evaluate(rows, settings.ChatNickname);
+        var plan = tracker.Evaluate(rows, settings.ChatNickname, pending?.Plan.Keys);
         bool sameTail = false;
         if (plan.EmitTail && pending is { } previous)
         {
-            sameTail = ChatTracker.SameCandidate(previous.Key, plan.Keys[^1]);
+            var previousKey = ChatTracker.PendingIdentity(previous.Plan.Keys, plan.Keys);
+            sameTail = ChatTracker.SameCandidate(previousKey, plan.Keys[^1]);
             // Only a new row before the new tail can confirm the previous frame.
             // A matching row in an aligned history fragment is not evidence of an append.
-            if (sameTail ? eligible > previous.Eligible : ContainsPreviousTail(in plan, previous.Key))
+            if (sameTail ? eligible > previous.Eligible : ContainsPreviousTail(in plan, previousKey))
             {
+                // Carry the stronger identity into the original occurrence before dispatch.
+                previous.Plan.Pending[previous.Plan.Accepted - 1] = previousKey;
                 CommitPending(tracker, ref pending, now);
                 // Re-evaluate against the updated history before holding or committing this scan.
                 plan = tracker.Evaluate(rows, settings.ChatNickname);
@@ -154,7 +157,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         }
         if (plan.EmitTail && !sameTail)
         {
-            pending = new(plan.Keys[^1], lines, eligible, rows, scan.Candidates, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected, now);
+            pending = new(plan, lines, eligible, rows, scan.Candidates, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected, now);
             HoldPendingScan(lines, rows, now, tracker.PreviewPending(in plan),
                 scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
             return;
@@ -191,14 +194,21 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     internal bool ReadsMicrophone => settings.NeedsMicrophone;
     internal bool ReadsVoice => ReadsCable || ReadsMicrophone;
     internal IReplyClipboard ReplyClipboard { get; init; } = new WindowsReplyClipboard(0);
-    internal Action? DictationStarted { get; init; }
     internal Func<SideButtonListener?>? ListenForSideButton { get; init; }
-    internal Action<bool>? DictationRecording { get; init; }
+    internal Action<DictationRequest, ReplyPhase>? ReplyPhaseChanged { get; init; }
     internal Func<AudioLane, CancellationToken, Task> RunAudio { get; init; } = (lane, token) => lane.RunAsync(token);
     internal Func<string, CaptureScreen?> FindScreen { get; init; } = CaptureScreen.Find;
     internal Func<CaptureScreen, Region, ICaptureFeed> OpenCapture { get; init; } =
         (screen, box) => new DxgiCapture(screen, box);
     internal Func<LocalOcr> CreateOcr { get; init; } = () => new LocalOcr();
+
+    internal async Task TranslateReplyAsync(Clip clip, DictationRequest request)
+    {
+        if (!request.Current) return;
+        ReplyPhaseChanged?.Invoke(request, ReplyPhase.Translating);
+        try { await Translator.DictateAsync(clip, request); }
+        finally { ReplyPhaseChanged?.Invoke(request, ReplyPhase.Idle); }
+    }
 
     public async Task RunAsync()
     {
@@ -215,12 +225,12 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
             {
                 if (ct.IsCancellationRequested) return;
                 Interlocked.Increment(ref segments);
-                _ = Task.Run(() => request == null ? Translator.VoiceAsync(clip) : Translator.DictateAsync(clip, request), ct);
+                _ = Task.Run(() => request == null ? Translator.VoiceAsync(clip) : TranslateReplyAsync(clip, request), ct);
             }
             if (ocr == null) State("listening", ReadsCable ? "语音翻译中" : "等待按键");
             AudioLane Lane(bool microphone) => new(microphone, settings, model.CreateDetector(),
-                Submit, warn, Log, ReplyClipboard, DictationStarted,
-                ListenForSideButton, DictationRecording);
+                Submit, warn, Log, ReplyClipboard,
+                ListenForSideButton, ReplyPhaseChanged);
             if (ReadsCable) tasks.Add(RunAudio(Lane(false), ct));
             if (ReadsMicrophone) tasks.Add(RunAudio(Lane(true), ct));
         }

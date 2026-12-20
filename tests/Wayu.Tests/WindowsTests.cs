@@ -1,10 +1,12 @@
 using System.IO;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -425,19 +427,21 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
                 Assert.True(overlay.IsVisible);
                 CheckWaiting(overlay.Board);
                 CheckWaiting(window.Preview);
-                window.SetDictationRecording(true);
-                overlay.UpdateLayout();
+                window.ReserveReplyArea(true);
+                window.UpdateLayout();
+                CheckRecordingPlacement(window, overlay, ReplyPhase.Recording);
                 window.UpdateLayout();
                 foreach (var board in new[] { window.Preview, overlay.Board })
                 {
                     var content = Assert.IsType<DockPanel>(board.Child);
-                    var status = Assert.Single(content.Children.OfType<Grid>());
-                    var hint = Assert.Single(status.Children.OfType<TextBlock>(), t => t.Text != "瓦语");
+                    var hint = ReplyTexts(board)[^1];
                     Assert.Equal("录音中", hint.Text);
                     Assert.True(hint.ActualWidth > 0);
                     Assert.Empty(CaptionLines(content));
                 }
-                window.SetDictationRecording(false);
+                CheckRecordingPlacement(window, overlay, ReplyPhase.Idle);
+                window.ReserveReplyArea(false);
+                window.UpdateLayout();
                 CheckWaiting(overlay.Board);
                 CheckWaiting(window.Preview);
                 RenderPanel(root, 1040, 695, "Waiting");
@@ -681,7 +685,8 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
             "Watch the flank", "等大家都到了以后再一起走，先别着急，注意身后的动静。"), id == 8)).ToArray();
         overlay.Render(longRows[^3..], 24, false);
         overlay.UpdateLayout();
-        Assert.True(overlay.ActualHeight > 150);
+        Assert.InRange(overlay.ActualHeight, 127, 129);
+        Assert.True(Assert.Single(((DockPanel)overlay.Board.Child).Children.OfType<ScrollViewer>()).ScrollableHeight > 0);
         CheckLowerRight();
         double normalTop = overlay.Top;
         overlay.Render(longRows, 24, true);
@@ -1312,17 +1317,53 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Assert.Contains("event=log.marker number=1", panel.CopyText());
     }
 
+    static void CheckRecordingPlacement(MainWindow window, Overlay overlay, ReplyPhase phase)
+    {
+        var source = (HwndSource)PresentationSource.FromVisual(overlay)!;
+        var tops = new List<double>();
+        var bounds = overlay.RestoreBounds;
+        var panel = overlay.Board.Above;
+        var previewPanel = window.Preview.Above;
+        var rows = CaptionLines((DockPanel)overlay.Board.Child);
+        Assert.NotNull(panel);
+        Assert.NotNull(previewPanel);
+        nint Observe(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+        {
+            const int WindowPosChanged = 0x0047, NoSizeOrMove = 3;
+            if (msg == WindowPosChanged && (Marshal.ReadInt32(lParam, 2 * IntPtr.Size + 16) & NoSizeOrMove) != NoSizeOrMove)
+                tops.Add(overlay.PointToScreen(new Point()).Y);
+            return 0;
+        }
+        source.AddHook(Observe);
+        try
+        {
+            window.SetReplyPhase(phase);
+            overlay.UpdateLayout();
+        }
+        finally { source.RemoveHook(Observe); }
+        Assert.Empty(tops);
+        Assert.Equal(bounds, overlay.RestoreBounds);
+        Assert.Same(panel, overlay.Board.Above);
+        Assert.Same(previewPanel, window.Preview.Above);
+        Assert.Equal(rows, CaptionLines((DockPanel)overlay.Board.Child));
+    }
+
     static void CheckWaiting(CaptionBoard board)
     {
         Assert.Equal(Visibility.Visible, board.Visibility);
         Assert.InRange(board.ActualHeight, 127, 129);
         Assert.Equal(new Thickness(1), board.BorderThickness);
-        Assert.Equal(new CornerRadius(0), board.CornerRadius);
+        Assert.Equal(new CornerRadius(10), board.CornerRadius);
         Assert.Empty(Assert.IsType<DockPanel>(board.Child).Children);
     }
 
+    static TextBlock[] ReplyTexts(CaptionBoard board) =>
+        Assert.IsType<Grid>(Assert.IsType<Border>(board.ReplyLine).Child).Children.OfType<TextBlock>()
+            .OrderBy(Grid.GetColumn).ToArray();
+
     static Grid[] CaptionLines(Panel content) =>
-        Assert.Single(content.Children.OfType<StackPanel>()).Children.OfType<Grid>().ToArray();
+        content.Children.Cast<UIElement>().Select(child => child is ScrollViewer scroll ? scroll.Content : child)
+            .OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Grid>()).ToArray();
 
     static void CheckVisibleCaptions(MainWindow window, Overlay overlay, int count)
     {
@@ -1842,7 +1883,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         var overlay = Assert.Single(Application.Current.Windows.OfType<Overlay>());
         overlay.Opacity = 0;
         var content = (DockPanel)overlay.Board.Child;
-        double Bottom() => overlay.PointToScreen(new Point(0, overlay.ActualHeight)).Y;
+        double Anchor() => CaptionLines(content)[^3].PointToScreen(new Point()).Y;
         double PreviewBottom() => window.Preview.PointToScreen(new Point(0, window.Preview.ActualHeight)).Y;
         void Count(int count) => CheckVisibleCaptions(window, overlay, count);
         press(f1);
@@ -1856,7 +1897,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Count(3);
         overlay.Top = SystemParameters.WorkArea.Bottom - overlay.ActualHeight - 40;
         var original = overlay.RestoreBounds;
-        double bottom = Bottom();
+        double anchor = Anchor();
         press(f8);
         Count(3);
         press(f9);
@@ -1866,10 +1907,10 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         press(f1);
         Count(8);
         Assert.True(overlay.Top < original.Top);
-        Assert.Equal(bottom, Bottom());
+        Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
         Assert.Equal(previewBottom, PreviewBottom());
         Assert.True(window.Preview.ActualHeight > previewHeight);
-        Assert.Equal(0, window.PreviewScroll.ScrollableHeight);
+        Assert.True(window.PreviewScroll.ScrollableHeight > 0);
         Assert.Equal(original.Width, overlay.RestoreBounds.Width);
         Assert.True(overlay.Locked);
         var oldest = CaptionLines(content)[0];
@@ -1894,6 +1935,32 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Count(3);
         Assert.Equal(original, overlay.RestoreBounds);
 
+        window.ReserveReplyArea(true);
+        var reply = new Message(99, 99, Source.Dictation, "我", "等我", "Wait") { Copy = CopyResult.Copied };
+        window.DisplayMessage(reply with { Translation = new string('W', 1200) });
+        Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
+        var wrapped = ReplyTexts(overlay.Board)[1];
+        Assert.Equal(18, wrapped.FontSize);
+        Assert.Equal(1200, wrapped.Text.Length);
+        Assert.True(Assert.IsType<ScrollViewer>(overlay.Board.ReplyViewport).ScrollableHeight > 0);
+        Assert.True(wrapped.ActualHeight > wrapped.FontSize * 3);
+        Assert.Equal(TextTrimming.None, wrapped.TextTrimming);
+        press(f1);
+        Count(8);
+        Assert.Null(overlay.Board.ReplyLine);
+        Assert.Null(window.Preview.ReplyLine);
+        Assert.Equal(-1, window.DisplayMessage(reply with { Id = 100 }));
+        window.SetReplyPhase(ReplyPhase.Recording);
+        Assert.Null(overlay.Board.ReplyLine);
+        Assert.Null(window.Preview.ReplyLine);
+        window.SetReplyPhase(ReplyPhase.Idle);
+        press(0);
+        Count(3);
+        Assert.Null(overlay.Board.ReplyLine);
+        Assert.Null(window.Preview.ReplyLine);
+        Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
+
+        window.ReserveReplyArea(false);
         window.HistoryButton.SelectedItem = window.HistoryButton.Items.Cast<TalkKey>().Single(k => k.Code == f9);
         Assert.Equal(f9, options.HistoryKey);
         options.DictationEnabled = true;
@@ -1908,19 +1975,19 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Assert.Equal(7, window.DisplayMessage(new(11, 11, Source.Chat, "我", "Wait for me",
             "等大家都到了以后再一起走，先别着急，注意身后的动静。")));
         window.FontSlider.Value = 24;
-        Assert.Equal(bottom, Bottom());
+        Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
         Count(8);
         window.FontSlider.Value = 18;
         press(0);
         Count(3);
-        Assert.Equal(bottom, Bottom());
+        Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
 
         overlay.Top = SystemParameters.WorkArea.Top + 64;
-        bottom = Bottom();
+        anchor = Anchor();
         press(f9);
         Count(8);
         Assert.True(overlay.Top >= 0);
-        Assert.Equal(bottom, Bottom());
+        Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
         window.HistoryToggle.IsChecked = false;
         window.HistoryToggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
         Assert.False(window.HistoryButton.IsEnabled);
@@ -1951,25 +2018,25 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         press(0);
         window.HistoryButton.SelectedItem = window.HistoryButton.Items.Cast<TalkKey>().Single(k => k.Code == f1);
         overlay.Top = SystemParameters.WorkArea.Top;
-        bottom = Bottom();
+        anchor = Anchor();
         press(f1);
         for (int id = 12; id <= 19; id++)
             window.DisplayMessage(new(id, id, Source.Voice, "队友", "wait", "等大家都到了以后再一起走，先别着急，等我一下。"));
         press(0);
         Count(3);
-        Assert.Equal(bottom, Bottom());
+        Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
         Assert.True(overlay.Top >= 0);
         overlay.Top = SystemParameters.WorkArea.Top + 64;
         window.FontSlider.Value = 19;
         window.FontSlider.Value = 18;
         overlay.UpdateLayout();
         var before = overlay.RestoreBounds;
-        bottom = Bottom();
+        anchor = Anchor();
         for (int i = 0; i < 5; i++)
         {
             press(f1);
             Assert.InRange(overlay.Top, 0, before.Top);
-            Assert.Equal(bottom, Bottom());
+            Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
             Assert.True(CaptionLines(content)[0].TranslatePoint(new Point(), overlay.Board).Y >= 0);
             press(0);
             Assert.Equal(before, overlay.RestoreBounds);
@@ -2016,58 +2083,123 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         Toggle(false);
         window.ToggleTranslation();
+        window.ReserveReplyArea(true);
         window.DisplayMessage(new(101, 101, Source.Chat, "队友", "wait", "等等"));
         var overlay = Assert.Single(Application.Current.Windows.OfType<Overlay>());
         overlay.Opacity = 0;
         var reply = new Message(103, 103, Source.Dictation, "我", "先别转点，等我去 B。", "Don't rotate yet. Wait for me to go B.");
         window.DisplayMessage(new(102, 102, Source.Chat, "队友", "Two mid", "中路两个"));
+        var beforeRecording = overlay.RestoreBounds;
+        CheckRecordingPlacement(window, overlay, ReplyPhase.Recording);
+        var fixedLine = overlay.Board.ReplyLine;
+        var fixedText = ReplyTexts(overlay.Board);
+        var statusPosition = fixedText[^1].PointToScreen(new Point(0, 0)).Y;
+        var fixedRows = CaptionLines((DockPanel)overlay.Board.Child);
+        CheckRecordingPlacement(window, overlay, ReplyPhase.Translating);
         window.DisplayMessage(reply with { Copy = CopyResult.Copied });
         window.UpdateLayout();
         overlay.UpdateLayout();
         foreach (var board in new[] { window.Preview, overlay.Board })
         {
             var content = (DockPanel)board.Child;
-            var row = CaptionLines(content)[^1];
-            var label = Assert.Single(row.Children.OfType<TextBlock>());
-            Assert.Equal("转译", label.Text);
-            Assert.Equal("中译英", AutomationProperties.GetHelpText(label));
-            var pair = Assert.Single(row.Children.OfType<StackPanel>()).Children.Cast<TextBlock>().ToArray();
-            Assert.Equal(new[] { reply.Translation, reply.Original }, pair.Select(t => t.Text));
-            Assert.Equal(Color.FromRgb(0xB6, 0xEE, 0xFF), Ink(label));
-            Assert.Equal(Colors.White, Ink(pair[0]));
-            Assert.Equal(Colors.White, Ink(pair[1]));
-            Assert.True(pair[1].TranslatePoint(new Point(), pair[0]).Y >= pair[0].ActualHeight);
-            Assert.True(pair[0].FontSize > pair[1].FontSize);
-            var footer = Assert.Single(content.Children.OfType<Grid>());
-            Assert.Contains(footer.Children.OfType<TextBlock>(), t => t.Text == "英文已复制");
+            Assert.Equal(2, CaptionLines(content).Length);
+            var line = Assert.IsType<Border>(board.ReplyLine);
+            var viewport = Assert.IsType<ScrollViewer>(board.ReplyViewport);
+            Assert.Same(line, viewport.Content);
+            Assert.True(viewport.TranslatePoint(new Point(0, viewport.ActualHeight), CaptionLines(content)[0]).Y <= 0);
+            var text = ReplyTexts(board);
+            Assert.Equal(new[] { "转译", reply.Translation, reply.Original, "英文已复制" }, text.Select(t => t.Text));
+            Assert.True(text[2].TranslatePoint(new Point(), text[1]).Y >= text[1].ActualHeight);
+            Assert.Equal(TextWrapping.Wrap, text[2].TextWrapping);
+            Assert.Equal(TextTrimming.None, text[2].TextTrimming);
+            Assert.Equal("中译英", AutomationProperties.GetHelpText(text[0]));
+            Assert.Equal(Color.FromRgb(0xB6, 0xEE, 0xFF), Ink(text[0]));
+            Assert.Equal(Colors.White, Ink(text[1]));
+            Assert.Equal(TextWrapping.Wrap, text[1].TextWrapping);
+            Assert.Equal(options.Font, text[1].FontSize);
+            Assert.Equal(TextTrimming.None, text[1].TextTrimming);
+            Assert.Equal("瓦语", Assert.Single(content.Children.OfType<TextBlock>()).Text);
         }
+        Assert.Equal(fixedText, ReplyTexts(overlay.Board));
+        Assert.True(fixedText[^1].PointToScreen(new Point(0, 0)).Y <= statusPosition);
         RenderPanel((FrameworkElement)window.Content, 1040, 695, "Dictation");
-        window.ClearCopyHint();
-        window.SetDictationRecording(true);
+        long now = Environment.TickCount64;
+        window.DisplayMessage(reply with { Copy = CopyResult.Copied });
+        long shown = Environment.TickCount64;
+        window.PollReply(now + 4999);
+        Assert.Equal(1, window.Preview.ReplyLine!.Opacity);
+        window.PollReply(shown + 5125);
+        Assert.InRange(overlay.Board.ReplyLine!.Opacity, 0.001, 0.5);
+        Assert.Equal(overlay.Board.ReplyLine.Opacity, window.Preview.ReplyLine.Opacity);
+        CheckRecordingPlacement(window, overlay, ReplyPhase.Recording);
+        window.PollReply(shown + 5250);
+        Assert.Null(overlay.Board.Reply);
+        Assert.Null(window.Preview.Reply);
+        CheckVisibleCaptions(window, overlay, 2);
         RenderPanel((FrameworkElement)window.Content, 1040, 695, "Recording");
         foreach (var board in new[] { window.Preview, overlay.Board })
         {
-            var content = (DockPanel)board.Child;
-            Assert.Equal(3, CaptionLines(content).Length);
-            var notes = Assert.Single(content.Children.OfType<Grid>()).Children.OfType<TextBlock>();
-            Assert.Equal("录音中", Assert.Single(notes, t => t.Text != "瓦语").Text);
+            Assert.Equal("录音中", ReplyTexts(board)[^1].Text);
         }
-        window.SetDictationRecording(false);
-        CheckVisibleCaptions(window, overlay, 3);
+        double recordingHeight = overlay.ActualHeight;
+        window.SetReplyPhase(ReplyPhase.Translating);
+        window.PollReply(Environment.TickCount64 + 8000);
         foreach (var board in new[] { window.Preview, overlay.Board })
         {
-            var content = (DockPanel)board.Child;
-            Assert.Empty(content.Children.OfType<Grid>());
-            var latest = CaptionLines(content)[^1];
-            Assert.Equal(new[] { reply.Translation, reply.Original },
-                Assert.Single(latest.Children.OfType<StackPanel>()).Children.OfType<TextBlock>().Select(t => t.Text));
+            Assert.Equal("翻译中", ReplyTexts(board)[^1].Text);
+            Assert.Equal(1, board.ReplyLine!.Opacity);
         }
+        Assert.Equal(recordingHeight, overlay.ActualHeight);
+        double top = overlay.Top;
+        window.SetReplyPhase(ReplyPhase.Recording);
+        Assert.Equal(top, overlay.Top);
+        Assert.Equal(recordingHeight, overlay.ActualHeight);
+        Assert.Equal("录音中", ReplyTexts(overlay.Board)[^1].Text);
+        window.SetReplyPhase(ReplyPhase.Translating);
+        now = Environment.TickCount64;
         window.DisplayMessage(reply with { Copy = CopyResult.Changed });
-        var status = Assert.Single(((DockPanel)window.Preview.Child).Children.OfType<Grid>());
-        Assert.Contains(status.Children.OfType<TextBlock>(), t => t.Text.Contains("未复制"));
+        window.SetReplyPhase(ReplyPhase.Idle);
+        Assert.Equal(ReplyPhase.Idle, overlay.Board.Phase);
+        long displayed = Environment.TickCount64;
+        Assert.Contains("未复制", ReplyTexts(window.Preview)[^1].Text);
+        Assert.Equal(beforeRecording, overlay.RestoreBounds);
+        Assert.Same(fixedLine, overlay.Board.ReplyLine);
+        Assert.Equal(fixedRows, CaptionLines((DockPanel)overlay.Board.Child));
         window.DisplayMessage(new(104, 104, Source.Voice, "队友", "Wait", "等等"));
+        window.PollReply(now + 4999);
+        Assert.Equal(1, window.Preview.ReplyLine!.Opacity);
+        window.PollReply(displayed + 5250);
+        Assert.Null(window.Preview.ReplyLine);
+        Assert.Null(overlay.Board.ReplyLine);
+        window.DisplayMessage(reply with { JapaneseOutput = true, Translation = "待って", Copy = CopyResult.Copied });
+        foreach (var board in new[] { window.Preview, overlay.Board })
+        {
+            var japanese = ReplyTexts(board);
+            Assert.Equal(new[] { "转译", "待って", reply.Original, "日文已复制" }, japanese.Select(t => t.Text));
+            Assert.Equal("中译日", AutomationProperties.GetHelpText(japanese[0]));
+        }
+        window.PollReply(Environment.TickCount64 + 5125);
+        now = Environment.TickCount64;
+        window.DisplayMessage(reply with { Id = 105, Translation = "Wait", Copy = CopyResult.Copied });
+        window.PollReply(now + 4999);
+        foreach (var board in new[] { window.Preview, overlay.Board })
+        {
+            Assert.Equal("Wait", board.Reply!.Translation);
+            Assert.Equal(1, board.ReplyLine!.Opacity);
+            Assert.Equal(new[] { "转译", "Wait", reply.Original, "英文已复制" }, ReplyTexts(board).Select(t => t.Text));
+        }
+        Assert.Same(fixedLine, overlay.Board.ReplyLine);
+        var finalBounds = overlay.RestoreBounds;
+        var finalRows = CaptionLines((DockPanel)overlay.Board.Child);
+        window.PollReply(Environment.TickCount64 + 5250);
+        Assert.Equal(finalRows, CaptionLines((DockPanel)overlay.Board.Child));
+        Assert.Equal(finalBounds, overlay.RestoreBounds);
+        Assert.All(fixedText.Skip(1), text => Assert.Empty(text.Text));
+        Assert.Null(overlay.Board.ReplyLine);
+        Assert.Null(window.Preview.ReplyLine);
+        CheckVisibleCaptions(window, overlay, 3);
         var lines = CaptionLines((DockPanel)window.Preview.Child);
-        Assert.Equal(reply.Chinese, Assert.Single(((StackPanel)lines[^2].Children[^1]).Children.OfType<TextBlock>()).Text);
+        Assert.Equal("中路两个", Assert.Single(((StackPanel)lines[^2].Children[^1]).Children.OfType<TextBlock>()).Text);
         Assert.Equal(new[] { "等等", "Wait" }, ((StackPanel)lines[^1].Children[^1]).Children.OfType<TextBlock>().Select(t => t.Text));
         StopSession(window);
         Toggle(false);
@@ -2080,8 +2212,20 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         var previewText = Assert.IsType<DockPanel>(window.Preview.Child);
         var background = overlay.Board.Background;
         overlay.Lock(false);
-        var first = new Message(1, 10, Source.Chat, "Player", "wait", "等等") { Channel = "所有玩家" };
+        var author = new ChatAuthor("Player");
+        var first = new Message(1, 10, Source.Chat, "Player", "wait", "等等") { Channel = "所有玩家", Author = author };
         Assert.Equal(0, window.DisplayMessage(first));
+        foreach (var name in new[] { "我", "Player" })
+        {
+            author.Name = name;
+            window.RefreshChatAuthor(author);
+            foreach (var panel in new[] { text, previewText })
+            {
+                var line = Assert.Single(CaptionLines(panel));
+                Assert.Equal(name == "我" ? "我" : "全体玩家", Assert.Single(line.Children.OfType<TextBlock>()).Text);
+            }
+        }
+        first = first with { Author = null };
         overlay.UpdateLayout();
         Assert.InRange(overlay.ActualHeight, 127, 129);
         Assert.True(overlay.IsExcludedFromCapture);
@@ -2135,7 +2279,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
             Assert.Equal("瓦语", brand.Text);
             var corner = brand.TranslatePoint(new Point(0, brand.ActualHeight), content);
             Assert.Equal(0, corner.X, 1);
-            Assert.Equal(new CornerRadius(0), board.CornerRadius);
+            Assert.Equal(new CornerRadius(10), board.CornerRadius);
             Assert.Equal(content.ActualHeight, corner.Y, 1);
             var last = CaptionLines(content)[^1];
             Assert.True(last.TranslatePoint(new Point(0, last.ActualHeight), brand).Y <= 0);
@@ -2240,44 +2384,141 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         CheckWaiting(board);
 
         var samples = CaptionBoard.Sample();
-        var last = samples[^1] with { Message = samples[^1].Message with { Copy = CopyResult.Copied } };
+        CheckReplyFade(samples);
+
         var eight = Enumerable.Range(0, 8).Select(i => new Caption(samples[i % samples.Length].Message, i == 7)).ToArray();
-        void Footer(string expected)
+        void CheckStatus(string expected)
         {
-            Assert.Equal(new CornerRadius(0), board.CornerRadius);
-            var footer = Assert.Single(content.Children.OfType<Grid>());
-            var brand = Assert.Single(footer.Children.OfType<TextBlock>(), t => t.Text == "瓦语");
-            var status = Assert.Single(footer.Children.OfType<TextBlock>(), t => t.Text == expected);
+            var brand = Assert.Single(content.Children.OfType<TextBlock>());
+            Assert.Equal("瓦语", brand.Text);
             var brandBottom = brand.TranslatePoint(new Point(0, brand.ActualHeight), content);
             Assert.Equal(0, brandBottom.X, 1);
             Assert.Equal(content.ActualHeight, brandBottom.Y, 1);
-            var statusLeft = status.TranslatePoint(new Point(), content);
-            Assert.True(brandBottom.X + brand.ActualWidth < statusLeft.X);
+            var status = ReplyTexts(board)[^1];
+            Assert.Equal(expected, status.Text);
             Assert.InRange(status.TranslatePoint(new Point(status.ActualWidth, 0), content).X, content.ActualWidth - 1, content.ActualWidth + 1);
-            var line = CaptionLines(content)[^1];
-            Assert.True(line.TranslatePoint(new Point(0, line.ActualHeight), footer).Y <= 0);
+            Assert.True(status.TranslatePoint(new Point(0, status.ActualHeight), CaptionLines(content)[0]).Y <= 0);
         }
 
         void RenderCase(Caption[] rows, string name, string? expected = null)
         {
+            board.ReserveReply = board.HasReplyLine;
             board.Render(rows, 18);
             board.Measure(new Size(405, 700));
             RenderPanel(board, 405, (int)Math.Ceiling(board.DesiredSize.Height), name);
             Assert.Equal(rows.Length, CaptionLines(content).Length);
-            if (expected is not null) Footer(expected);
+            if (board.Reply != null)
+            {
+                var chinese = ReplyTexts(board)[2];
+                double bottom = chinese.TranslatePoint(new Point(0, chinese.ActualHeight), board).Y;
+                Assert.True(bottom <= board.Above!.ActualHeight - 4,
+                    $"{name}: original bottom {bottom}, split {board.Above.ActualHeight}, view {board.ReplyViewport!.ActualHeight}");
+            }
+            if (expected is not null) CheckStatus(expected);
         }
+        var longMessage = new Message(4, 4, Source.Chat, "队友", new string('W', 120), new string('中', 90));
+        board.Reply = new Message(5, 5, Source.Dictation, "我", "等我", "Please wait for the whole team before you push. Watch your flank and stay together.") { Copy = CopyResult.Copied };
+        RenderCase([.. samples[..2], new(longMessage, true)], "CaptionsWrapped");
+        var wrappedPair = Body(CaptionLines(content)[^1]);
+        Assert.Equal(new[] { longMessage.Translation, longMessage.Original }, wrappedPair.Select(t => t.Text));
+        Assert.Equal(new[] { 18d, 14d }, wrappedPair.Select(t => t.FontSize));
+        Assert.All(wrappedPair, text =>
+        {
+            Assert.Equal(TextWrapping.Wrap, text.TextWrapping);
+            Assert.Equal(TextTrimming.None, text.TextTrimming);
+            Assert.True(double.IsPositiveInfinity(text.MaxHeight));
+            Assert.True(text.ActualHeight > text.FontSize * 4);
+        });
+        board.Reply = null;
         RenderCase(eight, "CaptionsExpanded");
-        board.Recording = true;
+        board.Phase = ReplyPhase.Recording;
         RenderCase(samples, "CaptionsRecording", "录音中");
-        board.Recording = false;
-        RenderCase([.. samples[..^1], last], "CaptionsCopied", "英文已复制");
-        RenderCase([.. samples[..^1], last with { Message = last.Message with { Copy = CopyResult.Changed } }],
-            "CaptionsCopyFailed", "未复制 · 已保留新的剪贴板内容");
+        board.Phase = ReplyPhase.Idle;
+        board.Reply = new Message(4, 4, Source.Dictation, "我", "先别转点，等我去 B。", "Don't rotate yet. Wait for me to go B.") { Copy = CopyResult.Copied };
+        RenderCase(samples, "CaptionsCopied", "英文已复制");
+        board.Reply = board.Reply with { JapaneseOutput = true, Original = "中路有两个人。", Translation = "ミッドに二人います。" };
+        RenderCase(samples, "CaptionsJapanese", "日文已复制");
+        board.Reply = board.Reply with { Copy = CopyResult.Changed };
+        RenderCase(samples, "CaptionsCopyFailed", "未复制 · 已保留新的剪贴板内容");
+        board.Reply = null;
+        board.ReserveReply = false;
 
         board.Background = CaptionBoard.Color("#191D22", 80);
         board.Render(CaptionBoard.Sample(), 18);
         var backdrop = new Border { Background = CaptionBoard.Color("#755A4B"), Padding = new(16), Child = board };
         RenderPanel(backdrop, image.PixelWidth + 32, image.PixelHeight + 32, "Captions");
+    }
+
+    static void CheckReplyFade(Caption[] samples)
+    {
+        var board = new CaptionBoard { ReserveReply = true };
+        board.Render(samples, 18, above: 160);
+        board.Measure(new Size(405, double.PositiveInfinity));
+        board.Arrange(new Rect(0, 0, 405, board.DesiredSize.Height));
+        var size = board.RenderSize;
+        var dpi = VisualTreeHelper.GetDpi(board);
+        int width = (int)Math.Round(size.Width * dpi.DpiScaleX), stride = width * 4;
+        int height = (int)Math.Round(size.Height * dpi.DpiScaleY);
+        var slot = Assert.IsType<Border>(board.Above);
+        int split = (int)Math.Round(slot.ActualHeight * dpi.DpiScaleY);
+        Assert.True(split > 0);
+        byte[] Snapshot(string name)
+        {
+            board.UpdateLayout();
+            Assert.Same(slot, board.Above);
+            Assert.Equal(size, board.RenderSize);
+            var bitmap = new RenderTargetBitmap(width, height, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+            bitmap.Render(board);
+            if (Environment.GetEnvironmentVariable("WAYU_UI_TEST_DIR") is { Length: > 0 } path)
+                SaveRender(bitmap, Path.Combine(path, $"Reply-{name}.png"));
+            var pixels = new byte[height * stride];
+            bitmap.CopyPixels(pixels, stride, 0);
+            return pixels;
+        }
+        var idle = Snapshot("Idle");
+        Assert.False(idle.AsSpan(0, split * stride).ContainsAnyExcept((byte)0));
+        Assert.Equal(0, idle[split * stride + 3]);
+        Assert.True(idle[split * stride + 30 * 4 + 3] > 0);
+        board.Phase = ReplyPhase.Recording;
+        board.UpdateReply();
+        var recording = Snapshot("Recording");
+        int top = (int)Math.Round(board.ReplyTop * dpi.DpiScaleY);
+        var latest = CaptionLines((DockPanel)board.Child)[^1];
+        Assert.InRange(slot.ActualHeight - board.ReplyTop - latest.ActualHeight - 4, 10, 18);
+        Assert.True(top > 0);
+        Assert.Equal(0, recording[top * stride + 3]);
+        Assert.False(recording.AsSpan(0, top * stride).ContainsAnyExcept((byte)0));
+        board.Phase = ReplyPhase.Idle;
+        board.Reply = new Message(4, 4, Source.Dictation, "我", "等我一起进点。", "Wait for me to push.") { Copy = CopyResult.Copied };
+        board.UpdateReply();
+        var shown = Snapshot("Shown");
+        Assert.InRange(Math.Abs(top - board.ReplyTop * dpi.DpiScaleY), 0, 1);
+        board.SetReplyOpacity(0.5);
+        var fading = Snapshot("Fading");
+        // Sample the top edge, both sides, and the fill outside the text.
+        foreach (int pixel in new[] { 30, width * 24, width * 25 - 1, width * 24 + 5 })
+        {
+            int a = top * stride + pixel * 4 + 3;
+            Assert.True(recording[a] > 0);
+            Assert.Equal(recording[a], shown[a]);
+            Assert.InRange((int)fading[a], shown[a] / 2 - 1, shown[a] / 2 + 1);
+        }
+        foreach (var frame in new[] { recording, shown, fading })
+            Assert.True(idle.AsSpan(split * stride).SequenceEqual(frame.AsSpan(split * stride)));
+        board.SetReplyOpacity(1);
+        var shortReply = board.Reply;
+        board.Reply = shortReply with { Translation = "Don't rotate yet. Wait for me to go B.", Original = "先别转点，等我去 B。" };
+        board.UpdateReply();
+        var longer = Snapshot("Longer");
+        Assert.True(board.ReplyTop * dpi.DpiScaleY < top - 10);
+        Assert.Equal(0, board.ReplyViewport!.ScrollableHeight);
+        Assert.True(idle.AsSpan(split * stride).SequenceEqual(longer.AsSpan(split * stride)));
+        board.Reply = shortReply;
+        board.UpdateReply();
+        Assert.True(shown.AsSpan().SequenceEqual(Snapshot("ShortAgain")));
+        board.Reply = null;
+        board.UpdateReply();
+        Assert.True(idle.AsSpan().SequenceEqual(Snapshot("Cleared")));
     }
 
     static void CheckReleasePanel()

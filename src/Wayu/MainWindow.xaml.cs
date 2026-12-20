@@ -45,6 +45,9 @@ public partial class MainWindow : Window
     Task? worker;
     Task? stopping;
     readonly Timeline timeline = new(Timeline.HistoryCapacity);
+    readonly DispatcherTimer replyTimer = new();
+    long fadeAt;
+    double replyOpacity = 1;
     readonly DispatcherTimer captionKeyTimer = new() { Interval = TimeSpan.FromMilliseconds(32) };
     bool historyOpen, lockKeyDown;
     int VisibleCount => historyOpen ? Timeline.HistoryCapacity : Timeline.DefaultCapacity;
@@ -131,6 +134,7 @@ public partial class MainWindow : Window
         LoadDevices();
         RefreshLabels();
         timer.Tick += Tick;
+        replyTimer.Tick += (_, _) => PollReply(Environment.TickCount64);
         captionKeyTimer.Tick += (_, _) => PollCaptionKeys();
         Terms.Attach(settings, TrySave);
         ApplyMode();
@@ -202,6 +206,7 @@ public partial class MainWindow : Window
         confirmation?.Stop();
         timer.Stop();
         captionKeyTimer.Stop();
+        replyTimer.Stop();
         tray?.Dispose();
         tray = null;
         base.OnClosed(e);
@@ -766,6 +771,7 @@ public partial class MainWindow : Window
         settings.Locked = locked;
         LockToggle.IsChecked = locked;
         overlay?.Lock(locked);
+        if (overlay?.Board.ReserveReply == true) overlay.Render(rows, settings.Font, historyOpen);
         Confirm(locked ? "字幕已锁定。" : "可拖动字幕调整位置。");
         Persist();
     }
@@ -873,6 +879,7 @@ public partial class MainWindow : Window
         bool open = active && settings.HistoryEnabled && !HistoryKeyInUse && CaptionKeyHeld(settings.HistoryKey);
         if (open == historyOpen) return;
         historyOpen = open;
+        if (open) SetReply(null);
         live?.Log.Debug("caption.history", $"expanded={open}");
         RefreshCaptionHints();
         Render(timeline.Recent(VisibleCount));
@@ -881,28 +888,92 @@ public partial class MainWindow : Window
     {
         rows = captions;
         FontText.Text = $"{settings.Font:0} px";
+        PreviewScroll.MaxHeight = 246 + (Preview.ReserveReply ? 3 * settings.Font + 8 : 0);
         if (!historyOpen) PreviewArea.Height = double.NaN;
         else if (double.IsNaN(PreviewArea.Height))
             PreviewArea.Height = PreviewArea.ActualHeight > 0 ? PreviewArea.ActualHeight : PreviewScroll.MaxHeight;
-        Preview.Render(rows, settings.Font, PreviewArea.Height);
-        PreviewScroll.ScrollToEnd();
+        Preview.Render(rows, settings.Font, hideReply: historyOpen);
+        if (Preview.ReserveReply && !historyOpen) PreviewScroll.ScrollToTop();
+        else PreviewScroll.ScrollToEnd();
         overlay?.Render(rows, settings.Font, historyOpen, resetPosition);
+        SetReplyOpacity(replyOpacity);
     }
-    internal void ClearCopyHint()
+    internal void ReserveReplyArea(bool enabled)
     {
-        // A silent or failed second attempt must not look like a successful copy.
-        if (rows.LastOrDefault()?.Message is { Copy: not null } last)
-            Render(timeline.Add(last with { Copy = null }, VisibleCount));
-    }
-    internal void SetDictationRecording(bool active)
-    {
-        if (Preview.Recording == active) return;
-        Preview.Recording = active;
-        if (overlay != null) overlay.Board.Recording = active;
+        Preview.ReserveReply = enabled;
+        if (overlay != null) overlay.Board.ReserveReply = enabled;
         Render(rows);
+    }
+    void UpdateReply()
+    {
+        if (historyOpen) return;
+        Preview.UpdateReply();
+        overlay?.UpdateReply();
+        SetReplyOpacity(replyOpacity);
+    }
+    void SetReplyOpacity(double value)
+    {
+        replyOpacity = value;
+        Preview.SetReplyOpacity(value);
+        overlay?.Board.SetReplyOpacity(value);
+    }
+    void SetReply(Message? message)
+    {
+        Preview.Reply = message;
+        if (overlay != null) overlay.Board.Reply = message;
+        replyOpacity = 1;
+        replyTimer.Stop();
+    }
+    internal void PollReply(long now)
+    {
+        if (Preview.Reply == null) return;
+        if (now < fadeAt)
+        {
+            replyTimer.Interval = TimeSpan.FromMilliseconds(fadeAt - now);
+            return;
+        }
+        replyTimer.Interval = TimeSpan.FromMilliseconds(16);
+        const int fadeMs = 250;
+        if (now - fadeAt < fadeMs)
+        {
+            SetReplyOpacity(1 - (now - fadeAt) / (double)fadeMs);
+            return;
+        }
+        SetReply(null);
+        UpdateReply();
+    }
+    internal void SetReplyPhase(ReplyPhase phase, bool render = true)
+    {
+        if (Preview.Phase == phase) return;
+        if (phase == ReplyPhase.Recording) SetReply(null);
+        Preview.Phase = phase;
+        if (overlay != null) overlay.Board.Phase = phase;
+        if (render) UpdateReply();
+    }
+    internal void RefreshChatAuthor(ChatAuthor author)
+    {
+        if (rows.Any(row => row.Message.Author == author)) Render(rows);
     }
     internal int DisplayMessage(Message message)
     {
+        if (message.Source == Source.Dictation)
+        {
+            if (historyOpen)
+            {
+                live?.CaptionRendered(message, -1, overlay != null);
+                return -1;
+            }
+            bool duplicate = Preview.Reply?.Id == message.Id;
+            SetReplyPhase(ReplyPhase.Idle, render: false);
+            SetReply(message);
+            UpdateReply();
+            const int displayMs = 5000;
+            fadeAt = Environment.TickCount64 + displayMs;
+            replyTimer.Interval = TimeSpan.FromMilliseconds(displayMs);
+            replyTimer.Start();
+            live?.CaptionRendered(message, 0, overlay != null, duplicate);
+            return 0;
+        }
         bool known = timeline.Contains(message.Id);
         var captions = timeline.Add(message, VisibleCount);
         int slot = Array.FindIndex(captions, row => row.Message.Id == message.Id);
@@ -924,14 +995,17 @@ public partial class MainWindow : Window
             overlay = window;
             window.Show();
         }
+        if (settings.DictationEnabled) ReserveReplyArea(true);
         ConfigureCaptionKeys();
     }
     void CloseOverlay()
     {
         captionKeyTimer.Stop();
         lockKeyDown = false;
-        Preview.Recording = false;
+        SetReply(null);
+        SetReplyPhase(ReplyPhase.Idle, render: false);
         historyOpen = false;
+        Preview.ReserveReply = false;
         timeline.Clear();
         Persist();
         overlay?.Close(); overlay = null;
@@ -1126,12 +1200,15 @@ public partial class MainWindow : Window
             }), s => Update(() => ShowState(s, true)), s => Update(() => Feedback.Text = s), ct)
         {
             Log = log,
+            ChatAuthorChanged = author => Update(() => RefreshChatAuthor(author)),
             ReplyClipboard = new WindowsReplyClipboard(owner),
-            DictationStarted = () => Update(ClearCopyHint),
             ListenForSideButton = () => Dispatcher.Invoke(() =>
                 !ct.IsCancellationRequested && HwndSource.FromHwnd(owner) is { } window
                     ? SideButtonListener.Listen(window, config.DictationKey, log) : null),
-            DictationRecording = active => Update(() => SetDictationRecording(active))
+            ReplyPhaseChanged = (request, phase) => Update(() =>
+            {
+                if (request.Current) SetReplyPhase(phase);
+            })
         };
         Tick(null, EventArgs.Empty);
         timer.Start();

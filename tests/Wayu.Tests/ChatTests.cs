@@ -4,6 +4,185 @@ namespace Wayu.Tests;
 
 public class ChatTests
 {
+    const string FullName = "星河星河星河月", ShortName = "星河星河月";
+    static readonly ChatLine Anchor = new("队伍", "Echo", "watch flank");
+    static ChatLine Said(string name, bool color = false) =>
+        new("隊伍", name, "You can go Sage.") { ColorSelf = color };
+
+    [Theory]
+    [InlineData(false, ShortName, false)]
+    [InlineData(true, ShortName, false)]
+    [InlineData(false, "星河星河星月", false)]
+    [InlineData(false, ShortName, true)]
+    public void ConfirmedNicknameRepairsRepeatedGlyphLossWithoutRedispatch(bool correctFirst, string variant, bool yellow)
+    {
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        List<ChatAuthor> updates = [];
+        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default)
+            { ChatAuthorChanged = updates.Add };
+        var tracker = new ChatTracker();
+        var full = Said(FullName);
+        var partial = Said(variant, yellow);
+        live.AcceptScan(tracker, 2, [Anchor, correctFirst ? full : partial], 10);
+        var original = Assert.Single(shown);
+        Assert.Equal(correctFirst || yellow, original.FromSelf);
+        var preview = tracker.Evaluate([Anchor, full], FullName);
+        Assert.False(preview.EmitTail);
+        Assert.Empty(updates);
+        Assert.Equal(correctFirst || yellow, original.FromSelf);
+        live.AcceptScan(tracker, 2, [Anchor, full], 20);
+        live.AcceptScan(tracker, 2, [Anchor, partial], 30);
+        live.AcceptScan(tracker, 2, [Anchor, full], 40);
+        Assert.Same(original, Assert.Single(shown));
+        Assert.Equal((1L, 10L, "我", full.Body, OfflineChatStub.Translation),
+            (original.Id, original.At, original.Speaker, original.Original, original.Translation));
+        if (correctFirst || yellow) Assert.Empty(updates);
+        else Assert.Same(original.Author, Assert.Single(updates));
+        Assert.Equal(2, tracker.Count);
+        Assert.Equal(1, live.ChatRows);
+        Assert.Single(api.Prompts);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PendingColorFlipKeepsBestEvidenceAndFollowingPeer(bool colorFirst)
+    {
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        LiveSession.PendingChat? pending = null;
+        void Frame(params ChatLine[] rows) => live.ProcessChatScan(tracker, ref pending,
+            new([], rows.Length, 0, rows.Length, 0, 0), rows, live.Scans * 220, true);
+        Frame(Said(ShortName, colorFirst));
+        Assert.Empty(shown);
+        Frame(Said(ShortName, !colorFirst));
+        Assert.True(Assert.Single(shown).FromSelf);
+        Frame(Said(ShortName), Said(FullName));
+        Frame(Said(ShortName), Said(FullName));
+        Frame(Said(ShortName), Said(FullName), Said("Other"));
+        Frame(Said(ShortName), Said(FullName), Said("Other"));
+        Assert.Equal(3, tracker.Count);
+        Assert.Equal(new[] { "我", "我", "Other" }, shown.Select(m => m.Speaker));
+        Assert.Single(api.Prompts);
+    }
+
+    [Fact]
+    public void RapidAppendCanConfirmANameRepairWhileTheFirstTailIsPending()
+    {
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        LiveSession.PendingChat? pending = null;
+        void Frame(params ChatLine[] rows) => live.ProcessChatScan(tracker, ref pending,
+            new([], rows.Length, 0, rows.Length, 0, 0), rows, live.Scans * 220, true);
+        Frame(Anchor, Said(ShortName));
+        var next = Said("Echo") with { Body = "thanks" };
+        Frame(Anchor, Said(FullName), next);
+        Assert.True(Assert.Single(shown).FromSelf);
+        Assert.Equal(0, shown[0].At);
+        Frame(Anchor, Said(ShortName), next);
+        Assert.Equal(new[] { "我", "Echo" }, shown.Select(m => m.Speaker));
+        Assert.Equal(3, tracker.Count);
+        Assert.Equal(2, api.Prompts.Count);
+    }
+
+    [Fact]
+    public void SimultaneousNameLossInAdjacentLinesKeepsTheirOrder()
+    {
+        var tracker = new ChatTracker();
+        ChatLine[] Lines(string name) => [Said(name) with { Body = "wait a moment" }, Said(name)];
+        Assert.Single(tracker.Advance(Lines(FullName), 0, out _, FullName));
+        Assert.Empty(tracker.Advance(Lines(ShortName), 10, out _, FullName));
+        Assert.Equal(2, tracker.Count);
+    }
+
+    [Fact]
+    public async Task PendingTranslationUsesTheCorrectedAuthor()
+    {
+        using var handler = new DeferredChat();
+        using var http = new HttpClient(handler);
+        var ready = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var live = new LiveSession(new() { ChatNickname = FullName }, new("test", client: http),
+            m => ready.TrySetResult(m), _ => {}, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        var weak = Said(ShortName) with { Body = "older" };
+        live.AcceptScan(tracker, 2, [Anchor, weak], 10);
+        try
+        {
+            await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            live.AcceptScan(tracker, 2, [Anchor, weak with { Speaker = FullName }], 20);
+            Assert.Equal(1, live.ChatRows);
+            Assert.Equal(1, live.Translator.Stats.Calls);
+        }
+        finally { handler.Complete.TrySetResult(); }
+        var message = await ready.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(message.FromSelf);
+        Assert.Equal(10, message.At);
+    }
+
+    [Fact]
+    public void ExplicitConflictingTagCorrectsOnlyTheAnchoredColorGuess()
+    {
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        var live = new LiveSession(new() { ChatNickname = "Nova#A" }, api.Services, shown.Add, _ => {}, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        var weak = Said("Other", true);
+        var tagged = Said("Other#B", true);
+        live.AcceptScan(tracker, 2, [Anchor, weak], 0);
+        Assert.True(Assert.Single(shown).FromSelf);
+        live.AcceptScan(tracker, 2, [Anchor, tagged], 100);
+        live.AcceptScan(tracker, 2, [Anchor, weak], 200);
+        Assert.Equal("Other#B", Assert.Single(shown).Speaker);
+        live.AcceptScan(tracker, 3, [Anchor, tagged, Said("Other#C")], 300);
+        Assert.Equal(new[] { "Other#B", "Other#C" }, shown.Select(m => m.Speaker));
+    }
+
+    [Theory]
+    [InlineData("Player1", "Player2", false)]
+    [InlineData("Player1", "Player2", true)]
+    [InlineData("Nova#A", "Nova#B", true)]
+    [InlineData("Nova#I", "Nova#L", false)]
+    [InlineData("我", "甲", true)]
+    [InlineData(FullName, ShortName, false)]
+    [InlineData(FullName, "星河星河星河日", true)]
+    public void EqualTextFromDistinctVisiblePlayersSurvivesClipping(string first, string second, bool color)
+    {
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        var live = new LiveSession(new() { ChatNickname = FullName }, api.Services, shown.Add, _ => {}, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        var a = Said(first, color);
+        var b = Said(second, color);
+        live.AcceptScan(tracker, 2, [Anchor, a], 0);
+        live.AcceptScan(tracker, 3, [Anchor, a, b], 100);
+        live.AcceptScan(tracker, 2, [Anchor, b], 200);
+        live.AcceptScan(tracker, 2, [Anchor, a], 300);
+        Assert.Equal(new long[] { 0, 100 }, shown.Select(m => m.At));
+        Assert.NotSame(shown[0].Author, shown[1].Author);
+        Assert.Equal(3, tracker.Count);
+        Assert.Single(api.Prompts);
+    }
+
+    [Fact]
+    public void SimilarNamesAloneCannotBridgeSendersChannelsOrUnrelatedContexts()
+    {
+        var full = Said(FullName);
+        var other = Said(ShortName);
+        foreach (var rows in new ChatLine[][] { [other], [Anchor with { Body = "new" }, other],
+            [Anchor, other with { Channel = "全体" }], [Anchor, other with { Body = "You can go Sage now." }],
+            [Anchor, Said("星河星河星河日")], [Anchor, Said(FullName + "#B")] })
+        {
+            var tracker = new ChatTracker();
+            tracker.Advance([Anchor, full], 0, out _, FullName + "#A");
+            Assert.Same(rows[^1], Assert.Single(tracker.Advance(rows, 100, out _, FullName + "#A")));
+        }
+    }
+
     [Fact]
     public async Task ColoredSelfDeduplicatesAcrossChannelsWhileTranslationIsPending()
     {

@@ -12,6 +12,8 @@
   <ItemGroup>
     <Using Remove="System.Drawing;System.Windows.Forms" />
     <InternalsVisibleTo Include="Wayu.Tests" />
+    <EmbeddedResource Include="Assets/TestEn.wav" LogicalName="Wayu.TestEn.wav" />
+    <EmbeddedResource Include="Assets/TestJa.wav" LogicalName="Wayu.TestJa.wav" />
     <Resource Include="Assets/Wayu.ico" />
     <Content Include="$(GuideRoot)support/qq-group.txt"
              Link="support/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />

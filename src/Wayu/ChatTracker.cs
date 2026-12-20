@@ -53,13 +53,36 @@ public sealed partial class ChatTracker
         return bb.MoveNext();
     }
 
-    static bool Identity(ChatMatchKey a, ChatMatchKey b) => a.FromSelf == b.FromSelf &&
-        SameSpeaker(a.Speaker, b.Speaker) && (a.FromSelf || a.Channel == b.Channel);
+    static bool Identity(ChatMatchKey a, ChatMatchKey b)
+    {
+        static ReadOnlySpan<char> WithoutRole(string name)
+        {
+            int role = name.IndexOf('(');
+            return role >= 0 ? name.AsSpan(0, role) : name;
+        }
+
+        if (a.FromSelf && b.FromSelf)
+        {
+            if (a.Speaker == b.Speaker) return true;
+            if (a.Confirmed && b.Confirmed)
+                return !a.Speaker.Contains('#') || !b.Speaker.Contains('#') ||
+                    WithoutRole(a.Speaker).SequenceEqual(WithoutRole(b.Speaker));
+            // Retain the known 我/找 OCR confusion only with corroborating color.
+            // Other yellow names, even single glyphs, are distinct senders.
+            return a.Evidence == SpeakerEvidence.Label && b.Speaker == "找" ||
+                   b.Evidence == SpeakerEvidence.Label && a.Speaker == "找";
+        }
+        if (a.Channel != b.Channel) return false;
+        if (a.FromSelf != b.FromSelf) return a.Speaker == b.Speaker && a.Body == b.Body;
+        return SameSpeaker(a.Speaker, b.Speaker);
+    }
 
     static bool SameSpeaker(string a, string b)
     {
         if (a == b) return true;
         if (a.Length != b.Length || a.Length < 3) return false;
+        int tag = a.IndexOf('#');
+        if (tag >= 0 && !a.AsSpan(tag).SequenceEqual(b.AsSpan(tag))) return false;
         static bool BarOrLine(char c) => c is '|' or 'I' or 'L';
         int diff = 0;
         for (int i = 0; i < a.Length; i++)
@@ -87,7 +110,7 @@ public sealed partial class ChatTracker
         if (!Identity(a, b)) return Evidence.Different;
         if (a.Body == b.Body) return Evidence.Exact;
         if (Math.Max(a.Body.Length, b.Body.Length) < 4) return Evidence.Different;
-        string x = a.Shape ?? a.Body, y = b.Shape ?? b.Body;
+        string x = a.Shape, y = b.Shape;
         // Bound stack usage independently of any caller's OCR data.
         if (x.Length > 880 || y.Length > 880 || CriticalDiffers(x, y)) return Evidence.Different;
         Span<Rune> ra = stackalloc Rune[x.Length], rb = stackalloc Rune[y.Length];
@@ -243,6 +266,101 @@ public sealed partial class ChatTracker
 
     internal static bool SameCandidate(ChatMatchKey a, ChatMatchKey b) => Compare(a, b) != Evidence.Different;
 
+    // Only a missing/duplicated part of a repeated Han run, never general nickname
+    // edit distance. In particular, suffix numbers and Riot tags cannot drift.
+    static bool RepeatedName(string a, string b)
+    {
+        if (a.Length < b.Length) (a, b) = (b, a);
+        int gap = a.Length - b.Length;
+        if (b.Length < 5 || gap is < 1 or > 3 || a.Contains('#') || b.Contains('#')) return false;
+        for (int width = gap; width <= 3; width++)
+        for (int start = 0; start + 2 * width <= a.Length; start++)
+        {
+            var unit = a.AsSpan(start, width);
+            if (unit.ContainsAnyExceptInRange('\u3400', '\u9fff') ||
+                !unit.SequenceEqual(a.AsSpan(start + width, width))) continue;
+            for (int i = start; i + gap <= start + 2 * width; i++)
+                if (a.AsSpan(0, i).SequenceEqual(b.AsSpan(0, i)) &&
+                    a.AsSpan(i + gap).SequenceEqual(b.AsSpan(i))) return true;
+        }
+        return false;
+    }
+
+    static bool SameOccurrence(IReadOnlyList<ChatMatchKey> prior, int id, ChatMatchKey[] current, int index)
+    {
+        var a = prior[id];
+        var b = current[index];
+        if (a.Channel != b.Channel || a.Body != b.Body) return false;
+        if (a.Speaker == b.Speaker) return true;
+        // A different spelling needs a fixed predecessor and an unambiguous slot.
+        // Never join two visible senders, or use another copy of the same text as an anchor.
+        if (id == 0 || index == 0) return false;
+        var before = prior[id - 1];
+        var neighbor = current[index - 1];
+        if (before.Body == a.Body || before.Body != neighbor.Body || before.Channel != neighbor.Channel) return false;
+        // The same repeated nickname may lose a glyph on every line in the scan.
+        if (!Identity(before, neighbor) && !(before.Speaker == a.Speaker && neighbor.Speaker == b.Speaker))
+            return false;
+        for (int i = 0; i < current.Length; i++)
+            if (i != index && current[i].Body == b.Body) return false;
+        for (int i = Math.Max(0, prior.Count - LocalOcr.MaxLines); i < prior.Count; i++)
+            if (i != id && prior[i].Body == a.Body) return false;
+
+        if (a.Evidence == SpeakerEvidence.ConflictingTag || b.Evidence == SpeakerEvidence.ConflictingTag)
+        {
+            var (tagged, plain) = a.Evidence == SpeakerEvidence.ConflictingTag ? (a, b) : (b, a);
+            return plain.Evidence == SpeakerEvidence.Color && !plain.Speaker.Contains('#') &&
+                tagged.Speaker.AsSpan(0, tagged.Speaker.IndexOf('#')).SequenceEqual(plain.Speaker);
+        }
+        return (a.Evidence == SpeakerEvidence.Nickname || b.Evidence == SpeakerEvidence.Nickname) &&
+            RepeatedName(a.Speaker, b.Speaker);
+    }
+
+    internal readonly record struct Revision(int Id, ChatMatchKey Key, string Speaker);
+
+    internal static ChatMatchKey PendingIdentity(ChatMatchKey[] previous, ChatMatchKey[] current)
+    {
+        var tail = previous[^1];
+        for (int i = 0; i < current.Length; i++)
+            if (current[i].Evidence > tail.Evidence && SameOccurrence(previous, previous.Length - 1, current, i))
+                return tail with { Speaker = current[i].Speaker, Evidence = current[i].Evidence };
+        return tail;
+    }
+
+    bool HasSharedPredecessor(int id)
+    {
+        int at = Array.BinarySearch(shared, 0, sharedCount, id);
+        return at > 0 && shared[at - 1] == id - 1;
+    }
+
+    List<Revision>? Reconcile(ChatMatchKey[] keys, ChatLine[] players, ChatMatchKey[]? pending)
+    {
+        List<Revision>? revisions = null;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            var seen = keys[i];
+            if (pending is { Length: > 0 } && pending[^1].Evidence > seen.Evidence &&
+                SameOccurrence(pending, pending.Length - 1, keys, i))
+                keys[i] = seen = pending[^1];
+
+            for (int id = conversation.Count - 1; id >= Math.Max(0, conversation.Count - RecentLimit); id--)
+            {
+                var old = conversation[id];
+                if (old.Body != seen.Body || old.Channel != seen.Channel) continue;
+                if (old.Speaker == seen.Speaker && old.Evidence == seen.Evidence) break;
+                if (old.Speaker != seen.Speaker && !HasSharedPredecessor(id)) continue;
+                if (!SameOccurrence(conversation, id, keys, i)) continue;
+                // Align against the original record. A speculative scan must not mutate
+                // history or an already visible caption until it is committed.
+                keys[i] = old;
+                if (seen.Evidence > old.Evidence)
+                    (revisions ??= []).Add(new(id, seen, players[i].Speaker));
+                break;
+            }
+        }
+        return revisions;
+    }
+
     internal readonly record struct ScanPlan(
         ChatLine[] Players,
         ChatMatchKey[] Keys,
@@ -255,9 +373,10 @@ public sealed partial class ChatTracker
         int Accepted,
         int Recent,
         bool EmitTail,
-        bool TrailingHistory);
+        bool TrailingHistory,
+        List<Revision>? Revisions = null);
 
-    internal ScanPlan Evaluate(IReadOnlyList<ChatLine> rows, string? nickname)
+    internal ScanPlan Evaluate(IReadOnlyList<ChatLine> rows, string? nickname, ChatMatchKey[]? previous = null)
     {
         int lastEligible = -1;
         for (int i = rows.Count - 1; i >= 0; i--)
@@ -269,10 +388,11 @@ public sealed partial class ChatTracker
             return new(players, [], default, -1, new("empty", 0, conversation.Count), [], [], 0, 0, 0, false, false);
 
         var keys = players.Select(row => row.MatchKeyFor(nickname)).ToArray();
+        var revisions = trailingHistory ? null : Reconcile(keys, players, previous);
         var path = Align(keys);
         int end = path.Count == 0 ? -1 : path.VisibleEnd;
         if (end < 0 && LatestMatch(keys[^1], [], out bool _) >= 0)
-            return new(players, keys, path, end, new("recent", 1, conversation.Count, Recent: 1), [], [], 0, 0, 0, false, trailingHistory);
+            return new(players, keys, path, end, new("recent", 1, conversation.Count, Recent: 1), [], [], 0, 0, 0, false, trailingHistory, revisions);
 
         if (end < 0 && keys.Length == 1 && WasJointlySeen(keys[0]))
             return new(players, keys, path, end, new("history", 1, conversation.Count, History: 1), [], [], 0, 0, 0, false, trailingHistory);
@@ -319,7 +439,7 @@ public sealed partial class ChatTracker
             emitTail = i == keys.Length - 1;
         }
 
-        return new(players, keys, path, end, null, pending, observations, observed, accepted, recent, emitTail, trailingHistory);
+        return new(players, keys, path, end, null, pending, observations, observed, accepted, recent, emitTail, trailingHistory, revisions);
     }
 
     internal Alignment PreviewPending(in ScanPlan plan) =>
@@ -345,8 +465,17 @@ public sealed partial class ChatTracker
         return Commit(in plan, out alignment);
     }
 
-    internal ChatLine[] Commit(in ScanPlan plan, out Alignment alignment)
+    internal ChatAuthor AttachAuthor(ChatLine line)
     {
+        var key = conversation[^1];
+        var author = new ChatAuthor(key.FromSelf ? "我" : line.Speaker);
+        conversation[^1] = key with { Author = author };
+        return author;
+    }
+
+    internal ChatLine[] Commit(in ScanPlan plan, out Alignment alignment, Action<ChatAuthor>? corrected = null)
+    {
+        if (plan.Revisions != null) ApplyRevisions(plan.Revisions, corrected);
         if (plan.EarlyAlignment is { } early)
         {
             alignment = early;
@@ -369,5 +498,18 @@ public sealed partial class ChatTracker
         alignment = new(plan.EmitTail ? "latest" : plan.End == plan.Keys.Length - 1 || plan.TrailingHistory ? "history" : "recent",
             plan.Path.Count + plan.Recent, conversation.Count, plan.Path.Count, plan.Recent, plan.Accepted);
         return plan.EmitTail ? [plan.Players[^1]] : [];
+    }
+
+    void ApplyRevisions(List<Revision> revisions, Action<ChatAuthor>? corrected)
+    {
+        foreach (var revision in revisions)
+        {
+            var old = conversation[revision.Id];
+            if (old.Evidence >= revision.Key.Evidence) continue;
+            conversation[revision.Id] = old with { Speaker = revision.Key.Speaker, Evidence = revision.Key.Evidence };
+            if (old.Author is not { } author || old.FromSelf == revision.Key.FromSelf) continue;
+            author.Name = revision.Key.FromSelf ? "我" : revision.Speaker;
+            corrected?.Invoke(author);
+        }
     }
 }

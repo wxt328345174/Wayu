@@ -17,14 +17,20 @@ public class CloudTests
         }
     }
 
-    [Fact]
-    public async Task VoiceProbeSynthesizesMonoPcmAndOnlyCallsAsr()
+    [Theory]
+    [InlineData(false, "Wayu.TestEn.wav")]
+    [InlineData(true, "Wayu.TestJa.wav")]
+    public async Task VoiceProbeSendsEmbeddedMonoPcmToAsr(bool japan, string resource)
     {
         var stub = new Stub((request, body) =>
         {
             Assert.EndsWith("/tenlai/asrproxy/hy/sentence_recognition", request.RequestUri!.AbsoluteUri);
             Assert.Equal(Providers.HyAsr, body.GetProperty("model").GetString());
             var wav = body.GetProperty("data").GetBytesFromBase64();
+            using var sample = typeof(ConnectionTest).Assembly.GetManifestResourceStream(resource)!;
+            using var expected = new System.IO.MemoryStream();
+            sample.CopyTo(expected);
+            Assert.Equal(expected.ToArray(), wav);
             Assert.Equal(wav.Length, body.GetProperty("data_len").GetInt32());
             Assert.True(wav.AsSpan(0, 4).SequenceEqual("RIFF"u8));
             Assert.True(wav.AsSpan(8, 8).SequenceEqual("WAVEfmt "u8));
@@ -37,13 +43,13 @@ public class CloudTests
             return """{"output":{"status":"completed","text":"Hello"}}""";
         });
         using var http = new HttpClient(stub);
-        var result = await ConnectionTest.RunAsync(new ModelServices("test", client: http).Speech!, default);
+        var result = await ConnectionTest.RunAsync(new ModelServices("test", client: http).Speech!, default, japan: japan);
         Assert.Equal("Hello", result.Text);
         Assert.Equal(1, stub.Calls);
     }
 
     [Fact]
-    public async Task TranslationProbeUsesSelectedModelWithoutSynthesizing()
+    public async Task TranslationProbeUsesSelectedModelWithoutLoadingAudio()
     {
         var stub = new Stub((request, body) =>
         {
@@ -58,45 +64,21 @@ public class CloudTests
     }
 
     [Fact]
-    public async Task ProbeIsFailClosedOnMissingKeyBadSynthesisCancellationAndEmptyRecognition()
+    public async Task ProbeIsFailClosedOnMissingKeyMissingAudioCancellationAndEmptyRecognition()
     {
         var stub = new Stub((_, _) => """{"status":"completed","output":{"text":"   "}}""");
         using var http = new HttpClient(stub);
         var hub = new ModelServices("test", client: http).Speech!;
-        int syntheses = 0;
-        byte[] Fail() { syntheses++; throw new InvalidOperationException("private"); }
+        int loads = 0;
+        byte[] Fail() { loads++; throw new InvalidOperationException("private"); }
         await Assert.ThrowsAsync<HubException>(() => ConnectionTest.RunAsync(new ModelServices("", client: http).Speech!, default, Fail));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ConnectionTest.RunAsync(hub, new(true), Fail));
-        Assert.Equal(0, syntheses);
+        Assert.Equal(0, loads);
         var ex = await Assert.ThrowsAsync<HubException>(() => ConnectionTest.RunAsync(hub, default, Fail));
         Assert.DoesNotContain("private", ex.Message);
-        Assert.Equal(1, syntheses);
+        Assert.Equal(1, loads);
         Assert.Equal(0, stub.Calls);
         await Assert.ThrowsAsync<HubException>(() => ConnectionTest.RunAsync(hub, default, () => [1, 2]));
         Assert.Equal(1, stub.Calls);
-    }
-
-    [Fact]
-    public void SelectVoiceFallsBackFromUsEnglishToOtherEnglishChineseAndAnyVoice()
-    {
-        Assert.Null(ConnectionTest.SelectVoice([]));
-
-        var us = ConnectionTest.SelectVoice([("Microsoft", "804"), ("Microsoft", "409")]);
-        Assert.Equal((1, ConnectionTest.EnglishPhrase), us);
-
-        var uk = ConnectionTest.SelectVoice([("Microsoft", "804"), ("Microsoft", "809")]);
-        Assert.Equal((1, ConnectionTest.EnglishPhrase), uk);
-
-        var thirdPartyEn = ConnectionTest.SelectVoice([("Microsoft", "804"), ("Other", "409;809")]);
-        Assert.Equal((1, ConnectionTest.EnglishPhrase), thirdPartyEn);
-
-        var msZh = ConnectionTest.SelectVoice([("Other", "411"), ("Microsoft", "804")]);
-        Assert.Equal((1, ConnectionTest.ChinesePhrase), msZh);
-
-        var anyZh = ConnectionTest.SelectVoice([("Other", "411"), ("Other", "404")]);
-        Assert.Equal((1, ConnectionTest.ChinesePhrase), anyZh);
-
-        var fallbackAny = ConnectionTest.SelectVoice([("Other", "411")]);
-        Assert.Equal((0, ConnectionTest.EnglishPhrase), fallbackAny);
     }
 }

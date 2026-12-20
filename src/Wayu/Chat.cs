@@ -5,7 +5,21 @@ namespace Wayu;
 
 public enum Source { Chat, Voice, Dictation }
 public enum ActionKind { Ignore, Translate, ShowOriginal }
-internal readonly record struct ChatMatchKey(string Channel, string Speaker, string Body, bool FromSelf = false, string? Shape = null);
+// Increasing precedence for a reread of the same occurrence.
+internal enum SpeakerEvidence { Unknown, Color, Nickname, Label, ConflictingTag }
+
+// One handle per dispatched occurrence. Translation may finish before or after a correction.
+internal sealed class ChatAuthor(string name)
+{
+    internal volatile string Name = name;
+}
+
+internal readonly record struct ChatMatchKey(string Channel, string Speaker, string Body, SpeakerEvidence Evidence,
+    string Shape, ChatAuthor? Author = null)
+{
+    internal bool FromSelf => Evidence is SpeakerEvidence.Color or SpeakerEvidence.Nickname or SpeakerEvidence.Label;
+    internal bool Confirmed => Evidence is SpeakerEvidence.Nickname or SpeakerEvidence.Label;
+}
 public record ChatLine(string Channel, string Speaker, string Body)
 {
     internal bool Eligible => !ChatParser.IsExcluded(Channel) && !string.IsNullOrWhiteSpace(Channel) &&
@@ -23,9 +37,17 @@ public record ChatLine(string Channel, string Speaker, string Body)
 
     internal bool ColorSelf { get; init; }
     internal bool ColorTeam { get; init; }
+    internal ChatAuthor? Author { get; init; }
 
-    internal bool IsSelf(string? nickname) => ChatParser.IsSelfLabel(Speaker) || MatchesNickname(nickname) ||
-        ColorSelf && !HasConflictingTag(nickname);
+    SpeakerEvidence Identify(string? nickname)
+    {
+        if (ChatParser.IsSelfLabel(Speaker)) return SpeakerEvidence.Label;
+        if (MatchesNickname(nickname)) return SpeakerEvidence.Nickname;
+        if (HasConflictingTag(nickname)) return SpeakerEvidence.ConflictingTag;
+        return ColorSelf ? SpeakerEvidence.Color : SpeakerEvidence.Unknown;
+    }
+
+    internal bool IsSelf(string? nickname) => Identify(nickname) is not (SpeakerEvidence.Unknown or SpeakerEvidence.ConflictingTag);
 
     bool HasConflictingTag(string? nickname)
     {
@@ -36,12 +58,8 @@ public record ChatLine(string Channel, string Speaker, string Body)
         int role = seen.IndexOf('(', b);
         return mine[(a + 1)..] != (role < 0 ? seen[(b + 1)..] : seen[(b + 1)..role]);
     }
-    internal ChatMatchKey MatchKeyFor(string? nickname)
-    {
-        bool self = IsSelf(nickname);
-        return new(NormalizeChannel(Channel), self ? "我" : Language.Fingerprint(Speaker),
-            ChatTracker.NormalizeBody(Body), self, ChatTracker.ShapeBody(Body));
-    }
+    internal ChatMatchKey MatchKeyFor(string? nickname) => new(NormalizeChannel(Channel),
+        Language.Fingerprint(Speaker), ChatTracker.NormalizeBody(Body), Identify(nickname), ChatTracker.ShapeBody(Body));
 
     internal bool MatchesNickname(string? nickname)
     {
@@ -66,6 +84,8 @@ public record ChatLine(string Channel, string Speaker, string Body)
 }
 public record Message(long Id, long At, Source Source, string Speaker, string Original, string Translation, long? SoundEnd = null)
 {
+    internal ChatAuthor? Author { get; init; }
+    public string Speaker { get => Author?.Name ?? field; init; } = Speaker;
     public string Chinese => Source == Source.Dictation ? Original : Translation;
     internal bool FromSelf => Source switch
     {

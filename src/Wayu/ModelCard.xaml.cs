@@ -28,7 +28,7 @@ public partial class ModelCard : UserControl
         japan = jp;
         Title.ToolTip = voice ? jp ? "队友语音和中译日" : "队友语音和中译英"
             : jp ? "日英混合语音译中和中译日" : "文字聊天、语音译文和中译英";
-        Test.ToolTip = voice ? "发送合成语音，可能计费。不会打开麦克风或队友声道。" :
+        Test.ToolTip = voice ? $"发送内置{(jp ? "日文" : "英文")}测试音频，可能计费。不会打开麦克风或队友声道。" :
             jp ? "发送固定日英混合短句，可能计费。" : "发送固定英文短句，可能计费。";
     }
 
