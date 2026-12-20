@@ -7,23 +7,45 @@ using Vortice.Mathematics;
 namespace Wayu;
 
 // Owns one device/context and one CPU-readable texture exactly the size of the selected
-// rectangle. The native capture frame itself stays on the GPU and remains owned by WGC.
-internal sealed class WgcGpu : IDisposable
+// rectangle. The captured desktop frame stays on the GPU until only the ROI is copied out.
+internal sealed class CaptureGpu : IDisposable
 {
+    static readonly FeatureLevel[] Levels =
+        [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0];
     readonly ID3D11Device device;
     readonly ID3D11DeviceContext context;
     ID3D11Texture2D? staging;
     bool disposed;
     internal int LastReadPitch { get; private set; }
 
-    WgcGpu(ID3D11Device device, ID3D11DeviceContext context) => (this.device, this.context) = (device, context);
+    internal ID3D11Device D3DDevice
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return device;
+        }
+    }
 
-    internal static WgcGpu Create(bool useWarp = false)
+    CaptureGpu(ID3D11Device device, ID3D11DeviceContext context) => (this.device, this.context) = (device, context);
+
+    internal static CaptureGpu Create(bool useWarp = false)
     {
         D3D11.D3D11CreateDevice(nint.Zero, useWarp ? DriverType.Warp : DriverType.Hardware,
-            DeviceCreationFlags.BgraSupport,
-            [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0],
-            out var device, out var context).CheckError();
+            DeviceCreationFlags.BgraSupport, Levels, out var device, out var context).CheckError();
+        return Wrap(device, context);
+    }
+
+    internal static CaptureGpu Create(IDXGIAdapter adapter)
+    {
+        // Passing an explicit adapter requires DriverType.Unknown; otherwise D3D11CreateDevice returns E_INVALIDARG.
+        D3D11.D3D11CreateDevice(adapter.NativePointer, DriverType.Unknown,
+            DeviceCreationFlags.BgraSupport, Levels, out var device, out var context).CheckError();
+        return Wrap(device, context);
+    }
+
+    static CaptureGpu Wrap(ID3D11Device device, ID3D11DeviceContext context)
+    {
         try
         {
             using var multi = context.QueryInterfaceOrNull<ID3D11Multithread>();
@@ -44,15 +66,6 @@ internal sealed class WgcGpu : IDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         return device.QueryInterface<IDXGIDevice>();
-    }
-
-    // The pointer returned from IDirect3DDxgiInterfaceAccess::GetInterface owns one
-    // reference. Vortice takes that ownership here, including on a failed read.
-    internal SKBitmap Read(nint texture, Region box)
-    {
-        if (texture == 0) throw new ArgumentException("No D3D11 texture.", nameof(texture));
-        using var source = new ID3D11Texture2D(texture);
-        return Read(source, box);
     }
 
     internal unsafe SKBitmap Read(ID3D11Texture2D source, Region box)

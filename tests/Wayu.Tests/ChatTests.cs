@@ -589,7 +589,7 @@ public class ChatTests
 
 internal sealed class OfflineChatStub : HttpMessageHandler
 {
-    internal const string Prompt = "将以下 VALORANT 游戏交流内容翻译成简体中文，保留原意和语气，只输出简短自然的译文。";
+    internal const string Prompt = Lexicon.DefaultChinesePrompt;
     internal const string Translation = "模拟译文";
     readonly HttpClient client;
     internal readonly List<string> Prompts = [];

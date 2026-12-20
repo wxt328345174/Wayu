@@ -52,9 +52,11 @@ public partial class VoiceTests
         gate.Gate(true);
         gate.Feed(Sound(192), 292);
         gate.Feed(Sound(320, 0), 612);
+        Assert.Empty(clips);
+        gate.Feed(Sound(160, 0), 772);
         Assert.Single(clips);
         Assert.True(gate.Open);
-        gate.Feed(Sound(80), 692);
+        gate.Feed(Sound(80), 852);
         gate.Gate(false);
         Assert.Equal(2, clips.Count);
         Assert.Equal(100, clips[0].Start);
@@ -192,7 +194,7 @@ public partial class VoiceTests
             {
                 CreateOcr = () => { ocr++; throw new InvalidOperationException(); },
                 RunAudio = (_, token) => { polls++; waiting.TrySetResult(); return Task.Delay(Timeout.Infinite, token); },
-                OpenCapture = (_, _, _) => throw new InvalidOperationException("Capture should not be opened"),
+                OpenCapture = (_, _) => throw new InvalidOperationException("Capture should not be opened"),
                 FindScreen = _ => throw new InvalidOperationException("Screen should not be queried")
             };
             var worker = session.RunAsync();
@@ -360,9 +362,9 @@ public partial class VoiceTests
     }
 
     [Fact]
-    public async Task MockAsrShowsNonEnglishOnceWithoutMtAndReceivesOnlyWav()
+    public async Task BothVoiceLanesTranslateEnglishAndMixedSpeechAndShowOtherTranscriptsOnce()
     {
-        string[] words = ["中路两个", "先别走", "wait，先别走", "別 peek", "了解です", "120", "Two mid",
+        string[] words = ["中路两个", "先别走", "了解です", "120", "wait，先别走", "別 peek", "Two mid",
             "Don't rotate", "", "……", "[BLANK_AUDIO]", "［背景音乐］", "<|nospeech|>"];
         List<Message> messages = [];
         int calls = 0;
@@ -388,20 +390,30 @@ public partial class VoiceTests
         var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default);
         for (int i = 0; i < words.Length; i++) await t.VoiceAsync(clip, i % 2 == 1);
         Assert.Equal(words.Length, calls);
-        Assert.Equal(words.Length + 2, t.Stats.Calls);
-        Assert.Equal(new[] { Lexicon.Prompt("Two mid"), Lexicon.Prompt("Don't rotate") }, mtPrompts);
-        Assert.Equal(words.Take(6).Concat(["模拟译文 1", "模拟译文 2"]), messages.Select(m => m.Chinese));
-        Assert.Equal("Two mid", messages[6].Original);
+        Assert.Equal(words.Length + 4, t.Stats.Calls);
+        Assert.Equal(new[]
+        {
+            Lexicon.Prompt("wait，先别走", context: ["先别走", "了解です", "120"], dedicatedMt: true),
+            Lexicon.Prompt("別 peek", context: ["了解です", "120", "wait，先别走 => 模拟译文 1"], dedicatedMt: true),
+            Lexicon.Prompt("Two mid", context: ["120", "wait，先别走 => 模拟译文 1", "別 peek => 模拟译文 2"], dedicatedMt: true),
+            Lexicon.Prompt("Don't rotate", context: ["wait，先别走 => 模拟译文 1", "別 peek => 模拟译文 2", "Two mid => 模拟译文 3"], dedicatedMt: true)
+        }, mtPrompts);
+        Assert.Equal(words.Take(4).Concat(["模拟译文 1", "模拟译文 2", "模拟译文 3", "模拟译文 4"]), messages.Select(m => m.Chinese));
+        Assert.Equal(words.Take(8), messages.Select(m => m.Original));
         Assert.Equal(new[] { "队友", "我", "队友", "我", "队友", "我", "队友", "我" },
             messages.Select(m => m.Speaker));
-        Assert.All(messages.Take(6), m =>
+        Assert.All(messages.Take(4), m =>
         {
             Assert.True(m.OriginalOnly);
             Assert.Equal(m.Original, new Caption(m, true).Primary);
             Assert.Null(new Caption(m, true).Secondary);
             Assert.Equal(m.Original, new Caption(m, false).Primary);
         });
-        Assert.NotNull(new Caption(messages[6], true).Secondary);
+        Assert.All(messages.Skip(4), m =>
+        {
+            Assert.False(m.OriginalOnly);
+            Assert.Equal(m.Original, new Caption(m, true).Secondary);
+        });
         Assert.Equal(271 * words.Length, t.Stats.AudioMs);
     }
 

@@ -9,6 +9,18 @@ namespace Wayu;
 
 public partial class MainWindow : Window
 {
+    sealed record SettingChoice(string Value, string Label);
+    static readonly SettingChoice[] TeamLanguageChoices =
+    [
+        new(Lexicon.LanguageAuto, "自动（中英）"),
+        new(Lexicon.LanguageEnglish, "主要英文")
+    ];
+    static readonly SettingChoice[] TermStyleChoices =
+    [
+        new(Lexicon.TermStyleOfficial, "官方中文（如暮蝶、A大）"),
+        new(Lexicon.TermStyleEnglish, "保留英文专名（如 Clove、A main）"),
+        new(Lexicon.TermStyleBilingual, "中英对照（如暮蝶(Clove)）")
+    ];
     readonly Options settings;
     readonly Action<Options> save;
     readonly ModelStore models;
@@ -79,6 +91,12 @@ public partial class MainWindow : Window
         ChatToggle.IsChecked = settings.TextEnabled;
         ChatNickname.Text = settings.ChatNickname;
         TeamVoiceToggle.IsChecked = settings.TeamVoiceEnabled;
+        TeamLanguageBox.ItemsSource = TeamLanguageChoices;
+        TeamLanguageBox.SelectedItem = TeamLanguageChoices.FirstOrDefault(c => c.Value == settings.TeamVoiceLanguage) ?? TeamLanguageChoices[0];
+        settings.TeamVoiceLanguage = ((SettingChoice)TeamLanguageBox.SelectedItem).Value;
+        TermStyleBox.ItemsSource = TermStyleChoices;
+        TermStyleBox.SelectedItem = TermStyleChoices.FirstOrDefault(c => c.Value == settings.TermStyle) ?? TermStyleChoices[0];
+        settings.TermStyle = ((SettingChoice)TermStyleBox.SelectedItem).Value;
         SelfVoiceToggle.IsChecked = settings.SelfVoiceEnabled;
         SetPromptEditing(false);
         TalkButton.ItemsSource = TalkKey.Choices;
@@ -347,7 +365,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             appLog.Error("audio.mic_privacy_failed", ex);
-            Feedback.Text = "无法打开麦克风隐私设置，请打开 Windows「设置 → 隐私和安全性 → 麦克风」开启桌面应用权限。";
+            Feedback.Text = "无法打开麦克风隐私设置，请打开 Windows「设置 → 隐私（或隐私和安全性）→ 麦克风」开启桌面应用权限。";
         }
     }
     string ModelHint => running != null ? "暂停后可修改或测试模型。" :
@@ -434,7 +452,8 @@ public partial class MainWindow : Window
     {
         var profile = models.Current.Translation;
         var provider = Providers.Find(profile.Provider, false)!;
-        var recipient = provider.Address != "" && provider.Address == profile.Address ? provider.Name : "所选翻译服务";
+        var recipient = provider.Id == "bailian" || provider.Address != "" && provider.Address == profile.Address
+            ? provider.Name : "所选翻译服务";
         PromptHint.Text = PromptInput.IsReadOnly ? "仅用于中译英，发送提示词和原话。" :
             $"提示词会发给{recipient}，请勿填写隐私信息。";
     }
@@ -642,6 +661,8 @@ public partial class MainWindow : Window
         if (!ready || refreshing) return;
         if (Device.SelectedItem is AudioChoice d) settings.TeamInput = d.Id;
         if (Mic.SelectedItem is AudioChoice mic) settings.Microphone = mic.Id;
+        if (TeamLanguageBox.SelectedItem is SettingChoice lang) settings.TeamVoiceLanguage = lang.Value;
+        if (TermStyleBox.SelectedItem is SettingChoice style) settings.TermStyle = style.Value;
         if (TalkButton.SelectedItem is TalkKey key) settings.PushToTalk = key.Code;
         if (DictationButton.SelectedItem is TalkKey dictation) settings.DictationKey = dictation.Code;
         RefreshAudioOptions();
@@ -1005,7 +1026,7 @@ public partial class MainWindow : Window
             bool voice = services.Translation.Configured;
             var missing = models.Current.For(voice);
             string kind = voice ? "语音识别" : "翻译";
-            string key = missing.Provider == "tencent" ? "广州地域的 API 密钥" : "API 密钥";
+            string key = missing.Provider == "bailian" ? "业务空间 ID 和 API 密钥" : "广州地域的 API 密钥";
             Feedback.Text = $"请在「{kind}」中保存{key}，再点「{(voice ? "测试语音" : "测试翻译")}」。";
             if (voice) SpeechCard.BringIntoView();
             return;

@@ -89,7 +89,7 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
 {
     internal const int Frame = 512; // 32 ms
     internal const int MaxPressMs = 15000;
-    const int PauseMs = 300;
+    internal const int PauseMs = 450;
     const int MaxSamples = 6000 * 16 / Frame * Frame;
     readonly short[] frame = new short[Frame];
     // Ten frames of pre-roll plus the first positive frame while confirming the second.

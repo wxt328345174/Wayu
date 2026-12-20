@@ -1,12 +1,16 @@
 using System.Diagnostics;
-using Windows.Security.Authorization.AppCapabilityAccess;
 
 namespace Wayu;
 
 public sealed class LiveSession(Options settings, ModelServices services, Action<Message> show,
     Action<string> status, Action<string> warn, CancellationToken stop)
 {
-    public Translator Translator { get; } = new(services, show, warn, stop) { EnglishPrompt = settings.EnglishPrompt };
+    public Translator Translator { get; } = new(services, show, warn, stop)
+    {
+        EnglishPrompt = settings.EnglishPrompt,
+        TeamVoiceLanguage = settings.TeamVoiceLanguage,
+        TermStyle = settings.TermStyle
+    };
     internal LogScope Log { get => Translator.Log; init => Translator.Log = value; }
     public long OcrMs { get; private set; }
     public int Scans { get; private set; }
@@ -43,7 +47,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         black = blank;
     }
 
-    sealed record PendingChat(ChatMatchKey Key, int Lines, int Eligible, IReadOnlyList<ChatLine> Rows,
+    internal sealed record PendingChat(ChatMatchKey Key, int Lines, int Eligible, IReadOnlyList<ChatLine> Rows,
         int Candidates, int Reused, int Colored, int Inferred, int Rejected, long At);
 
     void LogScan(int lines, IReadOnlyList<ChatLine> rows, long now, ChatTracker.Alignment match, int added,
@@ -126,6 +130,46 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         DispatchRows(fresh, candidate.At);
     }
 
+    internal void ProcessChatScan(ChatTracker tracker, ref PendingChat? pending, OcrScan scan,
+        IReadOnlyList<ChatLine> rows, long now, bool changed)
+    {
+        int lines = scan.Rows.Count(row => row.Text.Length != 0);
+        int eligible = 0;
+        foreach (var row in rows)
+            if (row.Eligible) eligible++;
+        var plan = tracker.Evaluate(rows, settings.ChatNickname);
+        bool sameTail = false;
+        if (plan.EmitTail && pending is { } previous)
+        {
+            sameTail = ChatTracker.SameCandidate(previous.Key, plan.Keys[^1]);
+            // Only a new row before the new tail can confirm the previous frame.
+            // A matching row in an aligned history fragment is not evidence of an append.
+            if (sameTail ? eligible > previous.Eligible : ContainsPreviousTail(in plan, previous.Key))
+            {
+                CommitPending(tracker, ref pending, now);
+                // Re-evaluate against the updated history before holding or committing this scan.
+                plan = tracker.Evaluate(rows, settings.ChatNickname);
+            }
+        }
+        if (plan.EmitTail && !sameTail)
+        {
+            pending = new(plan.Keys[^1], lines, eligible, rows, scan.Candidates, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected, now);
+            HoldPendingScan(lines, rows, now, tracker.PreviewPending(in plan),
+                scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
+            return;
+        }
+        pending = null;
+        AcceptScan(tracker, in plan, lines, rows, now,
+            scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
+    }
+
+    static bool ContainsPreviousTail(in ChatTracker.ScanPlan plan, ChatMatchKey previous)
+    {
+        for (int i = 0; i < plan.Accepted - 1; i++)
+            if (ChatTracker.SameCandidate(previous, plan.Pending[i])) return true;
+        return false;
+    }
+
     internal void CaptionRendered(Message message, int slot, bool overlay, bool duplicate = false)
     {
         if (slot < 0) outside++;
@@ -151,9 +195,8 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     internal Action<bool>? DictationRecording { get; init; }
     internal Func<AudioLane, CancellationToken, Task> RunAudio { get; init; } = (lane, token) => lane.RunAsync(token);
     internal Func<string, CaptureScreen?> FindScreen { get; init; } = CaptureScreen.Find;
-    internal Func<Task<AppCapabilityAccessStatus>> RequestBorderless { get; init; } = WgcCapture.RequestBorderlessAsync;
-    internal Func<CaptureScreen, Region, bool, ICaptureFeed> OpenCapture { get; init; } =
-        (screen, box, borderless) => new WgcCapture(screen, box, borderless);
+    internal Func<CaptureScreen, Region, ICaptureFeed> OpenCapture { get; init; } =
+        (screen, box) => new DxgiCapture(screen, box);
     internal Func<LocalOcr> CreateOcr { get; init; } = () => new LocalOcr();
 
     public async Task RunAsync()
@@ -212,24 +255,10 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         }
     }
 
-    internal async Task<bool> AllowBorderlessAsync(CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        try
-        {
-            return await RequestBorderless().WaitAsync(ct) == AppCapabilityAccessStatus.Allowed;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception) { return false; } // Optional permission, independent of capture access.
-    }
-
     async Task ReadChatAsync(LocalOcr ocr, CancellationToken ct)
     {
         (CaptureScreen Screen, Region Box)? geometry = null;
         ICaptureFeed? feed = null;
-        bool? borderless = null;
-        long openedAt = 0;
-        bool gotFrame = false;
         var changes = new FrameChanges();
         var tracker = new ChatTracker();
         long lastRead = 0;
@@ -274,14 +303,8 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
 
                     if (feed == null)
                     {
-                        // Ask once per translation session, never on every device recovery.
-                        borderless ??= await AllowBorderlessAsync(ct);
-                        ct.ThrowIfCancellationRequested();
-                        feed = OpenCapture(screen, box, borderless.Value);
-                        if (feed is WgcCapture wgc)
-                            Log.Info(wgc.BorderlessRequested ? "capture.borderless_requested" : "capture.system_border");
-                        openedAt = Environment.TickCount64;
-                        gotFrame = false;
+                        feed = OpenCapture(screen, box);
+                        State("reading", ReadsVoice ? "文字与语音翻译中" : "文字翻译中");
                         changes = new();
                         ocr.ClearCache();
                         lastRead = 0;
@@ -290,18 +313,13 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                     using var image = feed.Read();
                     if (image == null)
                     {
-                        // WGC can go quiet on an unchanged display; confirm a pending tail
+                        // DXGI goes quiet on an unchanged display; confirm a pending tail
                         // after one polling cycle without needing another frame or OCR scan.
                         if (pending != null && now - pending.At >= 180)
                             CommitPending(tracker, ref pending, now);
-                        // WGC can go quiet on an unchanged display; do not turn that into a
-                        // blank frame. Only a newly opened session has a first-frame deadline.
-                        if (!gotFrame && now - openedAt >= 5000)
-                            throw new CaptureUnavailableException("no_first_frame");
                         continue;
                     }
 
-                    gotFrame = true;
                     State("reading", ReadsVoice ? "文字与语音翻译中" : "文字翻译中");
                     TrackFrame(image, now);
                     bool changed = changes.Changed(image);
@@ -324,38 +342,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                             }
                             else
                             {
-                                int lines = scan.Rows.Count(row => row.Text.Length != 0);
-                                int eligible = 0;
-                                foreach (var row in rows)
-                                    if (row.Eligible) eligible++;
-                                var plan = tracker.Evaluate(rows, settings.ChatNickname);
-                                if (!plan.EmitTail)
-                                {
-                                    pending = null;
-                                    AcceptScan(tracker, in plan, lines, rows, now,
-                                        scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
-                                }
-                                else if (pending != null && ChatTracker.SameCandidate(pending.Key, plan.Keys[^1]))
-                                {
-                                    if (eligible > pending.Eligible)
-                                    {
-                                        CommitPending(tracker, ref pending, now);
-                                        AcceptScan(tracker, lines, rows, now,
-                                            scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
-                                    }
-                                    else
-                                    {
-                                        pending = null;
-                                        AcceptScan(tracker, in plan, lines, rows, now,
-                                            scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
-                                    }
-                                }
-                                else
-                                {
-                                    pending = new(plan.Keys[^1], lines, eligible, rows, scan.Candidates, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected, now);
-                                    HoldPendingScan(lines, rows, now, tracker.PreviewPending(in plan),
-                                        scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
-                                }
+                                ProcessChatScan(tracker, ref pending, scan, rows, now, changed);
                             }
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

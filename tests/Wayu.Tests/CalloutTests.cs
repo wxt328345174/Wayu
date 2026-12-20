@@ -7,7 +7,7 @@ namespace Wayu.Tests;
 
 public class CalloutTests
 {
-    const string ToChinese = "将以下 VALORANT 游戏交流内容翻译成简体中文，保留原意和语气，只输出简短自然的译文。";
+    const string ToChinese = Lexicon.DefaultChinesePrompt;
 
     sealed class Hub(params string[] transcripts) : HttpMessageHandler
     {
@@ -48,7 +48,13 @@ public class CalloutTests
         await t.VoiceAsync(new(250, 350, new byte[44 + 3200]), true);
         await t.ChatAsync(new("ALL", "third", teamWords), 400);
 
-        Assert.Equal(new[] { shortText, addressedText, teamWords, selfWords }.Select(text => ToChinese + "\n" + text),
+        Assert.Equal(new[]
+            {
+                Lexicon.Prompt(shortText, dedicatedMt: true),
+                Lexicon.Prompt(addressedText, context: [$"{shortText} => 模拟译文"], dedicatedMt: true),
+                Lexicon.Prompt(teamWords, context: [$"{shortText} => 模拟译文", $"{addressedText} => 模拟译文"], dedicatedMt: true),
+                Lexicon.Prompt(selfWords, context: [$"{shortText} => 模拟译文", $"{addressedText} => 模拟译文", $"{teamWords} => 模拟译文"], dedicatedMt: true)
+            },
             handler.Prompts);
         Assert.Equal(new[] { shortText, addressedText, teamWords, selfWords, teamWords, teamWords },
             messages.Select(m => m.Original));
@@ -87,10 +93,34 @@ public class CalloutTests
         Assert.Single(warnings);
         await t.ChatAsync(new("Team", "second", "go B"), 1);
         await t.ChatAsync(new("All", "third", "go B"), 2);
-        Assert.Equal(new[] { ToChinese + "\ngo B", ToChinese + "\ngo B" }, handler.Prompts);
+        Assert.Equal(new[]
+            {
+                Lexicon.Prompt("go B", dedicatedMt: true),
+                Lexicon.Prompt("go B", dedicatedMt: true)
+            }, handler.Prompts);
         Assert.Equal(new[] { "second", "third" }, messages.Select(m => m.Speaker));
         Assert.Equal(new[] { "Team", "All" }, messages.Select(m => m.Channel));
         Assert.NotEqual(messages[0].Id, messages[1].Id);
         Assert.Equal(1, t.Stats.Dropped);
+    }
+
+    [Fact]
+    public async Task ContextSkipsWhispersAndShortAmbiguousCallsBypassStaticCache()
+    {
+        using var handler = new Hub();
+        using var client = new HttpClient(handler);
+        List<Message> messages = [];
+        var t = new Translator(new ModelServices("demo", client: client), messages.Add, Assert.Fail, default);
+
+        await t.ChatAsync(new("密语", "SecretNick", "private secret"), 1);
+        await t.ChatAsync(new("TEAM", "PlayerOne", "here"), 2);
+        await t.ChatAsync(new("TEAM", "PlayerTwo", "two mid"), 3);
+        await t.ChatAsync(new("TEAM", "PlayerThree", "here"), 4);
+
+        Assert.Equal(4, handler.Prompts.Count);
+        Assert.DoesNotContain("SecretNick", handler.Prompts[1]);
+        Assert.DoesNotContain("private secret", handler.Prompts[1]);
+        Assert.DoesNotContain("PlayerOne", handler.Prompts[2]);
+        Assert.Contains("two mid => 模拟译文", handler.Prompts[3]);
     }
 }

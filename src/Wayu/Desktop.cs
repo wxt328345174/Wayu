@@ -35,7 +35,7 @@ internal sealed class CaptureUnavailableException(string reason, Exception? inne
     internal string DiagnosticReason { get; } = reason switch
     {
         "unsupported" or "initialize_failed" or "target_missing" or "target_closed" or
-        "size_changed" or "frame_failed" or "cursor_disable_failed" or "no_first_frame" => reason,
+        "size_changed" or "frame_failed" or "access_lost" or "device_lost" => reason,
         _ => "error"
     };
 }

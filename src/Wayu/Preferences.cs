@@ -34,6 +34,9 @@ public sealed record Options
     public string Model { get; set => field = value == "hy-mt3-plus" ? value : "hy-mt3-lite"; } = "hy-mt3-lite";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ModelAccounts? Services { get; set; }
+    // Remember non-secret per-provider drafts and Credential GUIDs so switching vendors does not lose saved keys.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, ModelProfile>? SavedModels { get; set; }
     // An absent override follows the built-in prompt, including on older installations.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EnglishPrompt
@@ -58,6 +61,8 @@ public sealed record Options
     // Keep the existing cable preference. A saved talk key never opts in to mic capture.
     [JsonPropertyName("CableVoiceEnabled")]
     public bool TeamVoiceEnabled { get; set; }
+    public string TeamVoiceLanguage { get; set => field = Lexicon.NormalizeTeamLanguage(value); } = Lexicon.LanguageAuto;
+    public string TermStyle { get; set => field = Lexicon.NormalizeTermStyle(value); } = Lexicon.TermStyleOfficial;
     public bool SelfVoiceEnabled { get; set; }
     internal bool NeedsMicrophone => SelfVoiceEnabled || DictationEnabled;
     internal bool AnyVoiceEnabled => TeamVoiceEnabled || SelfVoiceEnabled;
@@ -119,7 +124,7 @@ public sealed record Options
             // Only a real pre-upgrade file may consult the shared legacy credential.
             if (options.Services == null && (root.TryGetProperty(nameof(Services), out _) ||
                 !root.TryGetProperty(nameof(Model), out var old) || old.GetString() is not ("hy-mt3-lite" or "hy-mt3-plus")))
-                options.Services = ModelAccounts.Defaults(options.Model);
+                options.Services = ModelAccounts.Defaults();
             return options;
         }
         // Only a fresh install preselects audio. Missing fields in older files must stay off.

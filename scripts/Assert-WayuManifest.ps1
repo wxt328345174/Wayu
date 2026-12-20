@@ -53,3 +53,7 @@ if ($level.level -cne 'requireAdministrator' -or $level.uiAccess -cne 'false') {
 if ($ExpectedVersion -and $xml.assembly.assemblyIdentity.version -cne "$ExpectedVersion.0") {
     throw "Unexpected application identity in $Path. Expected $ExpectedVersion.0."
 }
+$supportedOs = @($xml.assembly.compatibility.application.supportedOS | Where-Object { $_.Id -eq '{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}' })
+if ($supportedOs.Count -eq 0) {
+    throw "Expected Windows 10/11 supportedOS compatibility GUID in $Path."
+}

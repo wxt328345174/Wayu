@@ -374,7 +374,11 @@ public sealed class DiagnosticTests : IDisposable
         Assert.Equal(7,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=original")));
         Assert.Equal(2,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=cloud")));
         Assert.Equal(2,session.Translator.Stats.Calls);
-        Assert.Equal(new[] {"wait","go B"}.Select(body => OfflineChatStub.Prompt + "\n" + body),api.Prompts);
+        Assert.Equal(new[]
+        {
+            Lexicon.Prompt("wait", dedicatedMt: true),
+            Lexicon.Prompt("go B", context: ["等我 peek", "???", "안녕"], dedicatedMt: true)
+        }, api.Prompts);
     }
 
     [Fact]

@@ -2,24 +2,24 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $folder = New-Item -Path (Join-Path $root 'models') -ItemType Directory -Force
 $file = Join-Path $folder.FullName 'zh.onnx'
-$expected = '5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5'
+$expected = '6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884'
 if (-not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file).Hash -ne $expected) {
     $tmp = "$file.part"
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx' -OutFile $tmp
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx' -OutFile $tmp
     if ((Get-FileHash -LiteralPath $tmp).Hash -ne $expected) { throw 'Unexpected OCR model SHA-256.' }
     Move-Item -LiteralPath $tmp -Destination $file -Force
 }
 # The pinned model's last metadata field is a UTF-8, newline-delimited CTC alphabet.
 $bytes = [IO.File]::ReadAllBytes($file)
 $start = [Text.Encoding]::ASCII.GetString($bytes).LastIndexOf('character', [StringComparison]::Ordinal) + 13
-if ($start -ne 16557295 -or $bytes.Length -ne 16631306) { throw 'Unexpected ONNX metadata.' }
+if ($start -ne 21159437 -or $bytes.Length -ne 21234383) { throw 'Unexpected ONNX metadata.' }
 $dict = [Text.Encoding]::UTF8.GetString($bytes, $start, $bytes.Length - $start)
-if ($dict.Split([char]10).Count -ne 18383) { throw 'Unexpected vocabulary.' }
+if ($dict.Split([char]10).Count -ne 18708) { throw 'Unexpected vocabulary.' }
 [IO.File]::WriteAllText((Join-Path $folder.FullName 'zh.txt'), $dict, [Text.UTF8Encoding]::new($false))
-if ((Get-FileHash -LiteralPath (Join-Path $folder.FullName 'zh.txt')).Hash -ne '17665d27ed39f0deb82007859992d626d3105d0ee4578c120b7c72138dc04d05') {
+if ((Get-FileHash -LiteralPath (Join-Path $folder.FullName 'zh.txt')).Hash -ne 'f7aa897ca828a4c7c9e2739c30f9161a33306d532f020bcdb91dcfb664a5507e') {
     throw 'Unexpected embedded character table SHA-256.'
 }
-Write-Output 'PP-OCRv5 Chinese mobile model ready.'
+Write-Output 'PP-OCRv6 multilingual small model ready.'
 
 # Use only the 16 kHz-capable ONNX model from the pinned Silero wheel. No Python runtime required.
 $vad = Join-Path $folder.FullName 'silero_vad.onnx'

@@ -360,6 +360,44 @@ public class OcrTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void RealModelReadsSimplifiedTraditionalEnglishAndMixedRowsWithoutLatinDrift()
+    {
+        using var frame = new SKBitmap(560, 176, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        using (var canvas = new SKCanvas(frame))
+        {
+            canvas.Clear(SKColor.Parse("#172b39"));
+            using var paint = new SKPaint { Color = SKColors.White, IsAntialias = true };
+            using var yahei = SKTypeface.FromFamilyName("Microsoft YaHei UI");
+            using var jhenghei = SKTypeface.FromFamilyName("Microsoft JhengHei UI");
+            using var segoe = SKTypeface.FromFamilyName("Segoe UI");
+            using var scFont = new SKFont(yahei, 20);
+            using var tcFont = new SKFont(jhenghei, 20);
+            using var enFont = new SKFont(segoe, 20);
+            canvas.DrawText("(队伍) 圣祈: 准备进点，中路有两个", 14, 34, SKTextAlign.Left, scFont, paint);
+            canvas.DrawText("(隊伍) 蘇法: 繞後小心，剛聽到腳步", 14, 72, SKTextAlign.Left, tcFont, paint);
+            canvas.DrawText("(Team) Brim: I'll smoke CT", 14, 110, SKTextAlign.Left, enFont, paint);
+            canvas.DrawText("(隊伍) 聖祈: I'll wall mid, 等我", 14, 148, SKTextAlign.Left, tcFont, paint);
+        }
+        using var engine = new LocalOcr();
+        var lines = engine.Read(frame, CancellationToken.None);
+        output.WriteLine(string.Join(Environment.NewLine, lines));
+        Assert.Equal(4, lines.Length);
+        Assert.Contains("准备进点，中路有两个", lines[0], StringComparison.Ordinal);
+        Assert.Contains("繞後小心，剛聽到腳步", lines[1], StringComparison.Ordinal);
+        var parsed = ChatParser.Parse(lines);
+        Assert.Equal(4, parsed.Count);
+        Assert.All(parsed, row => Assert.True(row.Eligible));
+        Assert.Equal(new[] { "队伍", "队伍", "TEAM", "队伍" },
+            parsed.Select(row => ChatLine.NormalizeChannel(row.Channel)));
+        Assert.Equal("准备进点,中路有两个", parsed[0].Body);
+        Assert.Equal("繞後小心,剛聽到腳步", parsed[1].Body);
+        Assert.Equal("I'll smoke CT", parsed[2].Body);
+        Assert.Equal(ActionKind.Translate, Language.Classify(parsed[2].Body, Source.Chat));
+        Assert.Contains("I'll wall mid", parsed[3].Body, StringComparison.Ordinal);
+        Assert.Contains("等我", parsed[3].Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ChannelFilteringStopsWrappedNoticesButLeavesLiteralEnglishLabelsOrdinary()
     {
         var rows = ChatParser.Parse([

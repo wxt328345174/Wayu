@@ -516,13 +516,17 @@
                         </DockPanel>
                         <Grid>
                           <Grid.ColumnDefinitions><ColumnDefinition Width="90"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                          <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                          <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
                           <TextBlock Text="队友声道" Foreground="{StaticResource InkSecondary}" ToolTip="语音输出选 CABLE Input，在 Windows 侦听 CABLE Output。" Margin="0,0,0,10"/>
                           <ComboBox Grid.Column="1" Name="Device" AutomationProperties.Name="队友声道" ItemTemplate="{StaticResource DeviceName}"
                                     ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,10" SelectionChanged="OptionChanged"/>
-                          <TextBlock Grid.Row="1" Text="麦克风" Foreground="{StaticResource InkSecondary}"/>
+                          <TextBlock Grid.Row="1" Text="麦克风" Foreground="{StaticResource InkSecondary}" Margin="0,0,0,10"/>
                           <ComboBox Grid.Column="1" Grid.Row="1" Name="Mic" AutomationProperties.Name="麦克风" ItemTemplate="{StaticResource DeviceName}"
-                                    ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" SelectionChanged="OptionChanged"/>
+                                    ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,10" SelectionChanged="OptionChanged"/>
+                          <TextBlock Grid.Row="2" Text="队友语种" Foreground="{StaticResource InkSecondary}"/>
+                          <ComboBox Grid.Column="1" Grid.Row="2" Name="TeamLanguageBox" AutomationProperties.Name="队友语音语种"
+                                    DisplayMemberPath="Label" SelectionChanged="OptionChanged"
+                                    ToolTip="中英玩家混杂建议保持「自动（中英）」；纯英文外服局可切为「主要英文」。需语音识别接口支持语种参数（如阿里云百炼或兼容接口），中译英始终按中文识别。"/>
                         </Grid>
                         <Border Name="TeamListenCard" Visibility="Collapsed" CornerRadius="6" BorderThickness="1" Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource Line}" Padding="10,8" Margin="0,10,0,0">
                           <StackPanel>
@@ -546,6 +550,13 @@
                     </Border>
                     <Border Name="PromptCard" Style="{StaticResource Card}" Margin="0,12,0,0">
                       <StackPanel>
+                        <DockPanel Margin="0,12,0,0">
+                          <TextBlock Text="术语风格" Width="90" FontSize="13" Foreground="{StaticResource InkSecondary}"/>
+                          <ComboBox Name="TermStyleBox" AutomationProperties.Name="游戏术语风格"
+                                    DisplayMemberPath="Label" SelectionChanged="OptionChanged"
+                                    ToolTip="控制特工名和地图点位的中文译法：官方中文（默认，如暮蝶、A大）、保留英文专名（如 Clove、A main）或中英对照（如暮蝶(Clove)）。"/>
+                        </DockPanel>
+                        <Border Style="{StaticResource Divider}" Margin="0,12"/>
                         <DockPanel>
                           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Height="30">
                             <Button Name="ResetPromptButton" Style="{StaticResource SubtleButton}" Content="恢复默认" Click="ResetPrompt" Visibility="Collapsed"

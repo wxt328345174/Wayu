@@ -15,7 +15,7 @@ SetupIconFile=..\src\Wayu\Assets\Wayu.ico
 UninstallDisplayIcon={app}\Wayu.exe
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
-MinVersion=10.0.22000
+MinVersion=10.0.19041
 WizardStyle=modern
 Compression=lzma2/normal
 SolidCompression=yes
@@ -45,6 +45,13 @@ Name: "zhcn"; MessagesFile: "{#Chinese}"
 SetupAppRunningError=瓦语正在运行。请右击托盘里的瓦语图标，选「退出瓦语」，再继续安装。
 UninstallAppRunningError=请先从托盘退出瓦语，再继续卸载。
 FinishedLabel=瓦语已安装。请从开始菜单打开瓦语，在「模型配置」中设置翻译和语音识别。只有队友语音需要另外安装 VB-CABLE。
+
+[InstallDelete]
+; Only the retired Windows Graphics Capture dependencies shipped in earlier releases.
+Type: files; Name: "{app}\Microsoft.Windows.SDK.NET.dll"
+Type: files; Name: "{app}\WinRT.Runtime.dll"
+Type: files; Name: "{app}\licenses\CsWinRT.txt"
+Type: files; Name: "{app}\licenses\WindowsSdk.rtf"
 
 [Files]
 #include FileList

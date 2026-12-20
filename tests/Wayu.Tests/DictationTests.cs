@@ -56,7 +56,7 @@ public partial class VoiceTests
             if (!root.TryGetProperty("data_len", out var size))
             {
                 var prompt = root.GetProperty("messages")[0].GetProperty("content").GetString();
-                return Translated(prompt == Lexicon.Prompt("go B") ? "模拟译文" : "Private reply.");
+                return Translated(prompt == Lexicon.Prompt("go B", dedicatedMt: true) ? "模拟译文" : "Private reply.");
             }
             await release.Task.WaitAsync(ct);
             return Transcript(size.GetInt32() == reply.Wav.Length ? "等我一下" : "go B");
@@ -258,8 +258,8 @@ public partial class VoiceTests
         Assert.Equal(english, await hub.Translation.TranslateAsync(chinese, default, toEnglish: true));
         Assert.Equal(chinese, await hub.Translation.TranslateAsync(english, default));
 
-        Assert.Equal("将以下中文翻译成自然、简短的 VALORANT 游戏英语，保留原意和语气，只输出一行英文。\n" + chinese, prompts[0]);
-        Assert.Equal("将以下 VALORANT 游戏交流内容翻译成简体中文，保留原意和语气，只输出简短自然的译文。\n" + english, prompts[1]);
+        Assert.Equal(Lexicon.EnglishPrompt(chinese, null, dedicatedMt: true), prompts[0]);
+        Assert.Equal(Lexicon.Prompt(english, dedicatedMt: true), prompts[1]);
     }
 
     [Fact]
@@ -314,8 +314,8 @@ public partial class VoiceTests
         await first.DictateAsync(Spoken(), presses.Begin());
         await first.ChatAsync(new("team", "tester", incoming), 1);
         await Session().DictateAsync(Spoken(), presses.Begin());
-        Assert.Equal(new[] { $"{custom}\n{chinese}", Lexicon.Prompt(incoming),
-            Lexicon.EnglishPrompt(chinese, null) }, prompts);
+        Assert.Equal(new[] { $"{custom}\n{chinese}", Lexicon.Prompt(incoming, dedicatedMt: true),
+            Lexicon.EnglishPrompt(chinese, null, dedicatedMt: true) }, prompts);
         Assert.Equal(new[] { "wait for me mid", "wait for me mid", "wait for me at mid" }, clipboard.Writes);
     }
 
@@ -323,6 +323,7 @@ public partial class VoiceTests
     public async Task DictationCopiesOnlyEnglishOncePerPressAndKeepsNormalVoiceRules()
     {
         const string chinese = "中路兩個，先別 peek，等我去 B。";
+        const string subtitle = "中路两个，先别拉，等我去 B。";
         const string english = "Two mid. Don't peek yet. Wait for me to go B.";
         var clipboard = new MemoryClipboard { Busy = 1 };
         using var presses = new DictationPresses(clipboard, default);
@@ -337,6 +338,7 @@ public partial class VoiceTests
                 return Task.FromResult(Transcript(chinese));
             }
             prompts.Add(root.GetProperty("messages")[0].GetProperty("content").GetString()!);
+            if (prompts.Count == 1) return Task.FromResult(Translated(subtitle));
             return Task.FromResult(Translated("  Two mid.\r\nDon't peek yet.   Wait for me to go B.  "));
         }));
         var temp = Directory.CreateTempSubdirectory("WayuDictationTests-");
@@ -350,8 +352,9 @@ public partial class VoiceTests
             Assert.All(messages, m =>
             {
                 Assert.Equal(Source.Voice, m.Source);
-                Assert.True(m.OriginalOnly);
-                Assert.Equal(chinese, m.Chinese);
+                Assert.False(m.OriginalOnly);
+                Assert.Equal(chinese, m.Original);
+                Assert.Equal(subtitle, m.Chinese);
             });
             Assert.Empty(clipboard.Writes);
             messages.Clear();
@@ -359,9 +362,9 @@ public partial class VoiceTests
             timeline.Add(new(-1, Environment.TickCount64 - 1, Source.Chat, "队友", "wait", "等等"));
             await t.DictateAsync(clip, presses.Begin());
             await t.DictateAsync(clip, presses.Begin());
-            Assert.Equal(5, t.Stats.Calls); // Four ASR calls, one MT and one cache hit.
-            var prompt = Assert.Single(prompts);
-            Assert.Equal(Lexicon.DefaultEnglishPrompt + "\n" + chinese, prompt);
+            Assert.Equal(6, t.Stats.Calls); // Four ASR calls, one MT and one cache hit per direction.
+            Assert.Equal(new[] { Lexicon.Prompt(chinese, dedicatedMt: true),
+                Lexicon.EnglishPrompt(chinese, null, dedicatedMt: true) }, prompts);
             Assert.Equal(new[] { english, english }, clipboard.Writes);
             Assert.Equal(3, clipboard.Attempts);
             Assert.Equal(2, messages.Count);

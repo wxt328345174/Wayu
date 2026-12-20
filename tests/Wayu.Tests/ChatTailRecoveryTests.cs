@@ -8,6 +8,132 @@ public sealed class ChatTailRecoveryTests(ITestOutputHelper output)
 {
     static ChatLine L(string text) => new("Team", "Fixture", text);
 
+    sealed class ChatFrames
+    {
+        readonly ChatTracker tracker = new();
+        LiveSession.PendingChat? pending;
+        internal readonly List<Message> Subtitles = [];
+        readonly LiveSession session;
+
+        internal ChatFrames(ModelServices? services = null) =>
+            session = new(new(), services ?? new(""), Subtitles.Add, _ => { }, Assert.Fail, default);
+
+        internal void Scan(params ChatLine[] rows)
+        {
+            OcrScan scan = new(rows.Select(r => new OcrRow(r.Body)).ToArray(), rows.Length, 0, rows.Length, 0, 0);
+            session.ProcessChatScan(tracker, ref pending, scan, rows, session.Scans * 220L, changed: true);
+        }
+
+        internal int Registered => tracker.Count;
+    }
+
+    [Fact]
+    public void RapidAppendConfirmsPreviousTailAndKeepsNewTailPending()
+    {
+        using var api = new OfflineChatStub();
+        var frames = new ChatFrames(api.Services);
+        var first = new ChatLine("所有玩家", "Alpha", "watch flank");
+        var second = new ChatLine("所有玩家", "Bravo", "gg");
+        frames.Scan(first);
+        Assert.Empty(api.Prompts);
+        frames.Scan(first, second);
+        Assert.Equal(first.Body, Assert.Single(frames.Subtitles).Original);
+        Assert.Equal(0, frames.Subtitles[0].At);
+        Assert.Single(api.Prompts);
+        frames.Scan(first, second);
+        frames.Scan(first, second);
+        frames.Scan(first);
+        frames.Scan();
+        frames.Scan(first, second);
+        Assert.Equal(new[] { first.Body, second.Body }, frames.Subtitles.Select(m => m.Original));
+        Assert.Equal(2, frames.Registered);
+        Assert.Equal(2, api.Prompts.Count);
+    }
+
+    [Fact]
+    public void ScrollingBurstConfirmsOnlyPriorTailsEvenWhenRowCountStaysFlat()
+    {
+        var frames = new ChatFrames();
+        var a = L("甲");
+        var b = L("甲") with { Speaker = "Other" };
+        var c = L("丙");
+        frames.Scan(L("旧前缀"), a);
+        frames.Scan(a, b);
+        frames.Scan(b, c);
+        frames.Scan(b, c);
+        frames.Scan(c);
+        Assert.Equal(new[] { "甲", "甲", "丙" }, frames.Subtitles.Select(m => m.Original));
+        Assert.Equal(new[] { "Fixture", "Other", "Fixture" }, frames.Subtitles.Select(m => m.Speaker));
+        Assert.Equal(4, frames.Registered);
+    }
+
+    [Theory]
+    [InlineData("Team", "Other")]
+    [InlineData("All", "Fixture")]
+    [InlineData("广播", "Fixture")]
+    public void UnrelatedOrExcludedMatchCannotConfirmPreviousTail(string channel, string speaker)
+    {
+        var frames = new ChatFrames();
+        var a = L("甲");
+        var b = L("乙");
+        var other = new ChatLine(channel, speaker, a.Body);
+        frames.Scan(a);
+        frames.Scan(other, b);
+        Assert.Empty(frames.Subtitles);
+        frames.Scan(other, b);
+        Assert.Equal(b.Body, Assert.Single(frames.Subtitles).Original);
+    }
+
+    [Fact]
+    public void OldMatchingPrefixCannotConfirmClippedPendingRow()
+    {
+        var frames = new ChatFrames();
+        ChatLine[] history = [L("甲"), L("乙"), L("丙"), L("丁")];
+        foreach (var line in history)
+        {
+            frames.Scan(line);
+            frames.Scan(line);
+        }
+        // Outside the recent three, a lone row is ambiguous until history returns.
+        frames.Scan(history[0]);
+        var fresh = L("戊");
+        frames.Scan([.. history, fresh]);
+        frames.Scan([.. history, fresh]);
+        Assert.Equal(5, frames.Registered);
+        Assert.Equal(new[] { "甲", "乙", "丙", "丁", "戊" }, frames.Subtitles.Select(m => m.Original));
+    }
+
+    [Fact]
+    public void ExpandingHistoryAboveSameTailAndRepeatedBodyDoNotBackfill()
+    {
+        var frames = new ChatFrames();
+        var a = L("甲");
+        var b = L("乙");
+        frames.Scan(a, b);
+        frames.Scan(L("旧前缀"), a, b);
+        Assert.Equal(b.Body, Assert.Single(frames.Subtitles).Original);
+        frames.Scan(a, b, b);
+        frames.Scan(a, b);
+        frames.Scan(b);
+        Assert.Equal(b.Body, Assert.Single(frames.Subtitles).Original);
+        Assert.Equal(2, frames.Registered);
+    }
+
+    [Fact]
+    public void OnlyPreviousTailIsRecoveredWhenSeveralNewLinesArriveTogether()
+    {
+        var frames = new ChatFrames();
+        var a = L("甲");
+        var b = L("乙");
+        var c = L("丙");
+        frames.Scan(a);
+        frames.Scan(a, b, c);
+        frames.Scan(a, b, c);
+        frames.Scan(b);
+        Assert.Equal(new[] { a.Body, c.Body }, frames.Subtitles.Select(m => m.Original));
+        Assert.Equal(3, frames.Registered);
+    }
+
     [Fact]
     public void LiveChatDoesNotRepublishClippedOrEqualTail()
     {

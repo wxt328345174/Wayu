@@ -3,8 +3,8 @@ using System.IO;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Windows.Security.Authorization.AppCapabilityAccess;
 using SkiaSharp;
+using Vortice.DXGI;
 using Xunit.Abstractions;
 
 namespace Wayu.Tests;
@@ -12,23 +12,48 @@ namespace Wayu.Tests;
 public class CaptureChatTests(ITestOutputHelper output)
 {
     [Fact]
-    public async Task BorderlessRequiresExplicitGrantAndDoesNotBlockStopping()
+    public void DxgiDuplicationPrefersExtendedFormatsAndFallsBackToLegacy()
     {
-        LiveSession Session(Func<Task<AppCapabilityAccessStatus>> request) =>
-            new(new(), new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default)
-            { RequestBorderless = request };
-        foreach (var status in Enum.GetValues<AppCapabilityAccessStatus>())
-            Assert.Equal(status == AppCapabilityAccessStatus.Allowed,
-                await Session(() => Task.FromResult(status)).AllowBorderlessAsync(default));
-        Assert.False(await Session(() => throw new UnauthorizedAccessException()).AllowBorderlessAsync(default));
-        Assert.False(await Session(() => Task.FromException<AppCapabilityAccessStatus>(
-            new NotSupportedException())).AllowBorderlessAsync(default));
+        int legacyCalls = 0;
+        var extended = DxgiCapture.CreateDuplicationWithFallback(
+            () => "ext",
+            () => { legacyCalls++; return "legacy"; });
+        Assert.Equal("ext", extended);
+        Assert.Equal(0, legacyCalls);
 
-        using var stop = new CancellationTokenSource();
-        var pending = new TaskCompletionSource<AppCapabilityAccessStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var waiting = Session(() => pending.Task).AllowBorderlessAsync(stop.Token);
-        stop.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(2)));
+        var fromNull = DxgiCapture.CreateDuplicationWithFallback(
+            () => (string?)null,
+            () => { legacyCalls++; return "legacy-null"; });
+        Assert.Equal("legacy-null", fromNull);
+        Assert.Equal(1, legacyCalls);
+
+        var fromError = DxgiCapture.CreateDuplicationWithFallback<string>(
+            () => throw new NotSupportedException("DuplicateOutput1 unavailable"),
+            () => { legacyCalls++; return "legacy-err"; });
+        Assert.Equal("legacy-err", fromError);
+        Assert.Equal(2, legacyCalls);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            DxgiCapture.CreateDuplicationWithFallback<string>(
+                () => throw new NotSupportedException("ext failed"),
+                () => throw new InvalidOperationException("legacy failed")));
+    }
+
+    [Fact]
+    public void DxgiFrameClassificationSkipsPointerOnlyUpdatesAndMapsErrors()
+    {
+        Assert.False(DxgiCapture.HasDesktopImageUpdate(default));
+        Assert.True(DxgiCapture.HasDesktopImageUpdate(new OutduplFrameInfo { LastPresentTime = 1 }));
+        Assert.True(DxgiCapture.HasDesktopImageUpdate(new OutduplFrameInfo { AccumulatedFrames = 2 }));
+
+        Assert.Null(DxgiCapture.ClassifyAcquireResult(SharpGen.Runtime.Result.Ok));
+        Assert.Equal("timeout", DxgiCapture.ClassifyAcquireResult(ResultCode.WaitTimeout));
+        Assert.Equal("access_lost", DxgiCapture.ClassifyAcquireResult(ResultCode.AccessLost));
+        Assert.Equal("access_lost", DxgiCapture.ClassifyAcquireResult(ResultCode.SessionDisconnected));
+        Assert.Equal("device_lost", DxgiCapture.ClassifyAcquireResult(ResultCode.DeviceRemoved));
+        Assert.Equal("device_lost", DxgiCapture.ClassifyAcquireResult(ResultCode.DeviceReset));
+        Assert.Equal("device_lost", DxgiCapture.ClassifyAcquireResult(ResultCode.DeviceHung));
+        Assert.Equal("frame_failed", DxgiCapture.ClassifyAcquireResult(ResultCode.InvalidCall));
     }
 
     [Fact]
@@ -36,13 +61,12 @@ public class CaptureChatTests(ITestOutputHelper output)
     {
         using var stop = new CancellationTokenSource();
         var audioStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int screen = 0, capture = 0, ocr = 0, requests = 0;
+        int screen = 0, capture = 0, ocr = 0;
         var session = new LiveSession(new() { TextEnabled = false, TeamVoiceEnabled = true },
             new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, stop.Token)
         {
             FindScreen = _ => { screen++; return null; },
-            RequestBorderless = () => { requests++; return Task.FromResult(AppCapabilityAccessStatus.Allowed); },
-            OpenCapture = (_, _, _) => { capture++; throw new InvalidOperationException(); },
+            OpenCapture = (_, _) => { capture++; throw new InvalidOperationException(); },
             CreateOcr = () => { ocr++; throw new InvalidOperationException(); },
             RunAudio = (_, token) =>
             {
@@ -58,7 +82,6 @@ public class CaptureChatTests(ITestOutputHelper output)
             try { await running; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         }
         Assert.Equal((0, 0, 0, 0), (screen, capture, ocr, session.Scans));
-        Assert.Equal(0, requests);
     }
 
     sealed class Responses : HttpMessageHandler
@@ -121,10 +144,8 @@ public class CaptureChatTests(ITestOutputHelper output)
             {
                 Log = log.NewSession(),
                 FindScreen = _ => screen,
-                RequestBorderless = () => Task.FromResult(AppCapabilityAccessStatus.DeniedByUser),
-                OpenCapture = (actual, region, borderless) =>
+                OpenCapture = (actual, region) =>
                 {
-                    Assert.False(borderless);
                     Assert.Equal((screen, box), (actual, region));
                     opens++;
                     return new SyntheticCaptureFeed(() => ++visits switch
@@ -205,8 +226,7 @@ public class CaptureChatTests(ITestOutputHelper output)
             {
                 Log = log.NewSession(),
                 FindScreen = _ => screen,
-                RequestBorderless = () => Task.FromResult(AppCapabilityAccessStatus.DeniedByUser),
-                OpenCapture = (_, _, _) => new SyntheticCaptureFeed(() => ++visits switch
+                OpenCapture = (_, _) => new SyntheticCaptureFeed(() => ++visits switch
                 {
                     1 => SimpleChatFrame("（隊伍）蘇法: glitch"),
                     2 => SimpleChatFrame("（隊伍）蘇法: ready"),
@@ -258,8 +278,7 @@ public class CaptureChatTests(ITestOutputHelper output)
             {
                 Log = log.NewSession(),
                 FindScreen = _ => screen,
-                RequestBorderless = () => Task.FromResult(AppCapabilityAccessStatus.DeniedByUser),
-                OpenCapture = (_, _, _) => new SyntheticCaptureFeed(() => ++visits switch
+                OpenCapture = (_, _) => new SyntheticCaptureFeed(() => ++visits switch
                 {
                     1 => SimpleChatFrame("（隊伍）蘇法: go mid"),
                     2 or 3 or 4 => null,

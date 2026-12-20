@@ -107,7 +107,7 @@ public sealed class Timeline(int capacity = Timeline.DefaultCapacity)
 public static class Language
 {
     public static ActionKind Classify(string body, Source source) => Classify(body, source, out _);
-    internal static ActionKind Classify(string body, Source source, out string reason)
+    internal static ActionKind Classify(string body, Source source, out string reason, bool translateMixed = false)
     {
         bool han = false, latin = false;
         reason = "unsupported";
@@ -126,11 +126,11 @@ public static class Language
         }
         if (latin && !han) { reason = "english"; return ActionKind.Translate; }
         reason = latin ? "mixed" : han ? "chinese" : "no_words";
+        if (translateMixed && latin && han) return ActionKind.Translate;
         return source == Source.Chat && !string.IsNullOrWhiteSpace(body) ? ActionKind.ShowOriginal : ActionKind.Ignore;
     }
 
-    // Live transcripts can be captions even when they are not English. Keep outgoing
-    // dictation's separate input and output validation on the stricter classifier.
+    // Only live captions translate mixed speech. Dictation output must still be English.
     internal static ActionKind ClassifyVoiceCaption(string body, out string reason)
     {
         var normalized = body.Normalize(NormalizationForm.FormKC).Trim();
@@ -144,7 +144,7 @@ public static class Language
             return ActionKind.Ignore;
         }
 
-        var action = Classify(body, Source.Voice, out reason);
+        var action = Classify(body, Source.Voice, out reason, translateMixed: true);
         if (action != ActionKind.Ignore) return action;
         foreach (var rune in normalized.EnumerateRunes())
             if (Rune.IsLetterOrDigit(rune)) return ActionKind.ShowOriginal;

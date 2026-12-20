@@ -46,7 +46,7 @@ public sealed class LocalOcr : IDisposable
     internal static List<SKRectI> Rows(SKBitmap image)
     {
         int w = image.Width, h = image.Height;
-        // WGC readback creates tightly packed BGRA. Subsets and imports may need conversion.
+        // GPU readback creates tightly packed BGRA. Subsets and imports may need conversion.
         ReadOnlySpan<SKColor> pixels = image.ColorType == SKColorType.Bgra8888 &&
             image.AlphaType == SKAlphaType.Opaque && image.RowBytes == w * 4
             ? MemoryMarshal.Cast<byte, SKColor>(image.GetPixelSpan()) : image.Pixels;

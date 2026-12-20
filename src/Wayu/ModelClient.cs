@@ -11,6 +11,10 @@ public sealed class HubException(string message, int? status = null) : Exception
     public int? Status { get; } = status;
 }
 
+// Optional language and context hints passed only on protocols that support them.
+internal sealed record SpeechHints(string? Language = null, string? Context = null,
+    IReadOnlyDictionary<string, int>? Vocabulary = null);
+
 // A session owns this immutable pair. The speech client is absent in text-only sessions.
 public sealed class ModelServices
 {
@@ -29,37 +33,51 @@ public sealed class ModelServices
             new(ModelEndpoint.Resolve(Providers.Tencent.Preset(true), true), key, client)) { }
 }
 
-internal sealed class ModelClient(ModelEndpoint endpoint, string key, HttpClient? client = null)
+internal sealed class ModelClient
 {
-    static readonly HttpClient Shared = CreateHttp(useProxy: true);
-    static readonly HttpClient Loopback = CreateHttp(useProxy: false);
+    readonly ModelEndpoint? endpoint;
+    readonly string key;
+    readonly HttpClient? client;
+    readonly bool voice;
 
-    static HttpClient CreateHttp(bool useProxy) => new(new SocketsHttpHandler
+    public ModelClient(ModelEndpoint endpoint, string key, HttpClient? client = null)
     {
-        AllowAutoRedirect = false, UseCookies = false, UseProxy = useProxy,
+        this.endpoint = endpoint;
+        this.key = key;
+        this.client = client;
+        voice = endpoint.Voice;
+    }
+
+    ModelClient(bool voice)
+    {
+        this.voice = voice;
+        key = "";
+    }
+
+    internal static ModelClient Unconfigured(bool voice) => new(voice);
+
+    static readonly HttpClient Shared = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = true,
         PooledConnectionLifetime = TimeSpan.FromMinutes(8), ConnectTimeout = TimeSpan.FromSeconds(4)
     }) { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
 
-    ModelProfile Profile => endpoint.Profile;
-    public bool Voice => endpoint.Voice;
-    public bool Configured => Profile.LocalWithoutKey || key.Length != 0;
+    ModelEndpoint Target => endpoint ?? throw new HubException($"请在「模型配置」中设置{(voice ? "语音识别" : "翻译")}服务。");
+    ModelProfile Profile => Target.Profile;
+    public bool Voice => voice;
+    public bool Configured => endpoint != null && key.Length != 0;
 
-    async Task<JsonDocument> SendAsync(Uri uri, HttpContent? payload, CancellationToken ct)
+    async Task<JsonDocument> SendAsync(Uri uri, HttpContent? payload, CancellationToken ct, bool disableDashScopeSse = false)
     {
+        var active = Target;
         using var request = new HttpRequestMessage(payload == null ? HttpMethod.Get : HttpMethod.Post, uri)
         { Content = payload };
+        if (disableDashScopeSse)
+            request.Headers.TryAddWithoutValidation("X-DashScope-SSE", "disable");
         ct.ThrowIfCancellationRequested();
-        if (!Profile.LocalWithoutKey)
-        {
-            endpoint.ValidateCredential(key);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        }
-        if (Profile.Protocol == "claude")
-        {
-            request.Headers.Add("anthropic-version", "2026-10-21");
-            if (Profile.Workspace != "") request.Headers.Add("anthropic-workspace-id", Profile.Workspace);
-        }
-        var transport = client ?? (Profile.LocalWithoutKey ? Loopback : Shared);
+        active.ValidateCredential(key);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        var transport = client ?? Shared;
         using var response = await transport.SendAsync(request, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         int code = (int)response.StatusCode;
@@ -84,12 +102,9 @@ internal sealed class ModelClient(ModelEndpoint endpoint, string key, HttpClient
         return data;
     }
 
-    // A proxy may echo credentials even on a successful response. Keep them out of the UI,
-    // the saved model name and the text forwarded from recognition to another service.
-    static readonly string[] ExcludedModelTerms =
-        ["embedding", "image", "tts", "realtime", "moderation", "video", "rerank"];
-
-    bool EchoesKey(string? text) => !Profile.LocalWithoutKey && Providers.ContainsKey(text, key);
+    // A proxy may echo credentials even on a successful response. Keep them out of the UI
+    // and the text forwarded from recognition to another service.
+    bool EchoesKey(string? text) => Providers.ContainsKey(text, key);
 
     static string? Field(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) &&
@@ -108,30 +123,51 @@ internal sealed class ModelClient(ModelEndpoint endpoint, string key, HttpClient
         return Field(message, "content");
     }
 
-    static string? ClaudeText(JsonElement root)
-    {
-        if (Field(root, "stop_reason") != "end_turn") throw new HubException("模型未返回完整的译文。");
-        var blocks = root.GetProperty("content").EnumerateArray().ToArray();
-        if (blocks.Any(b => Field(b, "type") is not ("text" or "thinking" or "redacted_thinking")))
-            throw new HubException("模型返回了不支持的内容。");
-        return string.Concat(blocks.Where(b => Field(b, "type") == "text").Select(b => Field(b, "text")));
-    }
-
     public async Task<string> TranslateAsync(string text, CancellationToken ct, bool toEnglish = false,
-        string? englishPrompt = null)
+        string? englishPrompt = null, string termStyle = Lexicon.TermStyleOfficial,
+        IReadOnlyList<string>? context = null)
     {
         if (Voice) throw new InvalidOperationException();
-        var prompt = toEnglish ? Lexicon.EnglishPrompt(text, englishPrompt) : Lexicon.Prompt(text);
-        var body = new Dictionary<string, object>
+        bool qwenMt = Profile.Provider == "bailian" && Lexicon.IsQwenMt(Profile.Model);
+        Dictionary<string, object> body;
+        if (qwenMt)
         {
-            ["model"] = Profile.Model, ["messages"] = new[] { new { role = "user", content = prompt } }
-        };
-        if (Profile.Protocol == "claude") body["max_tokens"] = 1024;
-        if (Profile.Provider == "deepseek") body["thinking"] = new { type = "disabled" };
-        if (Profile is { Provider: "bailian", Model: "qwen-flash" } or { Provider: "silicon", Model: Providers.SiliconChat })
-            body["enable_thinking"] = false;
-        using var data = await SendAsync(endpoint.Request, JsonContent.Create(body), ct).ConfigureAwait(false);
-        string? content = Profile.Protocol == "claude" ? ClaudeText(data.RootElement) : ChatText(data.RootElement);
+            var options = new Dictionary<string, object>
+            {
+                ["source_lang"] = toEnglish ? "Chinese" : "English",
+                ["target_lang"] = toEnglish ? "English" : "Chinese",
+                ["domains"] = Lexicon.QwenMtDomain(toEnglish, termStyle, englishPrompt, context)
+            };
+            if (!toEnglish || englishPrompt == null)
+            {
+                var hits = toEnglish ? Lexicon.MatchToEnglish(text) : Lexicon.MatchToChinese(text, termStyle);
+                if (hits.Count > 0)
+                    options["terms"] = hits.Select(h => new { source = h.Source, target = h.Target }).ToArray();
+            }
+            body = new Dictionary<string, object>
+            {
+                ["model"] = Profile.Model,
+                ["messages"] = new[] { new { role = "user", content = text } },
+                ["translation_options"] = options
+            };
+        }
+        else
+        {
+            bool dedicatedMt = Lexicon.IsDedicatedMt(Profile.Model);
+            var prompt = toEnglish
+                ? Lexicon.EnglishPrompt(text, englishPrompt, context, dedicatedMt)
+                : Lexicon.Prompt(text, termStyle, context, dedicatedMt);
+            body = new Dictionary<string, object>
+            {
+                ["model"] = Profile.Model, ["messages"] = new[] { new { role = "user", content = prompt } }
+            };
+            if (Profile.Provider == "tencent" && Profile.Model.StartsWith("hy4", StringComparison.OrdinalIgnoreCase))
+                body["thinking"] = new { type = "disabled" };
+            if (Profile.Provider == "bailian" && Profile.Model.Contains("flash", StringComparison.OrdinalIgnoreCase))
+                body["enable_thinking"] = false;
+        }
+        using var data = await SendAsync(Target.Request, JsonContent.Create(body), ct).ConfigureAwait(false);
+        string? content = ChatText(data.RootElement);
         if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。");
         if (string.IsNullOrWhiteSpace(content) || content.Length > 500) throw new HubException("翻译结果为空或过长。");
         string result = Regex.Replace(content.Trim(), @"\s+", " ");
@@ -141,27 +177,70 @@ internal sealed class ModelClient(ModelEndpoint endpoint, string key, HttpClient
         return result;
     }
 
-    HttpContent AudioPayload(byte[] wav)
+    static string? BailianAudioText(JsonElement root)
+    {
+        if (root.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.Object)
+        {
+            var direct = Field(output, "text");
+            if (direct != null) return direct;
+            if (output.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
+                choices.GetArrayLength() > 0)
+            {
+                var content = choices[0].GetProperty("message").GetProperty("content");
+                if (content.ValueKind == JsonValueKind.String) return content.GetString();
+                if (content.ValueKind == JsonValueKind.Array)
+                    return string.Concat(content.EnumerateArray().Select(item => Field(item, "text") ?? ""));
+            }
+            if (output.TryGetProperty("sentence", out var sentence))
+                return Field(sentence, "text");
+        }
+        return Field(root, "text");
+    }
+
+    HttpContent AudioPayload(byte[] wav, SpeechHints? hints)
     {
         if (Profile.Protocol == "hy")
             return JsonContent.Create(new
             {
                 model = Profile.Model, source_type = 1, voice_encode_format = "wav", data_len = wav.Length, data = wav
             });
-        if (Profile.Protocol == "qwen")
+        if (Target.IsBailianAudioAsr)
         {
             var audio = new { type = "input_audio", input_audio = new { data = "data:audio/wav;base64," + Convert.ToBase64String(wav) } };
-            return JsonContent.Create(new { model = Profile.Model, messages = new[] { new { role = "user", content = new[] { audio } } } });
+            var parameters = new Dictionary<string, object> { ["format"] = "wav", ["sample_rate"] = 16000 };
+            if (hints != null)
+            {
+                parameters["enable_itn"] = true;
+                if (!string.IsNullOrWhiteSpace(hints.Language))
+                    parameters["language"] = hints.Language;
+                if (hints.Vocabulary is { Count: > 0 })
+                    parameters["vocabulary"] = hints.Vocabulary;
+            }
+            return JsonContent.Create(new
+            {
+                model = Profile.Model,
+                input = new { messages = new[] { new { role = "user", content = new[] { audio } } } },
+                parameters
+            });
         }
-        var file = new ByteArrayContent(wav);
-        file.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
-        return new MultipartFormDataContent { { new StringContent(Profile.Model), "model" }, { file, "file", "voice.wav" } };
+        var qwenAudio = new { type = "input_audio", input_audio = new { data = "data:audio/wav;base64," + Convert.ToBase64String(wav) } };
+        if (hints == null)
+            return JsonContent.Create(new { model = Profile.Model, messages = new[] { new { role = "user", content = new[] { qwenAudio } } } });
+        var messages = new List<object>(2);
+        if (!string.IsNullOrWhiteSpace(hints.Context))
+            messages.Add(new { role = "system", content = new[] { new { type = "text", text = hints.Context } } });
+        messages.Add(new { role = "user", content = new[] { qwenAudio } });
+        var asrOptions = new Dictionary<string, object> { ["enable_itn"] = true };
+        if (!string.IsNullOrWhiteSpace(hints.Language))
+            asrOptions["language"] = hints.Language;
+        return JsonContent.Create(new { model = Profile.Model, messages, asr_options = asrOptions });
     }
 
-    public async Task<string> RecognizeAsync(byte[] wav, CancellationToken ct)
+    public async Task<string> RecognizeAsync(byte[] wav, CancellationToken ct, SpeechHints? hints = null)
     {
         if (!Voice) throw new InvalidOperationException();
-        using var data = await SendAsync(endpoint.Request, AudioPayload(wav), ct).ConfigureAwait(false);
+        bool bailianAudio = Target.IsBailianAudioAsr;
+        using var data = await SendAsync(Target.EffectiveRequest, AudioPayload(wav, hints), ct, disableDashScopeSse: bailianAudio).ConfigureAwait(false);
         var root = data.RootElement;
         string? text;
         if (Profile.Protocol == "hy")
@@ -172,60 +251,9 @@ internal sealed class ModelClient(ModelEndpoint endpoint, string key, HttpClient
                 throw new HubException("语音转写未完成，请检查模型权限。");
             text = Field(output, "text");
         }
-        else text = Profile.Protocol == "qwen" ? ChatText(root) : Field(root, "text");
+        else text = bailianAudio ? BailianAudioText(root) : ChatText(root);
         if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。");
         return text?.Trim() ?? throw new HubException("未收到转写文本，请检查接口协议。");
-    }
-
-    public async Task<string[]> ModelsAsync(CancellationToken ct)
-    {
-        var list = endpoint.Directory ?? throw new HubException("未设置模型列表路径，可手动填写模型名称。");
-        bool ali = Profile.Provider == "bailian";
-        bool claude = Profile.Protocol == "claude";
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        string? cursor = null;
-        for (int page = 1; page <= 20; page++)
-        {
-            string query = Profile.Provider switch
-            {
-                "bailian" => $"?capabilities={(Voice ? "ASR" : "TG")}&page_size=50&page_no={page}",
-                "silicon" => Voice ? "?sub_type=speech-to-text" : "?sub_type=chat",
-                _ when claude && cursor != null => "?after_id=" + Uri.EscapeDataString(cursor),
-                _ => ""
-            };
-            using var document = await SendAsync(new Uri(list.AbsoluteUri + query), null, ct).ConfigureAwait(false);
-            var root = document.RootElement;
-            var items = ali ? root.GetProperty("output").GetProperty("models") : root.GetProperty("data");
-            foreach (var item in items.EnumerateArray())
-            {
-                string? id = Field(item, ali ? "model" : "id");
-                if (id == null || EchoesKey(id) || !Providers.ValidModel(id) || Field(item, "status") is "offline" or "retired" or "disabled") continue;
-                if (Matches(id)) ids.Add(id);
-                if (ids.Count >= 2000) break;
-            }
-            if (ids.Count >= 2000 || items.GetArrayLength() == 0) break;
-            if (ali && root.GetProperty("output").TryGetProperty("total", out var total) && page * 50 < total.GetInt32()) continue;
-            if (!claude || !root.TryGetProperty("has_more", out var more) || !more.GetBoolean()) break;
-            string? next = Field(root, "last_id");
-            if (next is not { Length: > 0 and <= 240 } || next == cursor) break;
-            cursor = next;
-        }
-        return ids.Order(StringComparer.OrdinalIgnoreCase).ToArray();
-    }
-
-    bool Matches(string id)
-    {
-        if (Voice && Profile.Provider == "tencent") return id == Providers.HyAsr;
-        if (Voice && Profile.Provider == "bailian") return ModelEndpoint.QwenSync(id);
-        var lower = id.ToLowerInvariant();
-        foreach (var term in ExcludedModelTerms)
-            if (lower.Contains(term, StringComparison.Ordinal)) return false;
-        bool asr = lower.Contains("transcribe") || lower.Contains("whisper") || lower.Contains("asr") || lower.Contains("sensevoice");
-        if (!Voice) return !asr;
-        if (lower.Contains("live") || lower.Contains("filetrans")) return false;
-        // Compatible servers can expose arbitrary aliases. Only the official OpenAI catalog
-        // needs a strict ASR filter since it also returns unrelated general-purpose models.
-        return asr || Profile.Provider != "openai" && !lower.StartsWith("gpt-") && !lower.Contains("chat");
     }
 
     public static string Explain(Exception ex) => ex switch

@@ -4,7 +4,7 @@ using Xunit.Abstractions;
 
 namespace Wayu.Tests;
 
-public sealed class WgcGpuTests(ITestOutputHelper output)
+public sealed class CaptureGpuTests(ITestOutputHelper output)
 {
     static uint Sample(int x, int y) => ((uint)((13 * x + 7 * y) % 251) << 16) |
         ((uint)((x + 19 * y) % 251) << 8) | (uint)((31 * x + y) % 251);
@@ -23,9 +23,9 @@ public sealed class WgcGpuTests(ITestOutputHelper output)
         Assert.Equal(new Region(x, y, w, h), area);
 
         bool warp = false;
-        WgcGpu open;
-        try { open = WgcGpu.Create(); }
-        catch (SharpGen.Runtime.SharpGenException) { warp = true; open = WgcGpu.Create(useWarp: true); }
+        CaptureGpu open;
+        try { open = CaptureGpu.Create(); }
+        catch (SharpGen.Runtime.SharpGenException) { warp = true; open = CaptureGpu.Create(useWarp: true); }
         using var gpu = open;
         using var dxgi = gpu.DxgiDevice();
         Assert.NotEqual(nint.Zero, dxgi.NativePointer);
@@ -66,7 +66,7 @@ public sealed class WgcGpuTests(ITestOutputHelper output)
     [InlineData(0, 6, 1, 2)]
     public void InvalidRectanglesNeverAllocateReadback(int x, int y, int w, int h)
     {
-        using var gpu = WgcGpu.Create(useWarp: true);
+        using var gpu = CaptureGpu.Create(useWarp: true);
         using var source = gpu.CreateTestTexture(new uint[6 * 7], Format.B8G8R8A8_UNorm, 6, 7);
         Assert.Throws<ArgumentOutOfRangeException>(() => gpu.Read(source, new(x, y, w, h)));
         Assert.Null(gpu.StagingSize);
@@ -75,7 +75,7 @@ public sealed class WgcGpuTests(ITestOutputHelper output)
     [Fact]
     public void RealD3D11ConvertsOnlySelectedScRgbPixelsToOpaqueSrgb()
     {
-        using var gpu = WgcGpu.Create(useWarp: true);
+        using var gpu = CaptureGpu.Create(useWarp: true);
         Half[] rgba =
         [
             (Half)0, (Half)0, (Half)1, (Half)1, // outside requested ROI

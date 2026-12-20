@@ -96,7 +96,7 @@ public partial class VoiceTests
         Assert.Equal(Permit.Capture, keys.Check(Source.Voice));
         live.Samples(MemoryMarshal.AsBytes(Sound(128).AsSpan()), 0, 0, 0);
         now += 320;
-        live.Samples(MemoryMarshal.AsBytes(Sound(320, 0).AsSpan()), 0, 0, 0);
+        live.Samples(MemoryMarshal.AsBytes(Sound(480, 0).AsSpan()), 0, 0, 0);
         Assert.Equal(224 + 60, Assert.Single(clips).DurationMs);
         now += 85;
         live.Samples(MemoryMarshal.AsBytes(Sound(85).AsSpan()), 0, 0, 0);
@@ -124,7 +124,7 @@ public partial class VoiceTests
         foreach (var gate in new[] { self, cable })
         {
             gate.Samples(MemoryMarshal.AsBytes(Sound(96).AsSpan()), 0, 0, 0);
-            gate.Samples(MemoryMarshal.AsBytes(Sound(320, 0).AsSpan()), 0, 0, 0);
+            gate.Samples(MemoryMarshal.AsBytes(Sound(480, 0).AsSpan()), 0, 0, 0);
         }
         Assert.Single(team);
         Assert.Equal(0, self.Stats.Segments);

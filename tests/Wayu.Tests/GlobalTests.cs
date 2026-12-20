@@ -76,7 +76,7 @@ public class GlobalTests
         var seen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var states = new List<string>();
         var frames = new List<(CaptureScreen, Region)>();
-        int queries = 0, lanes = 0, opened = 0, disposed = 0, permissions = 0;
+        int queries = 0, lanes = 0, opened = 0, disposed = 0;
         var session = new LiveSession(options, new(""), _ => Assert.Fail(), states.Add, Assert.Fail, stop.Token)
         {
             FindScreen = device => device != screen.Device ? null : ++queries switch
@@ -86,14 +86,8 @@ public class GlobalTests
                 4 => null, // The display changed during OCR. Discard the stale result and rescan.
                 _ => screen
             },
-            RequestBorderless = () =>
+            OpenCapture = (display, area) =>
             {
-                permissions++;
-                return Task.FromResult(Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus.Allowed);
-            },
-            OpenCapture = (display, area, borderless) =>
-            {
-                Assert.True(borderless);
                 var instance = ++opened;
                 if (instance == 2) throw new CaptureUnavailableException("initialize_failed");
                 var reads = 0;
@@ -121,7 +115,6 @@ public class GlobalTests
         }
         Assert.Equal(2, lanes);
         Assert.Equal((4, 3), (opened, disposed));
-        Assert.Equal(1, permissions);
         Assert.Contains(states, state => state.Contains("断开") && state.Contains("语音运行中"));
         Assert.Contains(states, state => state.Contains("重新框选"));
         Assert.Equal("文字与语音翻译中", states.Last());
