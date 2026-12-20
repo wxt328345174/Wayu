@@ -10,7 +10,7 @@ public sealed class CaptureGpuTests(ITestOutputHelper output)
         ((uint)((x + 19 * y) % 251) << 8) | (uint)((31 * x + y) % 251);
 
     [Theory]
-    [InlineData(2560, 1440, 0, 1104, 556, 336, 0, 0)]
+    [InlineData(2560, 1440, 54, 1063, 556, 310, 0, 0)]
     [InlineData(1920, 1080, 1911, 1071, 9, 9, -1920, -110)]
     [InlineData(41, 43, 3, 7, 31, 33, -191, 0)]
     public void RealD3D11CopiesOnlyTheRegionAndPreservesBgraStride(int width, int height,

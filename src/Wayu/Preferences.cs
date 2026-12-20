@@ -18,7 +18,6 @@ public sealed record Options
     public const int DefaultBackgroundOpacity = 15;
     public const int DefaultHistoryKey = 0x70; // F1
     public const int DefaultLockKey = 0x71; // F2
-    public const int DefaultTalkKey = 'V';
     public bool AutoCheckUpdates { get; set; } = true;
     public bool SupportCollapsed { get; set; }
     public DateTimeOffset? LastUpdateCheck { get; set; }
@@ -49,23 +48,41 @@ public sealed record Options
                 ? text : null;
         }
     }
+    public bool JapanMode { get; set; }
+    public string? JapanesePrompt { get; set; }
+    public PromptRules HongKongRules { get; set; } = new();
+    public PromptRules JapanRules { get; set; } = new();
+    public GameTerm[] PersonalTerms { get; set => field = value is { Length: > 0 } ? value : []; } = [];
+    // Internal metadata is never projected into the legacy settings or sent to a model.
+    internal Dictionary<string,string>? PromptDefaults { get; set; }
+    internal string? ProfileNotice { get; set; }
+    internal bool ReadsChat => !JapanMode && TextEnabled;
+    internal string DictationLabel => JapanMode ? "中译日" : "中译英";
+    internal PromptRules Rules
+    {
+        get => (JapanMode ? JapanRules : HongKongRules) ?? new();
+        set { if (JapanMode) JapanRules = value; else HongKongRules = value; }
+    }
+    internal string? OutgoingPrompt
+    {
+        get => JapanMode ? JapanesePrompt : EnglishPrompt;
+        set { if (JapanMode) JapanesePrompt = value; else EnglishPrompt = value; }
+    }
+
     // Only the public allocation identifier may be persisted here. Never accept a pasted API secret.
     public string BillingKeyId { get; set => field = Providers.IsAllocationKeyId(value) ? value : ""; } = "";
     public string TeamInput { get; set; } = "";
     public string Microphone { get; set; } = "";
-    public int PushToTalk { get; set; } = DefaultTalkKey;
     public bool DictationEnabled { get; set; }
     public int DictationKey { get; set; } = TalkKey.Mouse4;
     public bool TextEnabled { get; set; } = true;
     public string ChatNickname { get; set; } = "";
-    // Keep the existing cable preference. A saved talk key never opts in to mic capture.
+    // Keep the existing cable preference. Legacy SelfVoiceEnabled and PushToTalk fields are ignored.
     [JsonPropertyName("CableVoiceEnabled")]
     public bool TeamVoiceEnabled { get; set; }
     public string TeamVoiceLanguage { get; set => field = Lexicon.NormalizeTeamLanguage(value); } = Lexicon.LanguageAuto;
     public string TermStyle { get; set => field = Lexicon.NormalizeTermStyle(value); } = Lexicon.TermStyleOfficial;
-    public bool SelfVoiceEnabled { get; set; }
-    internal bool NeedsMicrophone => SelfVoiceEnabled || DictationEnabled;
-    internal bool AnyVoiceEnabled => TeamVoiceEnabled || SelfVoiceEnabled;
+    internal bool NeedsMicrophone => DictationEnabled;
     public bool Locked { get; set; } = true;
     public int LockKey { get; set; } = DefaultLockKey;
     public bool HistoryEnabled { get; set; } = true;
@@ -94,8 +111,10 @@ public sealed record Options
     public Region ChatArea(int w, int h) => Chat ?? ChatPreset(w, h);
     internal static Region ChatPreset(int w, int h)
     {
-        int top = (int)Math.Round(1104 * h / 1440d);
-        return new(0, top, (int)Math.Round(556 * w / 2560d), Math.Max(1, h - top));
+        // Scale the reference chat box in physical pixels, independent of desktop DPI.
+        int X(int pixels) => (int)Math.Round(pixels * (w / 2560d), MidpointRounding.AwayFromZero);
+        int Y(int pixels) => (int)Math.Round(pixels * (h / 1440d), MidpointRounding.AwayFromZero);
+        return new(X(54), Y(1063), Math.Max(1, X(556)), Math.Max(1, Y(310)));
     }
     public void ResetAreas()
     {
@@ -110,38 +129,32 @@ public sealed record Options
         ScreenW = w; ScreenH = h;
         Chat = box;
     }
-    static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
-    static readonly string FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Wayu", "settings.json");
-    public static Options Load() => Load(FileName);
+    public static Options Load() => ProfileStore.Local.Open();
+    public void Save() => ProfileStore.Local.Save(this);
+
+    internal static Options Decode(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        var options = root.Deserialize<Options>() ?? throw new JsonException();
+        // Only an actual pre-upgrade file may consult the legacy credential.
+        if (options.Services == null && (root.TryGetProperty(nameof(Services), out _) ||
+            !root.TryGetProperty(nameof(Model), out var old) || old.GetString() is not ("hy-mt3-lite" or "hy-mt3-plus")))
+            options.Services = ModelAccounts.Defaults();
+        return options;
+    }
+
     internal static Options Load(string path)
     {
-        try
-        {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
-            var root = document.RootElement;
-            var options = root.Deserialize<Options>() ?? throw new JsonException();
-            // Only a real pre-upgrade file may consult the shared legacy credential.
-            if (options.Services == null && (root.TryGetProperty(nameof(Services), out _) ||
-                !root.TryGetProperty(nameof(Model), out var old) || old.GetString() is not ("hy-mt3-lite" or "hy-mt3-plus")))
-                options.Services = ModelAccounts.Defaults();
-            return options;
-        }
-        // Only a fresh install preselects audio. Missing fields in older files must stay off.
+        try { return Decode(File.ReadAllText(path)); }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new() { Services = ModelAccounts.Defaults(), TeamVoiceEnabled = true, SelfVoiceEnabled = true, DictationEnabled = true };
+            return new() { Services = ModelAccounts.Defaults(), TeamVoiceEnabled = true, DictationEnabled = true };
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
             return new() { Services = ModelAccounts.Defaults() };
         }
-    }
-    public void Save()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
-        File.WriteAllText(FileName + ".tmp", JsonSerializer.Serialize(this, IndentedJson));
-        File.Move(FileName + ".tmp", FileName, true);
     }
 }
 

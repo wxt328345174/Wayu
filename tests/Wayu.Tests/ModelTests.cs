@@ -50,10 +50,398 @@ public class ModelTests
     static ModelEndpoint Endpoint(string provider, bool voice = false) => ModelEndpoint.Resolve(Preset(provider, voice), voice);
     static object Chat(string text) => new { choices = new[] { new { finish_reason = "stop", message = new { content = text } } } };
 
+    sealed class TestClipboard : IReplyClipboard
+    {
+        public uint Sequence => 0;
+        public string? Written;
+        public CopyResult TryWrite(string text, uint expected, Action checkCurrent)
+        {
+            checkCurrent();
+            Written = text;
+            return CopyResult.Copied;
+        }
+    }
+
+    public static IEnumerable<object[]> TranslationModes()
+    {
+        foreach (var provider in Providers.All)
+        foreach (var model in provider.Models(false))
+        foreach (bool japan in new[] { false, true })
+            yield return [provider.Id, model, japan];
+    }
+
+    [Theory]
+    [MemberData(nameof(TranslationModes))]
+    public async Task CustomDictationUsesOnlyTheMainGlossarySwitch(string provider, string model, bool japan)
+    {
+        const string prompt = "Use short callouts.";
+        const string phrase = "二楼有人";
+        var personal = TermBook.Defaults.Single(t => t.English == "heaven") with { Chinese = "二楼" };
+        var expected = japan ? "ヘブン" : "heaven";
+        foreach (bool enabled in new[] { true, false })
+        {
+            var settings = new Options { JapanMode = japan, PersonalTerms = [personal] };
+            settings.Rules = new() { UseTerms = enabled, UseCustomPromptTerms = !enabled };
+            using var http = Http(async request =>
+            {
+                using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync());
+                var root = json.RootElement;
+                var content = root.GetProperty("messages")[0].GetProperty("content").GetString()!;
+                if (model == "qwen-mt-flash")
+                {
+                    Assert.Equal(phrase, content);
+                    var options = root.GetProperty("translation_options");
+                    Assert.Equal(prompt, options.GetProperty("domains").GetString());
+                    Assert.Equal(enabled, options.TryGetProperty("terms", out var terms));
+                    if (enabled) Assert.Contains(terms.EnumerateArray(), t =>
+                        t.GetProperty("source").GetString() == "二楼" && t.GetProperty("target").GetString() == expected);
+                }
+                else
+                {
+                    Assert.EndsWith(prompt + "\n" + phrase, content);
+                    Assert.Equal(enabled, content.Contains(expected));
+                    if (!enabled) Assert.Equal(prompt + "\n" + phrase, content);
+                }
+                return Chat(japan ? "ヘブンにいる" : "One heaven");
+            });
+            var endpoint = ModelEndpoint.Resolve(Preset(provider) with { Model = model }, false);
+            await new ModelClient(endpoint, "demo", http).TranslateAsync(phrase, default, true, prompt, plan: new(settings));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(TranslationModes))]
+    public async Task DictationCalloutsReachAllCandidateModels(string provider, string model, bool japan)
+    {
+        const string line = "我打了捷风120，保住你的狂徒。";
+        string reply = japan ? "ジェットに120入れた、ヴァンダルをセーブして。" : "Hit Jett for 120, save your Vandal.";
+        string[] expected = japan ? ["ジェットに120入れた", "ヴァンダルをセーブして"] : ["Jett", "save your", "Vandal"];
+        var endpoint = ModelEndpoint.Resolve(Preset(provider) with { Model = model }, false);
+        using var http = Http(async request =>
+        {
+            Assert.Equal(endpoint.Request, request.RequestUri);
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync());
+            var root = json.RootElement;
+            Assert.Equal(model, root.GetProperty("model").GetString());
+            string content = Assert.Single(root.GetProperty("messages").EnumerateArray()).GetProperty("content").GetString()!;
+            if (model == "qwen-mt-flash")
+            {
+                Assert.Equal(line, content);
+                var options = root.GetProperty("translation_options");
+                Assert.Equal(japan ? "Japanese" : "English", options.GetProperty("target_lang").GetString());
+                Assert.Contains("damage", options.GetProperty("domains").GetString());
+                var targets = options.GetProperty("terms").EnumerateArray().Select(t => t.GetProperty("target").GetString()).ToArray();
+                Assert.All(expected, term => Assert.Contains(term, targets));
+            }
+            else
+            {
+                Assert.EndsWith(line, content);
+                Assert.Contains(japan ? "残りHP" : "剩余 HP", content);
+                Assert.All(expected, term => Assert.Contains(term, content));
+            }
+            Assert.DoesNotContain("{武器}", content);
+            Assert.DoesNotContain("{特工}", content);
+            return Chat(reply);
+        });
+        var client = new ModelClient(endpoint, "demo", http);
+        var plan = new TranslationPlan(new Options { JapanMode = japan });
+        Assert.Equal(reply, await client.TranslateAsync(line, default, plan: plan, source: Source.Dictation));
+    }
+
+    [Theory]
+    [MemberData(nameof(TranslationModes))]
+    public async Task DictationChecksTheOriginalLineBeforeClipboardAndCache(string provider, string model, bool japan)
+    {
+        var mt = ModelEndpoint.Resolve(Preset(provider) with { Model = model }, false);
+        var asr = Endpoint("tencent", true);
+        string valid = japan ? "了解。" : "Got it.";
+        string command = japan ? "／all 了解です" : "／all wait";
+        string extra = japan ? "待って" : "Wait.";
+        string secondLine = japan ? "説明" : "  ／all wait";
+        string[] invalid = [command, $"{extra}\n{secondLine}", $"{extra}\u2028{secondLine}", $"{extra}\u2029{secondLine}"];
+        int calls = 0;
+        using var text = Http(_ =>
+        {
+            int i = calls++;
+            return Task.FromResult(Chat(i < invalid.Length ? invalid[i] : japan ? valid : "Got\r\nit."));
+        });
+        using var speech = Http(_ => Task.FromResult<object>(new { status = "completed", output = new { text = "收到" } }));
+        var services = new ModelServices(new(mt, "demo-key", text), new(asr, "demo-key", speech));
+        var clipboard = new TestClipboard();
+        using var presses = new DictationPresses(clipboard, default);
+        var messages = new List<Message>();
+        var errors = new List<string>();
+        var t = new LiveSession(new Options { JapanMode = japan, DictationEnabled = true },
+            services, messages.Add, _ => {}, errors.Add, default).Translator;
+        foreach (var _ in invalid)
+        {
+            await t.DictateAsync(VoiceTests.SyntheticClip(true), presses.Begin());
+            Assert.Null(clipboard.Written);
+            Assert.Empty(messages);
+        }
+        Assert.Equal(invalid.Length, errors.Count);
+        for (int i = 0; i < 2; i++)
+        {
+            clipboard.Written = null;
+            await t.DictateAsync(VoiceTests.SyntheticClip(true), presses.Begin());
+            Assert.Equal(valid, clipboard.Written);
+        }
+        Assert.Equal(invalid.Length + 1, calls);
+        Assert.Equal(2, messages.Count);
+        Assert.All(messages, m => Assert.Equal(CopyResult.Copied, m.Copy));
+    }
+
+    public static IEnumerable<object[]> ModelPairs()
+    {
+        foreach (var mt in Providers.All)
+        foreach (var text in mt.Models(false))
+        foreach (var asr in Providers.All)
+        foreach (var voice in asr.Models(true))
+        foreach (bool japan in new[] { false, true })
+            foreach (bool defaults in new[] { true, false })
+            yield return [mt.Id, text, asr.Id, voice, japan, defaults];
+    }
+
+    [Theory]
+    [MemberData(nameof(ModelPairs))]
+    public async Task AllPresetsSendOnlyCurrentLine(string provider, string model, string speech, string voice, bool japan, bool defaults)
+    {
+        var mt = ModelEndpoint.Resolve(Preset(provider) with { Model = model }, false);
+        var asr = ModelEndpoint.Resolve(Preset(speech, true) with { Model = voice }, true);
+        var settings = new Options { JapanMode = japan, TeamVoiceLanguage = "auto", TextEnabled = true,
+            TeamVoiceEnabled = true, DictationEnabled = true };
+        // Even imported legacy settings must never cause a transcript to be forwarded again.
+        if (!defaults) settings.Rules = new()
+        {
+            RecognitionHistory = true, TranslationHistory = true,
+            HistoryTemplate = "OLD {上文}", SpeechHistoryTemplate = "OLD {上文}",
+            VoiceContext = "TEAMREF", DictationContext = "KEYREF",
+            VoiceWords = "TEAMWORD", DictationWords = "KEYWORD"
+        };
+        var timeline = new Timeline(Timeline.HistoryCapacity);
+        var input = new[] { "previousTestCall", japan ? "ジェット one HP" : "Jett 在 heaven", "捷风残血", "watch flank" };
+        string outgoing = japan ? "ジェットはロー" : "Jett lit";
+        string[] replies = ["previousTestReply", "捷风在高台", outgoing, "看绕后"];
+        var captured = new List<(Uri? Uri, string Body)>();
+        int step = 0;
+        // Qwen3 ASR and Bailian translation share the chat/completions URL.
+        async Task<object> Reply(HttpRequestMessage req, bool audio)
+        {
+            string body = req.Content is MultipartFormDataContent form ?
+                Convert.ToBase64String(await form.Single().ReadAsByteArrayAsync()) : await req.Content!.ReadAsStringAsync();
+            captured.Add((req.RequestUri, body));
+            if (!audio) return Chat(replies[step]);
+            string text = input[step];
+            return voice switch
+            {
+                Providers.QwenAudioAsr => new { output = new { sentence = new { text } } },
+                Providers.QwenAsr => Chat(text),
+                Providers.HyAsr => new { status = "completed", output = new { text } },
+                Providers.DeepSeekAsr => new { text },
+                _ => throw new InvalidOperationException()
+            };
+        }
+        using var textHttp = Http(req => Reply(req, false));
+        using var speechHttp = Http(req => Reply(req, true));
+        var services = new ModelServices(new(mt, "demo-key", textHttp), new(asr, "demo-key", speechHttp));
+        var clipboard = new TestClipboard();
+        using var presses = new DictationPresses(clipboard, default);
+        var t = new LiveSession(settings, services, msg => timeline.Add(msg), _ => {}, Assert.Fail, default).Translator;
+        for (; step < input.Length; step++)
+        {
+            captured.Clear();
+            bool dict = step == 2, chat = step == 3;
+            var clip = chat ? null : VoiceTests.SyntheticClip(dict);
+            if (chat) await t.ChatAsync(new("队伍", "SampleNickname", input[step]), Environment.TickCount64);
+            else if (dict) await t.DictateAsync(clip!, presses.Begin());
+            else await t.VoiceAsync(clip!);
+            if (chat && japan)
+            {
+                Assert.Empty(captured);
+                Assert.Equal(3, timeline.Recent(8).Length);
+                continue;
+            }
+            var captions = timeline.Recent(8);
+            Assert.Equal(step + 1, captions.Length);
+            Assert.Equal(input[step], captions[^1].Secondary);
+            Assert.Equal(replies[step], captions[^1].Primary);
+            Assert.Equal(dict ? Source.Dictation : chat ? Source.Chat : Source.Voice, captions[^1].Message.Source);
+            if (dict)
+            {
+                Assert.Equal(CopyResult.Copied, captions[^1].Message.Copy);
+                Assert.Equal(japan, captions[^1].Message.JapaneseOutput);
+            }
+            Assert.Equal(chat ? 1 : 2, captured.Count);
+            foreach (var (_, body) in captured)
+            {
+                Assert.DoesNotContain("SampleNickname", body);
+                Assert.DoesNotContain("OLD", body);
+                Assert.DoesNotContain(replies[0], body);
+                if (step != 0) Assert.DoesNotContain(input[0], body);
+            }
+            if (!chat)
+            {
+                Assert.Equal(asr.EffectiveRequest, captured[0].Uri);
+                VerifySpeechRequest(voice, captured[0].Body, clip!.Wav, japan, dict, defaults);
+            }
+            Assert.Equal(mt.Request, captured[^1].Uri);
+            using var json = JsonDocument.Parse(captured[^1].Body);
+            var root = json.RootElement;
+            Assert.Equal(model, root.GetProperty("model").GetString());
+            var msg = Assert.Single(root.GetProperty("messages").EnumerateArray());
+            Assert.Equal("user", msg.GetProperty("role").GetString());
+            string line = msg.GetProperty("content").GetString()!;
+            string expectedTerm = dict ? (japan ? "ジェット" : "Jett") : chat ? "看绕后" : "捷风";
+            if (model == "qwen-mt-flash")
+            {
+                var opts = root.GetProperty("translation_options");
+                Assert.Equal(input[step], line);
+                Assert.Equal(dict ? "Chinese" : japan || step == 1 ? "auto" : "English", opts.GetProperty("source_lang").GetString());
+                Assert.Equal(dict ? japan ? "Japanese" : "English" : "Chinese", opts.GetProperty("target_lang").GetString());
+                Assert.Equal(TranslationPlan.DefaultPrompt(japan, dict, false, true), opts.GetProperty("domains").GetString());
+                if (step > 0) Assert.Contains(opts.GetProperty("terms").EnumerateArray(),
+                    item => item.GetProperty("target").GetString() == expectedTerm);
+            }
+            else
+            {
+                Assert.False(root.TryGetProperty("translation_options", out _));
+                Assert.EndsWith(TranslationPlan.DefaultPrompt(japan, dict, model.StartsWith("hy-mt"), false) + "\n" + input[step], line);
+                if (step > 0) Assert.Contains(expectedTerm, line);
+            }
+            bool thinkingFlag = provider == "deepseek" || model == "hy4-flash";
+            Assert.Equal(thinkingFlag, root.TryGetProperty("thinking", out var thinking));
+            if (thinkingFlag) Assert.Equal("disabled", thinking.GetProperty("type").GetString());
+            Assert.Equal(provider == "bailian" && model != "qwen-mt-flash", root.TryGetProperty("enable_thinking", out var enable));
+            if (enable.ValueKind != JsonValueKind.Undefined) Assert.False(enable.GetBoolean());
+        }
+        Assert.Equal(outgoing, clipboard.Written);
+    }
+
+    static void VerifySpeechRequest(string model, string body, byte[] wav, bool japan, bool dictate, bool defaults)
+    {
+        if (model == Providers.DeepSeekAsr)
+        {
+            Assert.Equal(wav, Convert.FromBase64String(body));
+            return;
+        }
+        using var json = JsonDocument.Parse(body);
+        var root = json.RootElement;
+        Assert.Equal(model, root.GetProperty("model").GetString());
+        if (model == Providers.HyAsr)
+        {
+            Assert.Equal(5, root.EnumerateObject().Count());
+            Assert.Equal(wav, root.GetProperty("data").GetBytesFromBase64());
+            return;
+        }
+        string prefix = dictate ? "KEY" : "TEAM";
+        bool weighted = model == Providers.QwenAudioAsr;
+        var messages = (weighted ? root.GetProperty("input") : root).GetProperty("messages");
+        Assert.Equal(2, messages.GetArrayLength());
+        var reference = Assert.Single(messages[0].GetProperty("content").EnumerateArray());
+        Assert.Equal(weighted ? "input_text" : "text", reference.GetProperty("type").GetString());
+        var audio = Assert.Single(messages[1].GetProperty("content").EnumerateArray());
+        Assert.Equal("data:audio/wav;base64," + Convert.ToBase64String(wav), audio.GetProperty("input_audio").GetProperty("data").GetString());
+        if (defaults)
+        {
+            string? lang = dictate ? "zh" : null;
+            string expected = TranslationPlan.DefaultContext(japan, lang);
+            string list = TranslationPlan.DefaultWords(japan, lang);
+            if (weighted)
+            {
+                var words = root.GetProperty("parameters").GetProperty("vocabulary").EnumerateObject().ToArray();
+                Assert.Equal(TranslationPlan.ParseWords(list), words.Select(w => w.Name));
+                Assert.All(words, w => Assert.Equal(4, w.Value.GetInt32()));
+            }
+            else expected += "\n" + list;
+            Assert.Equal(expected, reference.GetProperty("text").GetString());
+            return;
+        }
+        if (weighted)
+        {
+            Assert.Equal(prefix + "REF", reference.GetProperty("text").GetString());
+            var p = root.GetProperty("parameters");
+            Assert.Equal(5, p.GetProperty("vocabulary").GetProperty(prefix + "WORD").GetInt32());
+            Assert.False(p.TryGetProperty("language", out _));
+            Assert.Equal(japan || dictate, p.TryGetProperty("language_hints", out var languages));
+            if (japan || dictate) Assert.Equal(dictate ? new[] { "zh" } : ["ja", "en"], languages.EnumerateArray().Select(x => x.GetString()));
+        }
+        else
+        {
+            Assert.Equal(prefix + "REF\n" + prefix + "WORD", reference.GetProperty("text").GetString());
+            Assert.Equal(dictate, root.GetProperty("asr_options").TryGetProperty("language", out var language));
+            if (dictate) Assert.Equal("zh", language.GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData(Providers.QwenAudioAsr)]
+    [InlineData(Providers.QwenAsr)]
+    public async Task SpeechReferenceAndVocabularyAreIndependent(string model)
+    {
+        var asr = ModelEndpoint.Resolve(Preset("bailian", true) with { Model = model }, true);
+        bool direct = model == Providers.QwenAudioAsr;
+        foreach (bool reference in new[] { false, true })
+        foreach (bool words in new[] { false, true })
+        {
+            var rules = new PromptRules { VoiceContext = "static-ref", VoiceWords = "extra-word",
+                UseSpeechContext = reference, UseHotwords = words };
+            var plan = new TranslationPlan(new Options { HongKongRules = rules });
+            using var http = Http(async request =>
+            {
+                string body = await request.Content!.ReadAsStringAsync();
+                Assert.Equal(reference, body.Contains("static-ref"));
+                Assert.Equal(words, body.Contains("extra-word"));
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                var messages = (direct ? root.GetProperty("input") : root).GetProperty("messages");
+                Assert.Equal(reference || !direct && words ? 2 : 1, messages.GetArrayLength());
+                Assert.Equal("user", messages[messages.GetArrayLength() - 1].GetProperty("role").GetString());
+                if (direct) return new { output = new { text = "ok" } };
+                return Chat("ok");
+            });
+            var client = new ModelClient(asr, "demo", http);
+            Assert.Equal("ok", await client.RecognizeAsync([0, 1], default, plan.Speech(false, "auto")));
+        }
+    }
+
+    [Fact]
+    public async Task JapanBailianRoutesLanguageHintsAndBothMtDirections()
+    {
+        var plan = new TranslationPlan(new Options { JapanMode = true });
+        using var http = Http(async req =>
+        {
+            using var json = JsonDocument.Parse(await req.Content!.ReadAsByteArrayAsync());
+            var root = json.RootElement;
+            if (root.TryGetProperty("parameters", out var p))
+            {
+                var langs = p.GetProperty("language_hints").EnumerateArray().Select(x => x.GetString()!).ToArray();
+                Assert.False(p.TryGetProperty("language", out _));
+                if (langs.Length == 2)
+                {
+                    Assert.Equal(["ja","en"], langs);
+                    Assert.True(p.GetProperty("vocabulary").TryGetProperty("ジェット", out _));
+                }
+                else Assert.Equal(["zh"], langs);
+                return new { output = new { text = "ok" } };
+            }
+            var opts = root.GetProperty("translation_options");
+            bool outgoing = opts.GetProperty("target_lang").GetString() == "Japanese";
+            Assert.Equal(outgoing ? "Chinese" : "auto", opts.GetProperty("source_lang").GetString());
+            Assert.Equal(outgoing ? "ジェット" : "捷风", opts.GetProperty("terms")[0].GetProperty("target").GetString());
+            return Chat(outgoing ? "ジェット" : "捷风");
+        });
+        var asr = new ModelClient(Endpoint("bailian", true), "demo", http);
+        foreach (bool dictate in new[] { false, true })
+            Assert.Equal("ok", await asr.RecognizeAsync([0, 1], default, plan.Speech(dictate, "en")));
+        var mt = new ModelClient(Endpoint("bailian"), "demo", http);
+        Assert.Equal("捷风", await mt.TranslateAsync("ジェット", default, plan: plan));
+        Assert.Equal("ジェット", await mt.TranslateAsync("捷风", default, plan: plan, source: Source.Dictation));
+    }
+
     [Fact]
     public void ProvidersDefaultToDeepSeekFlashAndBailianAudio31()
     {
-        Assert.Equal(["bailian", "tencent", "deepseek"], Providers.All.Select(p => p.Id));
+        Assert.Equal(["bailian", "deepseek", "tencent"], Providers.All.Select(p => p.Id));
         Assert.Equal(["deepseek-flash", "deepseek-v4-pro"], Providers.DeepSeek.Text);
         Assert.Equal([Providers.DeepSeekAsr], Providers.DeepSeek.Audio!);
         Assert.Equal(["qwen-mt-flash", "qwen-flash", "qwen3.7-flash", "qwen3.8-flash"], Providers.Bailian.Text);
@@ -115,7 +503,7 @@ public class ModelTests
                 Assert.Equal(calls switch
                 {
                     1 => Lexicon.Prompt("please watch mid", dedicatedMt: dedicatedMt),
-                    2 => "test-style\n请在中路等我",
+                    2 => Lexicon.EnglishPrompt("请在中路等我", "test-style", dedicatedMt: dedicatedMt),
                     _ => Lexicon.EnglishPrompt("请在中路等我", null, dedicatedMt: dedicatedMt)
                 }, prompt);
                 if (provider == "deepseek")
@@ -197,10 +585,9 @@ public class ModelTests
     [Theory]
     [InlineData("deepseek-flash")]
     [InlineData("deepseek-v4-pro")]
-    public async Task DeepSeekUsesGlossaryAndContextWithoutReturningReasoning(string model)
+    public async Task DeepSeekUsesGlossaryWithoutReturningReasoning(string model)
     {
         var endpoint = ModelEndpoint.Resolve(Preset("deepseek") with { Model = model }, false);
-        string[] context = ["They are at A"];
         using var http = Http(async request =>
         {
             using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync());
@@ -208,14 +595,14 @@ public class ModelTests
             Assert.Equal(model, root.GetProperty("model").GetString());
             Assert.Equal("disabled", root.GetProperty("thinking").GetProperty("type").GetString());
             string? prompt = root.GetProperty("messages")[0].GetProperty("content").GetString();
-            Assert.Equal(Lexicon.Prompt("Clove A main", Lexicon.TermStyleBilingual, context), prompt);
+            Assert.Equal(Lexicon.Prompt("Clove A main", Lexicon.TermStyleBilingual), prompt);
             Assert.Contains("暮蝶", prompt);
-            Assert.Contains(context[0], prompt);
+            Assert.DoesNotContain("最近对话", prompt);
             return new { choices = new[] { new { message = new { reasoning_content = "hidden", content = "暮蝶在A大" } } } };
         });
         var client = new ModelClient(endpoint, "demo-text", http);
         Assert.Equal("暮蝶在A大", await client.TranslateAsync("Clove A main", default,
-            termStyle: Lexicon.TermStyleBilingual, context: context));
+            termStyle: Lexicon.TermStyleBilingual));
     }
 
     [Fact]
@@ -276,7 +663,7 @@ public class ModelTests
             Assert.Equal("ok", await client.RecognizeAsync(wav, default, new SpeechHints("en", "VALORANT terms")));
         }
 
-        // Bailian qwen-audio-3.1-asr-flash: DashScope multimodal endpoint, SSE disabled, vocabulary + language + enable_itn
+        // Bailian qwen-audio-3.1-asr-flash: DashScope multimodal endpoint, SSE disabled, vocabulary + language_hints
         var qwenAudioEndpoint = Endpoint("bailian", true);
         Assert.Equal(Providers.QwenAudioAsr, qwenAudioEndpoint.Profile.Model);
         Assert.Equal(qwenEndpoint.Scope, qwenAudioEndpoint.Scope);
@@ -291,22 +678,23 @@ public class ModelTests
             Assert.Equal(Providers.QwenAudioAsr, root.GetProperty("model").GetString());
             var p = root.GetProperty("parameters");
             Assert.Equal("wav", p.GetProperty("format").GetString());
-            Assert.Equal(16000, p.GetProperty("sample_rate").GetInt32());
-            Assert.True(p.GetProperty("enable_itn").GetBoolean());
+            Assert.Equal("16000", p.GetProperty("sample_rate").GetString());
+            Assert.False(p.TryGetProperty("enable_itn", out _));
+            Assert.False(p.TryGetProperty("language", out _));
             Assert.Equal(5, p.GetProperty("vocabulary").GetProperty("Clove").GetInt32());
             if (audioCall == 1)
             {
-                Assert.False(p.TryGetProperty("language", out _));
+                Assert.False(p.TryGetProperty("language_hints", out _));
                 return new { output = new { text = "ok-direct" } };
             }
-            Assert.Equal("en", p.GetProperty("language").GetString());
+            Assert.Equal("en", Assert.Single(p.GetProperty("language_hints").EnumerateArray()).GetString());
             return new { output = new { choices = new[] { new { message = new { content = new[] { new { text = "ok-choice" } } } } } } };
         }))
         {
             var client = new ModelClient(qwenAudioEndpoint, "demo-voice", http);
             var vocab = new Dictionary<string, int> { ["Clove"] = 5 };
-            Assert.Equal("ok-direct", await client.RecognizeAsync(wav, default, new SpeechHints(null, "ignored", vocab)));
-            Assert.Equal("ok-choice", await client.RecognizeAsync(wav, default, new SpeechHints("en", "ignored", vocab)));
+            Assert.Equal("ok-direct", await client.RecognizeAsync(wav, default, new SpeechHints(null, "VALORANT", vocab)));
+            Assert.Equal("ok-choice", await client.RecognizeAsync(wav, default, new SpeechHints("en", "VALORANT", vocab)));
         }
 
         // Tencent stays conservative with no extra fields
@@ -460,7 +848,6 @@ public class ModelTests
             Assert.Equal("text-fixture", store.Read(ModelEndpoint.Resolve(store.Current.Translation, false)));
             Assert.Equal("voice-fixture", store.Read(ModelEndpoint.Resolve(store.Current.Speech, true)));
             Assert.True(options.TeamVoiceEnabled && options.DictationEnabled);
-            Assert.False(options.SelfVoiceEnabled);
             Assert.Equal(118, options.AreaKey);
             Assert.Equal(21, options.Font);
             Assert.Equal(new Region(10, 710, 400, 260), options.ChatArea(1920, 1080));
@@ -619,7 +1006,7 @@ public class ModelTests
             Assert.DoesNotContain("legacy-key", File.ReadAllText(path));
             var saved = Options.Load(path);
             Assert.True(saved.TeamVoiceEnabled);
-            Assert.False(saved.SelfVoiceEnabled || saved.DictationEnabled);
+            Assert.False(saved.DictationEnabled);
             Assert.Equal(118, saved.HistoryKey);
             Assert.Equal("short", saved.EnglishPrompt);
             Assert.Equal("hy-mt3-plus", saved.Services!.Translation.Model);

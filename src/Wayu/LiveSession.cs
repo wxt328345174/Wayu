@@ -7,7 +7,8 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
 {
     public Translator Translator { get; } = new(services, show, warn, stop)
     {
-        EnglishPrompt = settings.EnglishPrompt,
+        EnglishPrompt = settings.OutgoingPrompt,
+        Plan = new(settings),
         TeamVoiceLanguage = settings.TeamVoiceLanguage,
         TermStyle = settings.TermStyle
     };
@@ -185,7 +186,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
             $" durationMs={Environment.TickCount64 - started} frames={frames} stale={stale} rendered={rendered} outside={outside} duplicates={duplicates} {Translator.Summary}");
     }
 
-    internal bool ReadsChat => settings.TextEnabled;
+    internal bool ReadsChat => settings.ReadsChat;
     internal bool ReadsCable => settings.TeamVoiceEnabled;
     internal bool ReadsMicrophone => settings.NeedsMicrophone;
     internal bool ReadsVoice => ReadsCable || ReadsMicrophone;
@@ -210,15 +211,15 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         var tasks = new List<Task>();
         if (model != null)
         {
-            void Submit(Clip clip, bool own, DictationRequest? request)
+            void Submit(Clip clip, DictationRequest? request)
             {
                 if (ct.IsCancellationRequested) return;
                 Interlocked.Increment(ref segments);
-                _ = Task.Run(() => request == null ? Translator.VoiceAsync(clip, own) : Translator.DictateAsync(clip, request), ct);
+                _ = Task.Run(() => request == null ? Translator.VoiceAsync(clip) : Translator.DictateAsync(clip, request), ct);
             }
             if (ocr == null) State("listening", ReadsCable ? "语音翻译中" : "等待按键");
-            AudioLane Lane(bool own) => new(own, settings, model.CreateDetector(),
-                (clip, request) => Submit(clip, own, request), warn, Log, ReplyClipboard, DictationStarted,
+            AudioLane Lane(bool microphone) => new(microphone, settings, model.CreateDetector(),
+                Submit, warn, Log, ReplyClipboard, DictationStarted,
                 ListenForSideButton, DictationRecording);
             if (ReadsCable) tasks.Add(RunAudio(Lane(false), ct));
             if (ReadsMicrophone) tasks.Add(RunAudio(Lane(true), ct));

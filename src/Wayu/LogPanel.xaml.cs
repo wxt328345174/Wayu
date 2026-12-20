@@ -10,7 +10,7 @@ public partial class LogPanel : UserControl
 {
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     LogWriter? writer;
-    Action<string> feedback = _ => { };
+    Action<string> feedback = _ => { }, warn = _ => { };
     LogEntry[] snapshot = [], results = [];
     int revision = -1, session;
 
@@ -21,10 +21,12 @@ public partial class LogPanel : UserControl
         IsVisibleChanged += (_, _) => UpdateTimer();
     }
 
-    internal void Attach(LogWriter? log, Action<string> notify)
+    internal void Attach(LogWriter? log, Action<string> notify, Action<string> warning)
     {
         writer = log;
         feedback = notify;
+        warn = warning;
+        RunLabel.ToolTip = $"预览本次启动的最近 {LogWriter.HistoryLimit} 条日志。";
         IsEnabled = log != null;
         if (log == null) return;
         Detail.IsChecked = log.Detailed;
@@ -41,10 +43,9 @@ public partial class LogPanel : UserControl
     {
         if (writer == null) return;
         int skipped = writer.Skipped;
-        Health.Text = writer.Blocked ? $"写入受阻 · 可能缺失 {skipped} 条" :
-            skipped != 0 ? $"写入积压 · 可能缺失 {skipped} 条" : $"预览本次启动的最近 {LogWriter.HistoryLimit} 条";
-        Health.Foreground = writer.Blocked || skipped != 0 ? (System.Windows.Media.Brush)FindResource("ErrorInk") :
-            (System.Windows.Media.Brush)FindResource("Muted");
+        Health.Visibility = writer.Blocked || skipped != 0 ? Visibility.Visible : Visibility.Collapsed;
+        Health.Text = writer.Blocked ? $"写入受阻 · 可能缺失 {skipped} 条" : $"写入积压 · 可能缺失 {skipped} 条";
+        Health.Foreground = (System.Windows.Media.Brush)FindResource("ErrorInk");
         if (revision == writer.Revision) return;
         revision = writer.Revision;
         session = writer.LastSession;
@@ -76,7 +77,7 @@ public partial class LogPanel : UserControl
     void AddMarker(object sender, RoutedEventArgs e)
     {
         if (writer == null) return;
-        feedback($"已添加标记 {writer.Mark()}。筛选 log.marker 可找到对应的时间。");
+        feedback($"已添加标记 {writer.Mark()}。");
         if (timer.IsEnabled) Refresh();
     }
 
@@ -91,7 +92,7 @@ public partial class LogPanel : UserControl
         }
         catch (System.Runtime.InteropServices.ExternalException)
         {
-            feedback("暂时无法写入剪贴板，请稍后重试。");
+            warn("暂时无法写入剪贴板，请稍后重试。");
         }
     }
 
@@ -106,7 +107,7 @@ public partial class LogPanel : UserControl
         catch (Exception ex)
         {
             new LogScope(writer).Error("log.open_failed", ex);
-            feedback(@"无法打开 %LOCALAPPDATA%\Wayu\logs，请检查本机目录权限。");
+            warn(@"无法打开 %LOCALAPPDATA%\Wayu\logs，请检查本机目录权限。");
         }
     }
 }

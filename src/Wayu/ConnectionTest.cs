@@ -20,9 +20,12 @@ internal static class ConnectionTest
     static bool IsMicrosoft(string vendor) =>
         vendor.Contains("Microsoft", StringComparison.OrdinalIgnoreCase);
 
-    internal static (int Index, string Phrase)? SelectVoice(IReadOnlyList<(string Vendor, string Language)> voices)
+    internal static (int Index, string Phrase)? SelectVoice(IReadOnlyList<(string Vendor, string Language)> voices, bool japan = false)
     {
         if (voices.Count == 0) return null;
+        if (japan)
+            for (int i = 0; i < voices.Count; i++)
+                if (HasLang(voices[i].Language, "411", "0411")) return (i, "ミッドに二人います。");
         for (int i = 0; i < voices.Count; i++)
             if (IsMicrosoft(voices[i].Vendor) && HasLang(voices[i].Language, "409"))
                 return (i, EnglishPhrase);
@@ -40,7 +43,7 @@ internal static class ConnectionTest
     }
 
     // SAPI renders a fixed phrase straight to RAM, with no capture or playback device.
-    static byte[] VoiceSample()
+    static byte[] VoiceSample(bool japan)
     {
         static dynamic Create(string name) => Activator.CreateInstance(Type.GetTypeFromProgID(name, true)!)!;
         dynamic? voice = null, stream = null, format = null, voices = null, selected = null;
@@ -70,7 +73,7 @@ internal static class ConnectionTest
                     if (item != null) Marshal.ReleaseComObject((object)item);
                 }
             }
-            var pick = SelectVoice(list) ?? throw new InvalidOperationException();
+            var pick = SelectVoice(list, japan) ?? throw new InvalidOperationException();
             selected = voices.Item(pick.Index);
             voice.Voice = selected;
             voice.AllowAudioOutputFormatChangesOnNextSet = false;
@@ -92,7 +95,7 @@ internal static class ConnectionTest
     }
 
     internal static async Task<(string Text, long Ms)> RunAsync(ModelClient service, CancellationToken ct,
-        Func<byte[]>? synthesize = null)
+        Func<byte[]>? synthesize = null, bool japan = false)
     {
         if (!service.Configured) throw new HubException("请填写此服务的 API 密钥。");
         bool voice = service.Voice;
@@ -100,7 +103,7 @@ internal static class ConnectionTest
         byte[]? wav = null;
         if (voice)
         {
-            try { wav = await Task.Run(synthesize ?? VoiceSample, ct).WaitAsync(TimeSpan.FromSeconds(8), ct); }
+            try { wav = await Task.Run(synthesize ?? (() => VoiceSample(japan)), ct).WaitAsync(TimeSpan.FromSeconds(8), ct); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 throw new HubException("未找到可用的 Windows 语音包，请在「Windows 设置 → 时间和语言 → 语音」添加中文或英文语音包后重试。未发送语音。");
@@ -108,7 +111,9 @@ internal static class ConnectionTest
         }
         ct.ThrowIfCancellationRequested();
         var timer = Stopwatch.StartNew();
-        string text = voice ? await service.RecognizeAsync(wav!, ct) : await service.TranslateAsync("Two mid, one B", ct);
+        string text = voice ? await service.RecognizeAsync(wav!, ct) :
+            japan ? await service.TranslateAsync("A main に二人", ct, plan: new(new Options { JapanMode = true })) :
+            await service.TranslateAsync("Two mid, one B", ct);
         if (string.IsNullOrWhiteSpace(text)) throw new HubException("语音接口未识别出测试短句。");
         return (text, timer.ElapsedMilliseconds);
     }

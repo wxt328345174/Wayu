@@ -513,7 +513,7 @@ public class ChatTests
         Assert.Empty(timeline.Recent(8));
         foreach (int id in new[] { 1, 2, 4, 5, 6, 8, 9, 10 })
             Assert.InRange(timeline.Add(chat with { Id = id, At = id }, 3).Length, 1, 3);
-        var normal = timeline.Add(new(7, 6, Source.Voice, "我", "Go B", "去 B 点"), 3);
+        var normal = timeline.Add(new(7, 6, Source.Voice, "队友", "Go B", "去 B 点"), 3);
         Assert.Equal(new long[] { 8, 9, 10 }, normal.Select(c => c.Message.Id));
         Assert.Equal(normal, timeline.Add(chat with { Id = 3, At = 3 }, 3));
         Assert.Equal(normal, timeline.Add(chat, 3));

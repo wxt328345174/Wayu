@@ -201,18 +201,18 @@ public sealed class DiagnosticTests : IDisposable
     }
 
     [Fact]
-    public void ShortTalkPressIsIdentifiableBeforeOrAfterTheRecorderStarts()
+    public void ReleasedDictationIsIdentifiableBeforeOrAfterTheRecorderStarts()
     {
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         var log = writer.NewSession();
-        var reason = AudioLane.EndReason(Permit.TooShort);
-        log.Info("audio.skipped", $"input=microphone source=Voice reason={reason}");
-        log.Info("audio.close", $"input=microphone source=Voice reason={reason} segments=0");
+        var reason = AudioLane.EndReason(Permit.Released);
+        log.Info("audio.skipped", $"input=microphone source=Dictation reason={reason}");
+        log.Info("audio.close", $"input=microphone source=Dictation reason={reason} segments=0");
         var entries = writer.Recent();
         Assert.Single(entries, e => e.Code == "audio.skipped" &&
-            e.Fields == "input=microphone source=Voice reason=too_short");
+            e.Fields == "input=microphone source=Dictation reason=released");
         Assert.Single(entries, e => e.Code == "audio.close" &&
-            e.Fields == "input=microphone source=Voice reason=too_short segments=0");
+            e.Fields == "input=microphone source=Dictation reason=released segments=0");
         Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
     }
 
@@ -221,27 +221,19 @@ public sealed class DiagnosticTests : IDisposable
     {
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         var log = writer.NewSession();
-        bool talk = false;
         var side = new SideButtonState(TalkKey.Mouse4);
-        var options = new Options { DictationEnabled = true, SelfVoiceEnabled = true, PushToTalk = 'V' };
-        var keys = new MicrophoneKeys(options, k => k == 'V' && talk, side, log);
+        var options = new Options { DictationEnabled = true };
+        var keys = new MicrophoneKeys(options, _ => false, side, log);
         side.Update(0x40, Environment.TickCount);
         Assert.Null(keys.Next());
-        Assert.Null(keys.Next());
-        side.Update(0x80, Environment.TickCount);
-        Assert.Null(keys.Next());
-        talk = true;
-        side.Update(0x40, Environment.TickCount);
-        Assert.Null(keys.Next());
-        talk = false;
         Assert.Null(keys.Next());
         side.Update(0x80, Environment.TickCount);
         Assert.Null(keys.Next());
         side.Update(0x40, Environment.TickCount);
         Assert.Equal(Source.Dictation, keys.Next());
         var events = writer.Recent().Where(e => e.Session == log.Session).ToArray();
-        Assert.Equal(new[] { "hotkey.blocked", "hotkey.blocked", "hotkey.down" }, events.Select(e => e.Code));
-        Assert.Equal(new[] { "source=Dictation reason=held", "source=Dictation reason=conflict",
+        Assert.Equal(new[] { "hotkey.blocked", "hotkey.down" }, events.Select(e => e.Code));
+        Assert.Equal(new[] { "source=Dictation reason=held",
             "source=Dictation raw=True" }, events.Select(e => e.Fields));
     }
 
@@ -377,7 +369,7 @@ public sealed class DiagnosticTests : IDisposable
         Assert.Equal(new[]
         {
             Lexicon.Prompt("wait", dedicatedMt: true),
-            Lexicon.Prompt("go B", context: ["等我 peek", "???", "안녕"], dedicatedMt: true)
+            Lexicon.Prompt("go B", dedicatedMt: true)
         }, api.Prompts);
     }
 
@@ -478,7 +470,7 @@ public sealed class DiagnosticTests : IDisposable
             foreach (string body in new[] { "go B", "這裡", "秘密 abc", "private chat", "private chat" })
                 await t.ChatAsync(new("队伍", "PrivateSpeaker", body), 1);
             await t.VoiceAsync(new(1, 100, wav));
-            await t.VoiceAsync(new(101, 200, wav), own: true);
+            await t.VoiceAsync(new(101, 200, wav));
             await t.ChatAsync(new("队伍", "PrivateSpeaker", "rate limit"), 2);
             await t.ChatAsync(new("队伍", "PrivateSpeaker", "network error"), 3);
             Assert.Equal(7, messages.Count);
@@ -490,7 +482,7 @@ public sealed class DiagnosticTests : IDisposable
         }
         string text = File.ReadAllText(Latest);
         foreach (string expected in new[] { "route=original", "route=cloud",
-            "route=cache", "event=asr.ok", "input=cable", "input=microphone", "stage=translation", "http=429", "type=HttpRequestException",
+            "route=cache", "event=asr.ok", "input=cable", "stage=translation", "http=429", "type=HttpRequestException",
             "original=\"go B\"", "original=\"這裡\"", "original=\"秘密 abc\"", "original=\"声音原文\"", "original=\"Tumid.\"", "translation=\"私有译文\"" })
             Assert.Contains(expected, text);
         foreach (string secret in new[] { "PrivateSpeaker", "private-key", "private-response", "private-exception",

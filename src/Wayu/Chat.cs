@@ -71,10 +71,11 @@ public record Message(long Id, long At, Source Source, string Speaker, string Or
     {
         Source.Dictation => true,
         Source.Chat => ChatParser.IsSelfLabel(Speaker),
-        _ => Speaker.Trim() == "我"
+        _ => false
     };
     internal string? Channel { get; init; }
     internal bool TeamColor { get; init; }
+    internal bool JapaneseOutput { get; init; }
     internal CopyResult? Copy { get; init; }
     internal bool OriginalOnly { get; init; }
 }
@@ -130,12 +131,14 @@ public static class Language
         return source == Source.Chat && !string.IsNullOrWhiteSpace(body) ? ActionKind.ShowOriginal : ActionKind.Ignore;
     }
 
-    // Only live captions translate mixed speech. Dictation output must still be English.
-    internal static ActionKind ClassifyVoiceCaption(string body, out string reason)
+    // Live captions and outgoing clipboard validation have separate language rules.
+    internal static bool Kana(char c) => c is >= 'ぁ' and <= 'ゖ' or >= 'ァ' and <= 'ヺ';
+    internal static ActionKind ClassifyVoiceCaption(string body, out string reason, TranslationPlan? plan = null)
     {
         var normalized = body.Normalize(NormalizationForm.FormKC).Trim();
         var marker = normalized.TrimEnd('.', '。', '!', '！').ToUpperInvariant();
-        if (marker is "<|NOSPEECH|>" or "<|NO_SPEECH|>" ||
+        if (plan?.Japan == true && marker is ("[無音]" or "[音楽]" or "[雑音]" or "(無音)" or "(音楽)" or "(雑音)") ||
+            marker is "<|NOSPEECH|>" or "<|NO_SPEECH|>" ||
             (marker.Length >= 3 && ((marker[0], marker[^1]) is ('[', ']') or ('(', ')') or ('<', '>')) &&
             (marker[1..^1].Trim() is "BLANK_AUDIO" or "NO SPEECH" or "NO_SPEECH" or "SILENCE" or "MUSIC" or "NOISE"
                 or "静音" or "音乐" or "背景音乐" or "噪声" or "音效")))
@@ -144,6 +147,11 @@ public static class Language
             return ActionKind.Ignore;
         }
 
+        if (plan?.Japan == true && (normalized.Any(Kana) || plan.Terms.JapaneseCall(normalized.ToLowerInvariant())))
+        {
+            reason = "mixed";
+            return ActionKind.Translate;
+        }
         var action = Classify(body, Source.Voice, out reason, translateMixed: true);
         if (action != ActionKind.Ignore) return action;
         foreach (var rune in normalized.EnumerateRunes())

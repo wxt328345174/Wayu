@@ -36,11 +36,9 @@ internal sealed record AudioChoice(string Id, string Label, bool Cable = false)
     public static string? Validate(Options options, IReadOnlyList<AudioChoice> devices)
     {
         if (options.DictationEnabled && !TalkKey.CanDictate(options))
-            return "请选择与开麦键不同的中译英快捷键。";
+            return $"请选择有效的{options.DictationLabel}快捷键。";
         if (options.TeamVoiceEnabled && !devices.Any(d => d.Cable && d.Id.Length > 0 && d.Id == options.TeamInput))
             return "请安装 VB-CABLE，刷新设备并选择队友声道 CABLE Output。";
-        if (options.SelfVoiceEnabled && !TalkKey.Valid(options.PushToTalk))
-            return "请选择本人语音的开麦键。";
         if (!options.NeedsMicrophone) return null;
         if (options.Microphone == options.TeamInput ||
             !devices.Any(d => !d.Cable && d.Id.Length > 0 && d.Id == options.Microphone))
@@ -136,7 +134,7 @@ internal static class TeamListenCheck
                 TeamListenState.Unknown,
                 "待配置",
                 "尚未启用语音功能或选择设备",
-                "请在主页启用「队友语音」「本人语音」或「中译英」，或在上方选择对应设备后再点「检测」。",
+                "请在主页启用「队友语音」或按键翻译，或在上方选择对应设备后再点「检测」。",
                 "检测未通过：尚未启用语音功能或选择设备。",
                 null);
 
@@ -490,7 +488,7 @@ internal sealed record TalkKey(int Code, string Label)
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     public static bool Held(int key) => key != 0 && (GetAsyncKeyState(key) & 0x8000) != 0;
     public static bool Valid(int key) => key != 0 && Choices.Any(k => k.Code == key);
-    public static bool CanDictate(Options config) => Valid(config.DictationKey) && config.DictationKey != config.PushToTalk;
+    public static bool CanDictate(Options config) => Valid(config.DictationKey);
     public string ShortLabel => Code switch { Mouse4 => "Mouse4", Mouse5 => "Mouse5", _ => Label };
     public static readonly TalkKey[] Choices = [
         new(0, "未设置"), new(Mouse4, "Mouse4 · 鼠标侧键 1"), new(Mouse5, "Mouse5 · 鼠标侧键 2"), new(4, "鼠标中键"),
@@ -507,59 +505,36 @@ internal sealed record TalkKey(int Code, string Label)
     ];
 }
 
-internal enum Permit { Capture, Buffering, Released, TooShort, Invalid, TooLong, Gap }
+internal enum Permit { Capture, Released, Invalid, TooLong, Gap }
 
-// The two shortcuts share one microphone. Always wait for both keys to be up
-// after startup, conflicts or a recording, so holding a key cannot retrigger.
+// Require a fresh press after startup and after each recording.
 internal sealed class MicrophoneKeys(Options config, Func<int, bool> held, SideButtonState? side = null,
-    LogScope log = default, Func<long>? clock = null)
+    LogScope log = default)
 {
-    internal const int MinTalkMs = 200;
-    long Now => clock?.Invoke() ?? Environment.TickCount64;
-    long talkStarted;
     bool armed, first = true, polling;
     SideButtonState.Press? press;
     public Source? Next()
     {
-        bool talk = config.PushToTalk != 0 && held(config.PushToTalk);
-        bool polled = config.DictationEnabled && held(config.DictationKey);
-        var raw = config.DictationEnabled ? side?.Current : null;
+        if (!config.DictationEnabled) return null;
+        bool polled = held(config.DictationKey);
+        var raw = side?.Current;
         bool dictate = polled || raw != null;
         if (first)
         {
             first = false;
             if (dictate) log.Debug("hotkey.blocked", "source=Dictation reason=held");
         }
-        if (!talk && !dictate) { armed = true; return null; }
+        if (!dictate) { armed = true; return null; }
         if (!armed) return null;
         armed = false;
-        if (talk && dictate)
-        {
-            log.Debug("hotkey.blocked", "source=Dictation reason=conflict");
-            return null;
-        }
-        if (talk)
-        {
-            if (!config.SelfVoiceEnabled) return null;
-            // Count from key-down, including device startup. Keep the first syllable in memory.
-            talkStarted = Now;
-            return Source.Voice;
-        }
         press = raw;
         polling = polled;
         log.Info("hotkey.down", $"source=Dictation raw={!polled}");
         return Source.Dictation;
     }
 
-    public Permit Check(Source source)
+    public Permit Check()
     {
-        if (source == Source.Voice)
-        {
-            bool down = held(config.PushToTalk);
-            if (Now - talkStarted < MinTalkMs) return down ? Permit.Buffering : Permit.TooShort;
-            return down ? Permit.Capture : Permit.Released;
-        }
-        if (config.PushToTalk != 0 && held(config.PushToTalk)) return Permit.Invalid;
         if (press != null)
         {
             var state = press.Check(Environment.TickCount);
@@ -631,16 +606,13 @@ internal sealed class VoiceGate
         }
     }
 
-    // Both states may open the shared stream. Only a confirmed hold may submit audio.
-    internal static bool CanRecord(Permit state) => state is Permit.Capture or Permit.Buffering;
-
     bool Allowed()
     {
         if (closed) return false;
         var state = permission();
         if (onRelease && Environment.TickCount64 - opened > Utterances.MaxPressMs)
             state = Permit.TooLong;
-        if (CanRecord(state))
+        if (state == Permit.Capture)
         {
             phrases.Gate(true);
             return true;
@@ -703,37 +675,36 @@ internal sealed class VoiceGate
     }
 }
 
-internal sealed class AudioLane(bool own, Options config, IVoiceDetector detector, Action<Clip, DictationRequest?> emit,
+internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector detector, Action<Clip, DictationRequest?> emit,
     Action<string> warn, LogScope log, IReplyClipboard clipboard, Action? dictationStarted = null,
     Func<SideButtonListener?>? listen = null, Action<bool>? recording = null)
 {
-    string Input => own ? "microphone" : "cable";
+    string Input => microphone ? "microphone" : "cable";
 
     internal static string EndReason(Permit? state) => state switch
     {
-        Permit.Released => "released", Permit.TooShort => "too_short",
+        Permit.Released => "released",
         Permit.Invalid => "invalid",
         Permit.TooLong => "too_long", Permit.Gap => "gap", _ => "error"
     };
 
     public async Task RunAsync(CancellationToken ct)
     {
-        if (own && config.DictationEnabled && !TalkKey.CanDictate(config))
-            throw new InvalidOperationException();
-        if (own && !config.DictationEnabled && (!config.SelfVoiceEnabled || !TalkKey.Valid(config.PushToTalk))) return;
-        using var side = own && config.DictationEnabled && config.DictationKey is TalkKey.Mouse4 or TalkKey.Mouse5
+        if (microphone && !config.DictationEnabled) return;
+        if (microphone && !TalkKey.CanDictate(config)) throw new InvalidOperationException();
+        using var side = microphone && config.DictationKey is TalkKey.Mouse4 or TalkKey.Mouse5
             ? listen?.Invoke() : null;
-        var keys = own ? new MicrophoneKeys(config, TalkKey.Held, side?.Button, log) : null;
-        if (own && config.DictationEnabled)
+        var keys = microphone ? new MicrophoneKeys(config, TalkKey.Held, side?.Button, log) : null;
+        if (microphone)
             log.Debug("hotkey.ready", $"source=Dictation raw={side != null}");
-        using var presses = own && config.DictationEnabled ? new DictationPresses(clipboard, ct) : null;
+        using var presses = microphone ? new DictationPresses(clipboard, ct) : null;
         while (!ct.IsCancellationRequested)
         {
             var input = keys == null ? Source.Voice : keys.Next();
             if (input == null) { await Task.Delay(10, ct); continue; }
             try
             {
-                var request = input == Source.Dictation ? presses!.Begin() : null;
+                var request = presses?.Begin();
                 if (request != null) dictationStarted?.Invoke();
                 await RecordAsync(ct, keys, request);
             }
@@ -741,7 +712,7 @@ internal sealed class AudioLane(bool own, Options config, IVoiceDetector detecto
             catch (Exception ex)
             {
                 log.Error("audio.failed", ex, $"input={Input} source={input}");
-                warn(own ? "麦克风不可用，请检查设备和录音权限。" : "队友声道不可用，请检查 VB-CABLE 和录音权限。");
+                warn(microphone ? "麦克风不可用，请检查设备和录音权限。" : "队友声道不可用，请检查 VB-CABLE 和录音权限。");
                 await Task.Delay(3000, ct);
             }
         }
@@ -753,23 +724,23 @@ internal sealed class AudioLane(bool own, Options config, IVoiceDetector detecto
         var source = request == null ? Source.Voice : Source.Dictation;
         string trace = $"input={Input} source={source}";
         Permit Permission() => Volatile.Read(ref stopped) || ct.IsCancellationRequested
-            ? Permit.Invalid : keys?.Check(source) ?? Permit.Capture;
+            ? Permit.Invalid : keys?.Check() ?? Permit.Capture;
 
         bool CanStart()
         {
             var state = Permission();
-            if (VoiceGate.CanRecord(state)) return true;
+            if (state == Permit.Capture) return true;
             log.Info("audio.skipped", $"{trace} reason={EndReason(state)}");
             return false;
         }
 
         if (!CanStart()) return;
-        string id = own ? config.Microphone : config.TeamInput;
-        if (string.IsNullOrEmpty(id) || (own && id == config.TeamInput)) throw new InvalidOperationException();
+        string id = microphone ? config.Microphone : config.TeamInput;
+        if (string.IsNullOrEmpty(id) || (microphone && id == config.TeamInput)) throw new InvalidOperationException();
         using var devices = new MMDeviceEnumerator();
         using var endpoint = devices.GetDevice(id);
         if (endpoint.DataFlow != DataFlow.Capture || endpoint.State != DeviceState.Active ||
-            AudioChoice.IsCable(endpoint.DeviceFriendlyName) == own) throw new InvalidOperationException();
+            AudioChoice.IsCable(endpoint.DeviceFriendlyName) == microphone) throw new InvalidOperationException();
 
         // Only open the selected endpoint in shared mode.
         long started = Environment.TickCount64;
@@ -794,7 +765,7 @@ internal sealed class AudioLane(bool own, Options config, IVoiceDetector detecto
                     log.Debug("audio.stats", $"{trace} {gate.Stats.Fields}");
                     nextReport = Environment.TickCount64 + 5000;
                 }
-                await Task.Delay(own ? 10 : 40, ct);
+                await Task.Delay(microphone ? 10 : 40, ct);
             }
             if (Volatile.Read(ref stopped)) throw new InvalidOperationException();
         }
@@ -811,10 +782,10 @@ internal sealed class AudioLane(bool own, Options config, IVoiceDetector detecto
             if (request is { Current: true } && stats.Segments == 0)
                 warn(stats.End switch
                 {
-                    Permit.TooLong => "单次中译英限 15 秒，请松开后分句重说。",
+                    Permit.TooLong => $"单次{config.DictationLabel}限 15 秒，请松开后分句重说。",
                     Permit.Gap => "麦克风录音中断，未复制，请重说。",
                     Permit.Released => "未检测到人声，未复制。",
-                    _ => "中译英已取消，未复制。"
+                    _ => $"{config.DictationLabel}已取消，未复制。"
                 });
         }
     }

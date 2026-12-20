@@ -15,10 +15,22 @@ public partial class ModelCard : UserControl
     Provider[] vendors = [];
     string[] protocols = [];
     CancellationTokenSource? request;
-    internal Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> Probe { get; set; } =
-        (service, ct) => ConnectionTest.RunAsync(service, ct);
+    internal Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> Probe { get; set; }
 
-    public ModelCard() => InitializeComponent();
+    bool japan;
+    public ModelCard()
+    {
+        InitializeComponent();
+        Probe = (service, ct) => ConnectionTest.RunAsync(service, ct, japan: japan);
+    }
+    internal void SetMode(bool jp)
+    {
+        japan = jp;
+        Title.ToolTip = voice ? jp ? "队友语音和中译日" : "队友语音和中译英"
+            : jp ? "日英混合语音译中和中译日" : "文字聊天、语音译文和中译英";
+        Test.ToolTip = voice ? "发送合成语音，可能计费。不会打开麦克风或队友声道。" :
+            jp ? "发送固定日英混合短句，可能计费。" : "发送固定英文短句，可能计费。";
+    }
 
     internal void Attach(bool speech, ModelStore settings, Action onSaved, LogScope scope)
     {
@@ -33,10 +45,8 @@ public partial class ModelCard : UserControl
         Protocol.ItemsSource = protocols.Select(id => Providers.Protocols[id]).ToArray();
         Title.Text = voice ? "语音识别" : "翻译";
         Icon.Text = voice ? "\uE720" : "\uE8C1";
-        Summary.Text = voice ? "队友语音、本人语音和中译英" : "文字聊天、语音译文和中译英";
-        Summary.ToolTip = voice ? "本机使用 Silero VAD 6.3 检测人声，只将语音片段交给识别服务。" : null;
+        SetMode(false);
         Test.Content = TestLabel;
-        Test.ToolTip = voice ? "发送 Windows 合成的固定短句，不打开麦克风或队友声道。" : "只发送固定英文短句，不使用自定义提示词。";
         Reset();
     }
 
@@ -235,10 +245,8 @@ public partial class ModelCard : UserControl
         {
             var endpoint = ModelEndpoint.Resolve(Draft, voice);
             store.Save(endpoint, Input(endpoint), clearing);
-            bool removed = clearing;
             Reset();
             saved();
-            Report(store.Warning ?? (removed ? "已清除此项密钥。" : "配置已保存。"), store.Warning != null);
         }
         catch (Exception ex) { Report(ModelClient.Explain(ex), true); }
     }

@@ -9,7 +9,7 @@ public partial class VoiceTests
     [InlineData(TalkKey.Mouse5, 0x0100, 0x0200, 0x0040)]
     public void SideButtonRecordsOnceWhenPollingMissesTheEntirePress(int key, ushort down, ushort up, ushort other)
     {
-        var config = new Options { SelfVoiceEnabled = true, PushToTalk = 'V', DictationEnabled = true, DictationKey = key };
+        var config = new Options { DictationEnabled = true, DictationKey = key };
         var side = new SideButtonState(key);
         var keys = new MicrophoneKeys(config, _ => false, side);
         Assert.Null(keys.Next());
@@ -23,7 +23,7 @@ public partial class VoiceTests
         Assert.Same(press, side.Current);
         Assert.Null(keys.Next());
         List<Clip> clips = [];
-        var gate = new VoiceGate(new Marker(), clips.Add, () => keys.Check(Source.Dictation), onRelease: true);
+        var gate = new VoiceGate(new Marker(), clips.Add, () => keys.Check(), onRelease: true);
         gate.Samples(MemoryMarshal.AsBytes(Sound(192).AsSpan()), 0, 0, 0);
         Assert.Empty(clips);
         Assert.True(gate.Poll());
@@ -50,10 +50,10 @@ public partial class VoiceTests
         polled = !rawFirst;
         Assert.Equal(Source.Dictation, keys.Next());
         polled = true;
-        Assert.Equal(Permit.Capture, keys.Check(Source.Dictation));
+        Assert.Equal(Permit.Capture, keys.Check());
         if (rawFirst) side.Update(0x80, Environment.TickCount);
         else polled = false;
-        Assert.Equal(Permit.Released, keys.Check(Source.Dictation));
+        Assert.Equal(Permit.Released, keys.Check());
         Assert.Null(keys.Next());
         polled = false;
         side.Update(0x80, Environment.TickCount);
@@ -61,31 +61,29 @@ public partial class VoiceTests
         polled = true;
         Assert.Equal(Source.Dictation, keys.Next());
         polled = false;
-        Assert.Equal(Permit.Released, keys.Check(Source.Dictation));
+        Assert.Equal(Permit.Released, keys.Check());
     }
 
     [Theory]
     [InlineData("disconnect")]
     [InlineData("canceled")]
-    [InlineData("talk")]
     [InlineData("stalled")]
     public void InvalidSideButtonHoldDiscardsTheBufferedAudio(string reason)
     {
-        bool talk = false, active = true;
+        bool active = true;
         var side = new SideButtonState(TalkKey.Mouse4);
-        var config = new Options { DictationEnabled = true, SelfVoiceEnabled = true, PushToTalk = 'V' };
-        var keys = new MicrophoneKeys(config, k => k == 'V' && talk, side);
+        var config = new Options { DictationEnabled = true };
+        var keys = new MicrophoneKeys(config, _ => false, side);
         Assert.Null(keys.Next());
         side.Update(0x40, Environment.TickCount);
         Assert.Equal(Source.Dictation, keys.Next());
         var gate = new VoiceGate(new Marker(), _ => Assert.Fail("Unexpected audio submission"),
-            () => active ? keys.Check(Source.Dictation) : Permit.Invalid, onRelease: true);
+            () => active ? keys.Check() : Permit.Invalid, onRelease: true);
         gate.Samples(MemoryMarshal.AsBytes(Sound(192).AsSpan()), 0, 0, 0);
         switch (reason)
         {
             case "canceled": active = false; break;
             case "disconnect": side.Cancel(); break;
-            case "talk": talk = true; break;
             case "stalled": side.Pump(unchecked(Environment.TickCount + SideButtonState.MaxLagMs + 1)); break;
         }
         Assert.False(gate.Poll());
@@ -113,7 +111,7 @@ public partial class VoiceTests
         Assert.Equal(Source.Dictation, keys.Next());
         side.Update(0x80, Environment.TickCount);
         side.Update(0x40, Environment.TickCount);
-        Assert.Equal(Permit.Released, keys.Check(Source.Dictation));
+        Assert.Equal(Permit.Released, keys.Check());
         Assert.Null(keys.Next());
         var disabled = new MicrophoneKeys(new(), _ => false, side);
         Assert.Null(disabled.Next());

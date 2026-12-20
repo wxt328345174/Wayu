@@ -69,7 +69,7 @@ public partial class VoiceTests
             {
                 var messages = new ConcurrentQueue<Message>();
                 var chatReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var options = new Options { TextEnabled = true, TeamVoiceEnabled = true, SelfVoiceEnabled = true, DictationEnabled = true, PushToTalk = 'V' };
+                var options = new Options { TextEnabled = true, TeamVoiceEnabled = true, DictationEnabled = true };
                 var live = new LiveSession(options, new("private-key", client: http), message =>
                     {
                         messages.Enqueue(message);
@@ -78,14 +78,13 @@ public partial class VoiceTests
                     { Log = writer.NewSession() };
                 // Audio requests can still be in flight after each key has been released.
                 var team = live.Translator.VoiceAsync(voice);
-                var self = live.Translator.VoiceAsync(voice, own: true);
                 var outgoing = live.Translator.DictateAsync(reply, presses.Begin());
                 live.AcceptScan(new(), 1, [new("Team", "PrivatePlayer", "go B")], Environment.TickCount64);
                 await chatReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(Source.Chat, Assert.Single(messages).Source);
                 if (clipboardChanged) clipboard.Sequence++;
                 release.SetResult();
-                await Task.WhenAll(team, self, outgoing);
+                await Task.WhenAll(team, outgoing);
                 foreach (var message in messages) live.CaptionRendered(message, 0, true);
                 writer.Mark();
                 entries = writer.Recent();
@@ -101,12 +100,12 @@ public partial class VoiceTests
             Assert.Equal("log.marker", session[^1].Code);
             Assert.Single(session, e => e.Code == "ocr.scan" && e.Matches("new=1"));
             var ready = session.Where(e => e.Code == "message.ready").ToArray();
-            Assert.Equal(4, ready.Length);
+            Assert.Equal(3, ready.Length);
             Assert.Single(ready, e => e.Matches("source=Chat") && e.Matches("scan=1"));
             Assert.Single(ready, e => e.Matches("source=Voice") && e.Matches("input=cable"));
-            Assert.Single(ready, e => e.Matches("source=Voice") && e.Matches("input=microphone"));
+            Assert.DoesNotContain(ready, e => e.Matches("source=Voice") && e.Matches("input=microphone"));
             Assert.Single(ready, e => e.Matches("source=Dictation") && e.Matches("input=microphone"));
-            for (int id = 1; id <= 4; id++)
+            for (int id = 1; id <= 3; id++)
             {
                 var trace = session.Where(e => e.Matches($"msg={id}")).ToArray();
                 var result = Assert.Single(trace, e => e.Code == "message.ready");
@@ -135,8 +134,6 @@ public partial class VoiceTests
         var mic = new AudioChoice("mic", "test");
         var cable = new AudioChoice("cable", "test", true);
         var solo = settings with { TextEnabled = false, TeamVoiceEnabled = false, DictationEnabled = true, Microphone = mic.Id };
-        Assert.Contains("快捷键", AudioChoice.Validate(solo, [mic]));
-        solo.PushToTalk = 0;
         Assert.Null(AudioChoice.Validate(solo, [mic]));
         Assert.NotNull(AudioChoice.Validate(solo, []));
         Assert.NotNull(AudioChoice.Validate(solo with { Microphone = cable.Id }, [mic, cable]));
@@ -144,7 +141,7 @@ public partial class VoiceTests
         Assert.NotNull(AudioChoice.Validate(solo with { DictationKey = 0 }, [mic]));
         Assert.NotNull(AudioChoice.Validate(solo with { DictationKey = 999 }, [mic]));
         Assert.NotNull(AudioChoice.Validate(solo with { TeamVoiceEnabled = true }, [mic]));
-        var combined = solo with { TeamVoiceEnabled = true, SelfVoiceEnabled = true, PushToTalk = 'V', TeamInput = cable.Id, DictationKey = 6 };
+        var combined = solo with { TeamVoiceEnabled = true, TeamInput = cable.Id, DictationKey = 6 };
         Assert.Null(AudioChoice.Validate(combined, [mic, cable]));
         Assert.Equal(combined, JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(combined)));
 
@@ -155,38 +152,29 @@ public partial class VoiceTests
         Assert.False(live.ReadsChat);
         Assert.False(live.ReadsCable);
         Assert.True(Session(combined).ReadsCable);
-        Assert.False(Session(solo with { DictationEnabled = false, PushToTalk = 'V' }).ReadsVoice);
+        Assert.False(Session(solo with { DictationEnabled = false }).ReadsVoice);
     }
 
     [Fact]
-    public void DictationNeedsFreshPressAndCannotTurnIntoPushToTalk()
+    public void DictationNeedsFreshPressAndIgnoresLegacyTalkKey()
     {
         HashSet<int> held = [5];
-        var settings = new Options { SelfVoiceEnabled = true, PushToTalk = 'V', DictationEnabled = true };
-        long now = 0;
-        var keys = new MicrophoneKeys(settings, held.Contains, clock: () => now);
+        var settings = new Options { DictationEnabled = true };
+        var keys = new MicrophoneKeys(settings, held.Contains);
         Assert.Null(keys.Next()); // Already held at session start.
         held.Clear();
         Assert.Null(keys.Next());
         held.Add(5);
         Assert.Equal(Source.Dictation, keys.Next());
         Assert.Null(keys.Next());
-        Assert.Equal(Permit.Capture, keys.Check(Source.Dictation));
+        Assert.Equal(Permit.Capture, keys.Check());
         held.Add('V');
-        Assert.Equal(Permit.Invalid, keys.Check(Source.Dictation));
+        Assert.Equal(Permit.Capture, keys.Check());
         held.Remove(5);
+        Assert.Equal(Permit.Released, keys.Check());
         Assert.Null(keys.Next());
-        held.Clear();
-        Assert.Null(keys.Next());
-        held.Add('V');
-        Assert.Equal(Source.Voice, keys.Next());
-        Assert.Equal(Permit.Buffering, keys.Check(Source.Voice));
-        now += MicrophoneKeys.MinTalkMs;
-        Assert.Equal(Permit.Capture, keys.Check(Source.Voice));
-        held.Clear();
-        Assert.Equal(Permit.Released, keys.Check(Source.Voice));
-        Assert.Null(keys.Next());
-        held.UnionWith([5, 'V']);
+        held.Add(5);
+        Assert.Equal(Source.Dictation, keys.Next());
         Assert.Null(keys.Next());
         held.Clear();
         Assert.Null(keys.Next());
@@ -278,9 +266,9 @@ public partial class VoiceTests
         var saved = JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(options))!;
         Assert.Equal("译为英语\n简短自然", saved.EnglishPrompt);
         Assert.Equal("hy-mt3-lite", saved.Model);
-        Assert.Equal("译为英语\n简短自然\n等我一下", Lexicon.EnglishPrompt("等我一下", saved.EnglishPrompt));
+        Assert.Equal("参考术语：\n等我一下 -> wait for me\n译为英语\n简短自然\n等我一下", Lexicon.EnglishPrompt("等我一下", saved.EnglishPrompt));
         var withExamples = "使用短句\n【风格示例】\n漂亮 → nice\n译为英文";
-        Assert.Equal("使用短句\n【风格示例】\n漂亮 → nice\n译为英文\n中路有人",
+        Assert.Equal("参考术语：\n中路 -> mid\n使用短句\n【风格示例】\n漂亮 → nice\n译为英文\n中路有人",
             Lexicon.EnglishPrompt("中路有人", withExamples));
     }
 
@@ -314,7 +302,7 @@ public partial class VoiceTests
         await first.DictateAsync(Spoken(), presses.Begin());
         await first.ChatAsync(new("team", "tester", incoming), 1);
         await Session().DictateAsync(Spoken(), presses.Begin());
-        Assert.Equal(new[] { $"{custom}\n{chinese}", Lexicon.Prompt(incoming, dedicatedMt: true),
+        Assert.Equal(new[] { $"参考下面的翻译：\n中路 翻译成 mid\n{custom}\n{chinese}", Lexicon.Prompt(incoming, dedicatedMt: true),
             Lexicon.EnglishPrompt(chinese, null, dedicatedMt: true) }, prompts);
         Assert.Equal(new[] { "wait for me mid", "wait for me mid", "wait for me at mid" }, clipboard.Writes);
     }
@@ -346,9 +334,9 @@ public partial class VoiceTests
         {
             using var writer = new LogWriter(temp.FullName) { Detailed = true };
             var t = new Translator(new("demo", client: http), messages.Add, Assert.Fail, default) { Log = writer.NewSession() };
-            await t.VoiceAsync(clip, true);
             await t.VoiceAsync(clip);
-            Assert.Equal(new[] { "我", "队友" }, messages.Select(m => m.Speaker));
+            await t.VoiceAsync(clip);
+            Assert.Equal(new[] { "队友", "队友" }, messages.Select(m => m.Speaker));
             Assert.All(messages, m =>
             {
                 Assert.Equal(Source.Voice, m.Source);

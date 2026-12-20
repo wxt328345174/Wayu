@@ -79,7 +79,7 @@ public partial class VoiceTests
     }
 
     [Fact]
-    public void CableOnlyAndPressToTalkAreSeparateChoices()
+    public void CableAndDictationAreSeparateChoices()
     {
         Assert.True(AudioChoice.IsCable("VB-Audio Virtual Cable"));
         Assert.True(AudioChoice.IsCable("VB-Audio Cable A"));
@@ -91,15 +91,13 @@ public partial class VoiceTests
         options.TeamInput = cable.Id;
         Assert.NotNull(AudioChoice.Validate(options, [mic]));
         Assert.Null(AudioChoice.Validate(options, [cable]));
-        options.PushToTalk = 'V';
-        Assert.Null(AudioChoice.Validate(options, [cable]));
-        options.SelfVoiceEnabled = true;
+        options.DictationEnabled = true;
         Assert.NotNull(AudioChoice.Validate(options, [mic, cable]));
         options.Microphone = cable.Id;
         Assert.NotNull(AudioChoice.Validate(options, [mic, cable]));
         options.Microphone = mic.Id;
         Assert.Null(AudioChoice.Validate(options, [mic, cable]));
-        options.PushToTalk = 999;
+        options.DictationKey = 999;
         Assert.NotNull(AudioChoice.Validate(options, [mic, cable]));
     }
 
@@ -108,12 +106,10 @@ public partial class VoiceTests
     {
         var old = JsonSerializer.Deserialize<Options>("""{"VoiceEnabled":true,"Output":"mix","Self":"test","Cards":{},"ScreenW":1280,"ScreenH":720}""")!;
         Assert.False(old.TeamVoiceEnabled);
-        Assert.False(old.SelfVoiceEnabled);
         Assert.Empty(old.TeamInput);
-        Assert.Equal('V', old.PushToTalk);
         Assert.False(old.NeedsMicrophone);
         Assert.True(old.SizeMatches(1920, 1080));
-        var config = old with { TeamInput = "cable", TeamVoiceEnabled = true, TextEnabled = false, PushToTalk = 5 };
+        var config = old with { TeamInput = "cable", TeamVoiceEnabled = true, TextEnabled = false };
         var json = JsonSerializer.Serialize(config);
         Assert.DoesNotContain("Cards", json);
         Assert.DoesNotContain("\"Self\"", json);
@@ -129,15 +125,33 @@ public partial class VoiceTests
     public void SavedCableAndTalkKeyDoNotEnablePersonalVoiceOnUpgrade()
     {
         var saved = JsonSerializer.Deserialize<Options>(
-            """{"CableVoiceEnabled":true,"PushToTalk":86,"TeamInput":"cable","Microphone":"mic","DictationEnabled":true}""")!;
+            """{"CableVoiceEnabled":true,"SelfVoiceEnabled":true,"PushToTalk":86,"TeamInput":"cable","Microphone":"mic","DictationEnabled":true}""")!;
         Assert.True(saved.TeamVoiceEnabled);
-        Assert.False(saved.SelfVoiceEnabled);
         Assert.True(saved.DictationEnabled);
-        Assert.Equal('V', saved.PushToTalk);
         Assert.Equal("mic", saved.Microphone);
         Assert.Equal(TalkKey.Mouse4, saved.DictationKey);
-        var personal = saved with { SelfVoiceEnabled = true, TeamVoiceEnabled = false };
-        Assert.Equal(personal, JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(personal)));
+        string json = JsonSerializer.Serialize(saved);
+        Assert.DoesNotContain("SelfVoiceEnabled", json);
+        Assert.DoesNotContain("PushToTalk", json);
+        Assert.Equal(saved, JsonSerializer.Deserialize<Options>(json));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LegacyTalkKeyCanBeReusedForExplicitDictation(bool japan)
+    {
+        var settings = JsonSerializer.Deserialize<Options>(
+            """{"SelfVoiceEnabled":true,"PushToTalk":86,"DictationEnabled":true,"DictationKey":86,"Microphone":"mic"}""")!;
+        settings.JapanMode = japan;
+        Assert.Null(AudioChoice.Validate(settings, [new AudioChoice("mic", "test")]));
+        bool down = false;
+        var keys = new MicrophoneKeys(settings, key => key == 'V' && down);
+        Assert.Null(keys.Next());
+        down = true;
+        Assert.Equal(Source.Dictation, keys.Next());
+        down = false;
+        Assert.Equal(Permit.Released, keys.Check());
     }
 
     [Theory]
@@ -149,29 +163,29 @@ public partial class VoiceTests
     [InlineData(true, false, true)]
     [InlineData(true, true, false)]
     [InlineData(true, true, true)]
-    public void CablePersonalVoiceAndDictationRouteIndependently(bool team, bool self, bool dictation)
+    public void LegacySelfVoiceDoesNotAffectCableOrDictation(bool team, bool self, bool dictation)
     {
         var mic = new AudioChoice("mic", "test");
         var cable = new AudioChoice("cable", "test", true);
-        var options = new Options
+        var legacy = JsonSerializer.Serialize(new { SelfVoiceEnabled = self, PushToTalk = 86 });
+        var options = JsonSerializer.Deserialize<Options>(legacy)! with
         {
-            TextEnabled = false, TeamVoiceEnabled = team, SelfVoiceEnabled = self, DictationEnabled = dictation,
-            PushToTalk = 'V', Microphone = mic.Id, TeamInput = cable.Id
+            TextEnabled = false, TeamVoiceEnabled = team, DictationEnabled = dictation,
+            Microphone = mic.Id, TeamInput = cable.Id
         };
         Assert.Null(AudioChoice.Validate(options, [mic, cable]));
         Assert.Equal(team, AudioChoice.Validate(options, [mic]) != null);
-        Assert.Equal(self || dictation, AudioChoice.Validate(options, [cable]) != null);
-        Assert.Equal(self, AudioChoice.Validate(options with { PushToTalk = 0 }, [mic, cable]) != null);
+        Assert.Equal(dictation, AudioChoice.Validate(options, [cable]) != null);
         var live = new LiveSession(options, new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default);
         Assert.Equal(team, live.ReadsCable);
-        Assert.Equal(self || dictation, live.ReadsMicrophone);
-        Assert.Equal(team || self || dictation, live.ReadsVoice);
+        Assert.Equal(dictation, live.ReadsMicrophone);
+        Assert.Equal(team || dictation, live.ReadsVoice);
         Assert.False(live.ReadsChat);
         int down = 0;
         var keys = new MicrophoneKeys(options, key => down == key);
         Assert.Null(keys.Next());
         down = 'V';
-        Assert.Equal(self ? Source.Voice : (Source?)null, keys.Next());
+        Assert.Null(keys.Next());
         down = 0;
         Assert.Null(keys.Next());
         down = TalkKey.Mouse4;
@@ -181,7 +195,7 @@ public partial class VoiceTests
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public async Task VoiceSessionRunsWithoutPixelsWhenOcrIsDisabledOrUnavailable(bool team, bool self)
+    public async Task VoiceSessionRunsWithoutPixelsWhenOcrIsDisabledOrUnavailable(bool team, bool dictation)
     {
         foreach (var text in new[] { false, true })
         {
@@ -189,7 +203,7 @@ public partial class VoiceTests
             int ocr = 0, warnings = 0, polls = 0;
             var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var session = new LiveSession(new Options
-                { TextEnabled = text, TeamVoiceEnabled = team, SelfVoiceEnabled = self, PushToTalk = 'V' },
+                { TextEnabled = text, TeamVoiceEnabled = team, DictationEnabled = dictation },
                 new ModelServices(""), _ => Assert.Fail(), _ => { }, _ => warnings++, stop.Token)
             {
                 CreateOcr = () => { ocr++; throw new InvalidOperationException(); },
@@ -362,7 +376,7 @@ public partial class VoiceTests
     }
 
     [Fact]
-    public async Task BothVoiceLanesTranslateEnglishAndMixedSpeechAndShowOtherTranscriptsOnce()
+    public async Task TeamVoiceTranslatesEnglishAndMixedSpeechAndShowsOtherTranscriptsOnce()
     {
         string[] words = ["中路两个", "先别走", "了解です", "120", "wait，先别走", "別 peek", "Two mid",
             "Don't rotate", "", "……", "[BLANK_AUDIO]", "［背景音乐］", "<|nospeech|>"];
@@ -388,20 +402,19 @@ public partial class VoiceTests
             return Task.FromResult(Transcript(words[calls++]));
         }));
         var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default);
-        for (int i = 0; i < words.Length; i++) await t.VoiceAsync(clip, i % 2 == 1);
+        for (int i = 0; i < words.Length; i++) await t.VoiceAsync(clip);
         Assert.Equal(words.Length, calls);
         Assert.Equal(words.Length + 4, t.Stats.Calls);
         Assert.Equal(new[]
         {
-            Lexicon.Prompt("wait，先别走", context: ["先别走", "了解です", "120"], dedicatedMt: true),
-            Lexicon.Prompt("別 peek", context: ["了解です", "120", "wait，先别走 => 模拟译文 1"], dedicatedMt: true),
-            Lexicon.Prompt("Two mid", context: ["120", "wait，先别走 => 模拟译文 1", "別 peek => 模拟译文 2"], dedicatedMt: true),
-            Lexicon.Prompt("Don't rotate", context: ["wait，先别走 => 模拟译文 1", "別 peek => 模拟译文 2", "Two mid => 模拟译文 3"], dedicatedMt: true)
+            Lexicon.Prompt("wait，先别走", dedicatedMt: true),
+            Lexicon.Prompt("別 peek", dedicatedMt: true),
+            Lexicon.Prompt("Two mid", dedicatedMt: true),
+            Lexicon.Prompt("Don't rotate", dedicatedMt: true)
         }, mtPrompts);
         Assert.Equal(words.Take(4).Concat(["模拟译文 1", "模拟译文 2", "模拟译文 3", "模拟译文 4"]), messages.Select(m => m.Chinese));
         Assert.Equal(words.Take(8), messages.Select(m => m.Original));
-        Assert.Equal(new[] { "队友", "我", "队友", "我", "队友", "我", "队友", "我" },
-            messages.Select(m => m.Speaker));
+        Assert.All(messages, m => Assert.Equal("队友", m.Speaker));
         Assert.All(messages.Take(4), m =>
         {
             Assert.True(m.OriginalOnly);

@@ -6,13 +6,34 @@ namespace Wayu.Tests;
 public class GlobalTests
 {
     [Fact]
+    public void FirstRunMatchesRecommendedDefaultsWithoutSharingLocalSettings()
+    {
+        var options = Options.Load(System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"), "settings.json"));
+        Assert.Equal(ModelAccounts.Defaults(), options.Services);
+        Assert.Equal("deepseek-flash", options.Services!.Translation.Model);
+        Assert.Equal("qwen-audio-3.1-asr-flash", options.Services.Speech.Model);
+        Assert.True(options.ReadsChat && options.TeamVoiceEnabled && options.DictationEnabled);
+        Assert.True(options.Locked && options.HistoryEnabled);
+        Assert.Equal(18, options.Font);
+        Assert.Equal("#808080", options.CaptionBackground);
+        Assert.Equal(15, options.BackgroundOpacity);
+        Assert.Null(options.Chat);
+        Assert.Empty(options.ChatDisplay);
+        Assert.Empty(options.ChatNickname);
+        Assert.Empty(options.TeamInput);
+        Assert.Empty(options.Microphone);
+        Assert.Equal(new Region(54, 1063, 556, 310), options.ChatArea(2560, 1440));
+        Assert.False((options with { JapanMode = true }).ReadsChat);
+    }
+
+    [Fact]
     public void ManualSelectionStaysOnItsDisplayAndResetRestoresPrimaryPreset()
     {
         var options = JsonSerializer.Deserialize<Options>("{}")!;
         Assert.Equal(0x72, options.PauseKey);
         Assert.Equal(0x73, options.AreaKey);
         var screen = new CaptureScreen("two", -2560, -400, 2560, 1440);
-        Assert.Equal(new Region(0, 1104, 556, 336), screen.Resolve(options));
+        Assert.Equal(new Region(54, 1063, 556, 310), screen.Resolve(options));
         var box = new Region(120, 120, 420, 220);
         options.Apply(box, screen.Width, screen.Height, screen.Device);
         options.PauseKey = 0;
@@ -33,7 +54,6 @@ public class GlobalTests
         const int chord = 0x100 | 'P';
         var options = new Options { PauseKey = chord };
         Assert.Empty(PauseShortcut.Conflict(options));
-        Assert.Contains("开麦", PauseShortcut.Conflict(options with { PushToTalk = 0xA3 }));
         Assert.Contains("中译英", PauseShortcut.Conflict(options with { DictationKey = 'P' }));
         Assert.Contains("回看", PauseShortcut.Conflict(options with { HistoryKey = 0xA2 }));
         Assert.Empty(PauseShortcut.Conflict(options with { HistoryKey = 0xA2, HistoryEnabled = false }));

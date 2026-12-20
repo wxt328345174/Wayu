@@ -13,7 +13,7 @@ public sealed class HubException(string message, int? status = null) : Exception
 
 // Optional language and context hints passed only on protocols that support them.
 internal sealed record SpeechHints(string? Language = null, string? Context = null,
-    IReadOnlyDictionary<string, int>? Vocabulary = null);
+    IReadOnlyDictionary<string, int>? Vocabulary = null, string[]? Languages = null);
 
 // A session owns this immutable pair. The speech client is absent in text-only sessions.
 public sealed class ModelServices
@@ -63,6 +63,8 @@ internal sealed class ModelClient
     }) { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
 
     ModelEndpoint Target => endpoint ?? throw new HubException($"请在「模型配置」中设置{(voice ? "语音识别" : "翻译")}服务。");
+    internal bool UsesSpeechHints => endpoint?.Profile.Protocol == "qwen";
+    internal bool UsesWeightedHotwords => endpoint?.IsBailianAudioAsr == true;
     ModelProfile Profile => Target.Profile;
     public bool Voice => voice;
     public bool Configured => endpoint != null && key.Length != 0;
@@ -125,25 +127,25 @@ internal sealed class ModelClient
 
     public async Task<string> TranslateAsync(string text, CancellationToken ct, bool toEnglish = false,
         string? englishPrompt = null, string termStyle = Lexicon.TermStyleOfficial,
-        IReadOnlyList<string>? context = null)
+        TranslationPlan? plan = null, Source source = Source.Voice)
     {
         if (Voice) throw new InvalidOperationException();
         bool qwenMt = Profile.Provider == "bailian" && Lexicon.IsQwenMt(Profile.Model);
+        plan ??= new();
+        if (toEnglish) source = Source.Dictation;
+        bool outgoing = source == Source.Dictation;
+        var (prompt, hits) = plan.Compose(text, source, termStyle, englishPrompt, Lexicon.IsDedicatedMt(Profile.Model), qwenMt);
         Dictionary<string, object> body;
         if (qwenMt)
         {
             var options = new Dictionary<string, object>
             {
-                ["source_lang"] = toEnglish ? "Chinese" : "English",
-                ["target_lang"] = toEnglish ? "English" : "Chinese",
-                ["domains"] = Lexicon.QwenMtDomain(toEnglish, termStyle, englishPrompt, context)
+                ["source_lang"] = outgoing ? "Chinese" : plan.Japan || text.Any(c => c is >= '\u3400' and <= '\u9fff') ? "auto" : "English",
+                ["target_lang"] = !outgoing ? "Chinese" : plan.Japan ? "Japanese" : "English",
+                ["domains"] = prompt
             };
-            if (!toEnglish || englishPrompt == null)
-            {
-                var hits = toEnglish ? Lexicon.MatchToEnglish(text) : Lexicon.MatchToChinese(text, termStyle);
-                if (hits.Count > 0)
-                    options["terms"] = hits.Select(h => new { source = h.Source, target = h.Target }).ToArray();
-            }
+            if (hits.Count > 0)
+                options["terms"] = hits.Select(h => new { source = h.Source, target = h.Target }).ToArray();
             body = new Dictionary<string, object>
             {
                 ["model"] = Profile.Model,
@@ -153,10 +155,6 @@ internal sealed class ModelClient
         }
         else
         {
-            bool dedicatedMt = Lexicon.IsDedicatedMt(Profile.Model);
-            var prompt = toEnglish
-                ? Lexicon.EnglishPrompt(text, englishPrompt, context, dedicatedMt)
-                : Lexicon.Prompt(text, termStyle, context, dedicatedMt);
             body = new Dictionary<string, object>
             {
                 ["model"] = Profile.Model, ["messages"] = new[] { new { role = "user", content = prompt } }
@@ -171,11 +169,9 @@ internal sealed class ModelClient
         string? content = ChatText(data.RootElement);
         if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。");
         if (string.IsNullOrWhiteSpace(content) || content.Length > 500) throw new HubException("翻译结果为空或过长。");
-        string result = Regex.Replace(content.Trim(), @"\s+", " ");
-        if (toEnglish && (result.StartsWith('/') || result.Any(char.IsControl) ||
-            Language.Classify(result, Source.Voice) != ActionKind.Translate))
-            throw new HubException("没有得到完整的英文译文，未复制。");
-        return result;
+        if (outgoing && !TranslationPlan.ValidDictation(content, text, plan.Japan))
+            throw new HubException(plan.Japan ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。");
+        return Regex.Replace(content.Trim(), @"\s+", " ");
     }
 
     static string? BailianAudioText(JsonElement root)
@@ -214,28 +210,34 @@ internal sealed class ModelClient
         if (Target.IsBailianAudioAsr)
         {
             var audio = new { type = "input_audio", input_audio = new { data = "data:audio/wav;base64," + Convert.ToBase64String(wav) } };
-            var parameters = new Dictionary<string, object> { ["format"] = "wav", ["sample_rate"] = 16000 };
+            var parameters = new Dictionary<string, object> { ["format"] = "wav", ["sample_rate"] = "16000" };
+            var input = new List<object>(2);
             if (hints != null)
             {
-                parameters["enable_itn"] = true;
-                if (!string.IsNullOrWhiteSpace(hints.Language))
-                    parameters["language"] = hints.Language;
+                // Static domain reference only. No preceding utterances or synthetic assistant turns.
+                if (!string.IsNullOrWhiteSpace(hints.Context))
+                    input.Add(new { role = "user", content = new[] {
+                        new { type = "input_text", text = TranslationPlan.Limit(hints.Context, TranslationPlan.MaxWeightedContext) } } });
+                if (hints.Languages is { Length: > 0 })
+                    parameters["language_hints"] = hints.Languages;
+                else if (!string.IsNullOrWhiteSpace(hints.Language))
+                    parameters["language_hints"] = new[] { hints.Language };
                 if (hints.Vocabulary is { Count: > 0 })
                     parameters["vocabulary"] = hints.Vocabulary;
             }
-            return JsonContent.Create(new
-            {
-                model = Profile.Model,
-                input = new { messages = new[] { new { role = "user", content = new[] { audio } } } },
-                parameters
-            });
+            input.Add(new { role = "user", content = new[] { audio } });
+            return JsonContent.Create(new { model = Profile.Model, input = new { messages = input }, parameters });
         }
         var qwenAudio = new { type = "input_audio", input_audio = new { data = "data:audio/wav;base64," + Convert.ToBase64String(wav) } };
         if (hints == null)
             return JsonContent.Create(new { model = Profile.Model, messages = new[] { new { role = "user", content = new[] { qwenAudio } } } });
         var messages = new List<object>(2);
-        if (!string.IsNullOrWhiteSpace(hints.Context))
-            messages.Add(new { role = "system", content = new[] { new { type = "text", text = hints.Context } } });
+        // Qwen3 accepts a single text reference, not weighted vocabulary.
+        string reference = hints.Context ?? "";
+        if (hints.Vocabulary is { Count: > 0 })
+            reference = (reference + "\n" + string.Join("、", hints.Vocabulary.Keys)).Trim();
+        if (reference.Length > 0)
+            messages.Add(new { role = "system", content = new[] { new { type = "text", text = reference } } });
         messages.Add(new { role = "user", content = new[] { qwenAudio } });
         var asrOptions = new Dictionary<string, object> { ["enable_itn"] = true };
         if (!string.IsNullOrWhiteSpace(hints.Language))

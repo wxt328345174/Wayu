@@ -22,7 +22,6 @@
                     <TextBlock Name="Icon" FontFamily="{StaticResource Symbols}" FontSize="14" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
                 </Border>
                 <TextBlock Name="Title" Style="{StaticResource Label}" Margin="0,0,10,0"/>
-                <TextBlock Name="Summary" Style="{StaticResource Note}" FontSize="12"/>
             </DockPanel>
             <StackPanel Name="Fields">
                 <Grid>

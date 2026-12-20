@@ -1,0 +1,122 @@
+<UserControl x:Class="Wayu.TermPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid>
+    <Border Name="Browser" Style="{StaticResource Card}" Padding="14,12">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,12">
+          <Button DockPanel.Dock="Right" Name="Add" Content="添加术语" Style="{StaticResource Primary}" Click="AddClick" Margin="10,0,0,0"/>
+          <ComboBox DockPanel.Dock="Right" Name="Scope" Width="106" SelectedIndex="0" Margin="8,0,0,0" SelectionChanged="Filter" AutomationProperties.Name="模式筛选">
+            <ComboBoxItem Content="全部模式"/><ComboBoxItem Content="港服"/><ComboBoxItem Content="日服"/>
+          </ComboBox>
+          <ComboBox DockPanel.Dock="Right" Name="Category" Width="116" Margin="8,0,0,0" SelectionChanged="Filter" AutomationProperties.Name="分类筛选"/>
+          <ComboBox DockPanel.Dock="Right" Name="Origin" Width="106" SelectedIndex="0" Margin="8,0,0,0" SelectionChanged="Filter" AutomationProperties.Name="来源筛选">
+            <ComboBoxItem Content="全部术语"/><ComboBoxItem Content="自定义"/><ComboBoxItem Content="内置"/><ComboBoxItem Content="已禁用"/>
+          </ComboBox>
+          <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Text="搜索" Margin="0,0,8,0" Foreground="{StaticResource InkSecondary}"/>
+          <TextBox Name="Search" TextChanged="Filter" AutomationProperties.Name="搜索中英日名称或别名" ToolTip="搜索中文、英文、日文或别名"/>
+        </DockPanel>
+        <Border Grid.Row="1" Background="{StaticResource SurfaceSubtle}" CornerRadius="5" Padding="12,8,28,8">
+          <Grid TextBlock.Foreground="{StaticResource Muted}" TextBlock.FontSize="12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="86"/><ColumnDefinition Width="82"/><ColumnDefinition Width="76"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="中文"/><TextBlock Grid.Column="1" Text="英文"/><TextBlock Grid.Column="2" Text="日文"/>
+            <TextBlock Grid.Column="3" Text="分类"/><TextBlock Grid.Column="4" Text="模式"/><TextBlock Grid.Column="5" Text="来源"/>
+          </Grid>
+        </Border>
+        <ListBox Grid.Row="2" Name="Rows" BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
+                 VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="游戏术语">
+          <ListBox.ItemContainerStyle>
+            <Style TargetType="ListBoxItem">
+              <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+              <Setter Property="Padding" Value="0"/>
+            </Style>
+          </ListBox.ItemContainerStyle>
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Border BorderBrush="{StaticResource LineSubtle}" BorderThickness="0,0,0,1" Padding="10,5">
+                <Grid TextBlock.FontSize="13" TextBlock.Foreground="{StaticResource Ink}" ToolTip="{Binding Tip}">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="86"/><ColumnDefinition Width="82"/><ColumnDefinition Width="76"/>
+                  </Grid.ColumnDefinitions>
+                  <Grid.Resources>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="VerticalAlignment" Value="Center"/>
+                      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                      <Setter Property="Margin" Value="0,0,6,0"/>
+                    </Style>
+                  </Grid.Resources>
+                  <TextBlock Text="{Binding Term.Chinese}"/><TextBlock Grid.Column="1" Text="{Binding Term.English}"/>
+                  <TextBlock Grid.Column="2" Text="{Binding Term.Japanese}"/>
+                  <TextBlock Grid.Column="3" Text="{Binding Term.Category}" Foreground="{StaticResource Muted}"/>
+                  <TextBlock Grid.Column="4" Text="{Binding Mode}" Foreground="{StaticResource Muted}"/>
+                  <DockPanel Grid.Column="5">
+                    <Button DockPanel.Dock="Right" Content="编辑" Click="EditClick" Foreground="{StaticResource AccentInk}" Style="{StaticResource SubtleButton}" MinHeight="26" Padding="3,2" FontSize="12"/>
+                    <TextBlock Text="{Binding Status}" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="0"/>
+                  </DockPanel>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <DockPanel Grid.Row="3" Margin="0,10,0,0">
+          <Button DockPanel.Dock="Right" Content="恢复全部默认" Click="ResetAll" Margin="8,0,0,0"/>
+          <Button DockPanel.Dock="Right" Content="导出个人词库" Click="Export" Margin="8,0,0,0"/>
+          <Button DockPanel.Dock="Right" Content="导入词库" Click="Import" Margin="8,0,0,0"/>
+          <TextBlock Name="Count" Style="{StaticResource Note}" VerticalAlignment="Center"/>
+        </DockPanel>
+      </Grid>
+    </Border>
+    <Border Name="Editor" Style="{StaticResource Card}" Visibility="Collapsed" Padding="18,12">
+      <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,10">
+          <CheckBox Name="Enabled" Content="启用" DockPanel.Dock="Right"/>
+          <TextBlock Name="Heading" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="0,0,14,0">
+            <DockPanel>
+              <TextBlock Text="分类" Width="78" VerticalAlignment="Center"/>
+              <ComboBox Name="Kind" Width="152" HorizontalAlignment="Left" AutomationProperties.Name="术语分类"/>
+              <CheckBox Name="HK" Content="港服" Margin="32,0,18,0"/>
+              <CheckBox Name="JP" Content="日服"/>
+            </DockPanel>
+            <Grid Margin="0,7">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="78"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+              <TextBlock Grid.Column="1" Text="名称" Style="{StaticResource Note}"/>
+              <TextBlock Grid.Column="2" Text="别名（多个用顿号分隔）" Style="{StaticResource Note}"/>
+              <TextBlock Grid.Row="1" Text="中文" VerticalAlignment="Center"/>
+              <TextBox Grid.Row="1" Grid.Column="1" Name="Zh" Margin="0,6,12,0" MaxLength="64" AutomationProperties.Name="中文名称"/>
+              <TextBox Grid.Row="1" Grid.Column="2" Name="ZhAlt" Margin="0,6,0,0" MaxLength="240" AutomationProperties.Name="中文别名"/>
+              <TextBlock Grid.Row="2" Text="英文" VerticalAlignment="Center"/>
+              <TextBox Grid.Row="2" Grid.Column="1" Name="En" Margin="0,6,12,0" MaxLength="64" AutomationProperties.Name="英文名称"/>
+              <TextBox Grid.Row="2" Grid.Column="2" Name="EnAlt" Margin="0,6,0,0" MaxLength="240" AutomationProperties.Name="英文别名"/>
+              <TextBlock Grid.Row="3" Text="日文" VerticalAlignment="Center"/>
+              <TextBox Grid.Row="3" Grid.Column="1" Name="Ja" Margin="0,6,12,0" MaxLength="64" AutomationProperties.Name="日文名称"/>
+              <TextBox Grid.Row="3" Grid.Column="2" Name="JaAlt" Margin="0,6,0,0" MaxLength="240" AutomationProperties.Name="日文别名"/>
+            </Grid>
+            <WrapPanel>
+              <CheckBox Name="Incoming" Content="外语译中" Margin="0,0,20,0"/>
+              <CheckBox Name="Outgoing" Content="中文译外语" Margin="0,0,20,0"/>
+              <CheckBox Name="Hotword" Content="识别热词" ToolTip="启用后随录音发送给支持热词的语音服务。"/>
+            </WrapPanel>
+            <TextBlock Style="{StaticResource Note}" Margin="0,4,0,0" Text="中文必填，港服需填英文，中译日需填日文。按键翻译不匹配单个汉字。"/>
+          </StackPanel>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,10,0,0">
+          <Button Name="Save" Content="保存" Style="{StaticResource Primary}" DockPanel.Dock="Right" Click="SaveClick" Margin="8,0,0,0"/>
+          <Button Name="Cancel" Content="取消" DockPanel.Dock="Right" Click="CancelClick" Margin="8,0,0,0"/>
+          <Button Name="Remove" DockPanel.Dock="Left" Click="RemoveClick" Margin="0,0,12,0"/>
+          <TextBlock Name="Warning" Style="{StaticResource Note}" Foreground="{StaticResource ErrorInk}" VerticalAlignment="Center"/>
+        </DockPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

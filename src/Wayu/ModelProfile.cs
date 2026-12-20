@@ -57,7 +57,7 @@ internal static partial class Providers
         ["hy-mt3-pro", "hy4-flash", "hy-mt3-lite"], [HyAsr], AudioProtocol: "hy");
     public static readonly Provider DeepSeek = new("deepseek", "DeepSeek", "https://api.deepseek.com",
         ["deepseek-flash", "deepseek-v4-pro"], [DeepSeekAsr], AudioProtocol: "deepseek-asr");
-    public static readonly Provider[] All = [Bailian, Tencent, DeepSeek];
+    public static readonly Provider[] All = [Bailian, DeepSeek, Tencent];
 
     public static Provider? Find(string id, bool voice) => All.FirstOrDefault(p => p.Id == id && (!voice || p.Audio != null));
     public static readonly Dictionary<string, string> Protocols = new()
@@ -147,7 +147,7 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
 
     public static ModelEndpoint Resolve(ModelProfile profile, bool voice, bool requireModel = true)
     {
-        var provider = Providers.Find(profile.Provider, voice) ?? throw new HubException("请选择阿里云百炼、腾讯云 TokenHub 或 DeepSeek。");
+        var provider = Providers.Find(profile.Provider, voice) ?? throw new HubException("请选择阿里云百炼、DeepSeek 或腾讯云 TokenHub。");
         if (profile.Protocol == null || !Routes.TryGetValue(profile.Protocol, out var route) ||
             Providers.VoiceProtocol(profile.Protocol) != voice ||
             profile.Protocol != (voice ? provider.AudioProtocol : provider.TextProtocol))

@@ -113,11 +113,11 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "reason" => value is "no_source" or "missing_key" or "voice_route"
                 or "queue_full" or "timeout" or "canceled" or "released" or "invalid" or "device" or "error"
                 or "empty" or "too_long" or "unsupported" or "mixed" or "chinese" or "no_words" or "gap" or "no_chinese"
-                or "held" or "conflict" or "too_short" or "initialize_failed" or "target_missing" or "target_closed"
+                or "held" or "initialize_failed" or "target_missing" or "target_closed"
                 or "size_changed" or "frame_failed" or "access_lost" or "device_lost" or "cursor_disable_failed" or "no_first_frame"
                 or "listen_disabled" or "listen_target_missing" or "listen_loopback" or "default_render_cable" or "listen_target_mismatch"
                 or "mic_access_denied" or "cable_render_missing" or "audio_muted" or "mic_unavailable",
-            "enabled" or "text" or "teamVoice" or "selfVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
+            "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
                 or "detailed" or "microphone" or "duplicate" or "dictation" or "expanded" or "raw" or "self" or "locked"
                 => value is "True" or "False",
             "voice" => value is "True" or "False" || !value.ContainsAnyExceptInRange('0', '9'),

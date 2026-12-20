@@ -7,72 +7,43 @@ public record Metrics(int Calls, int AudioMs, int Dropped, long LastAsrMs, long 
 public sealed class Translator(ModelServices services, Action<Message> display, Action<string> error, CancellationToken session)
 {
     internal LogScope Log { get; set; }
+    internal TranslationPlan Plan { get; init; } = new();
     internal string? EnglishPrompt { get; init; }
     internal string TeamVoiceLanguage { get; init; } = Lexicon.LanguageAuto;
     internal string TermStyle { get; init; } = Lexicon.TermStyleOfficial;
-    const long ContextTtlMs = 30_000;
-    const int MaxContextEntries = 3;
+    // Both lists are fixed for the session. Build only the ones the client sends.
+    SpeechHints? teamHints, dictationHints;
+    SpeechHints? HintsFor(ModelClient speech, bool dictate)
+    {
+        if (!speech.UsesSpeechHints) return null;
+        ref var hints = ref (dictate ? ref dictationHints : ref teamHints);
+        return LazyInitializer.EnsureInitialized(ref hints, () =>
+            Plan.Speech(dictate, TeamVoiceLanguage, speech.UsesWeightedHotwords));
+    }
+
     readonly SemaphoreSlim parallel = new(4);
     readonly Dictionary<string, string> cache = new(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<string, string> englishCache = new(StringComparer.Ordinal);
-    readonly List<(long At, string Original, string? Translation)> recentContext = [];
+    readonly Dictionary<string, string> outgoingCache = new(StringComparer.Ordinal);
     long id, asrMs, mtMs, queueMs;
     int asrCalls, mtCalls, audioMs, failed, overflow, pending, ignored, canceled, ready;
     public Metrics Stats => new(asrCalls + mtCalls, audioMs, failed + overflow, asrMs, mtMs, queueMs);
     internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Volatile.Read(ref pending)}";
-    string[] SnapshotRecentTranscripts(long now, int max = 2)
-    {
-        lock (recentContext)
-        {
-            recentContext.RemoveAll(item => now - item.At > ContextTtlMs);
-            return [.. recentContext.TakeLast(max).Select(item => item.Original)];
-        }
-    }
 
-    string[] SnapshotRecentContext(long now, int max = MaxContextEntries)
-    {
-        lock (recentContext)
-        {
-            recentContext.RemoveAll(item => now - item.At > ContextTtlMs);
-            return [.. recentContext.TakeLast(max).Select(item =>
-                string.IsNullOrEmpty(item.Translation) || string.Equals(item.Original, item.Translation, StringComparison.Ordinal)
-                    ? item.Original
-                    : $"{item.Original} => {item.Translation}")];
-        }
-    }
-
-    // Never persist whispers, excluded channels, speaker nicknames, or outgoing dictation into context.
-    void RecordContext(Source source, string? channel, string original, string? translation, long now)
-    {
-        if (source == Source.Dictation || string.IsNullOrWhiteSpace(original)) return;
-        if (source == Source.Chat)
-        {
-            string normalizedChannel = ChatLine.NormalizeChannel(channel ?? "");
-            if (normalizedChannel is "密语" || ChatParser.IsExcluded(normalizedChannel)) return;
-        }
-        lock (recentContext)
-        {
-            recentContext.RemoveAll(item => now - item.At > ContextTtlMs);
-            recentContext.Add((now, original, translation));
-            while (recentContext.Count > MaxContextEntries) recentContext.RemoveAt(0);
-        }
-    }
-
-    public Task ChatAsync(ChatLine line, long at, int scan = 0) => !line.Eligible ? Task.CompletedTask :
+    public Task ChatAsync(ChatLine line, long at, int scan = 0) => Plan.Japan || !line.Eligible ? Task.CompletedTask :
         RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam);
-    public Task VoiceAsync(Clip clip, bool own = false) =>
-        RunAsync(Source.Voice, own ? "我" : "队友", "", clip, clip.Start, own: own);
+    public Task VoiceAsync(Clip clip) =>
+        RunAsync(Source.Voice, "队友", "", clip, clip.Start);
     internal Task DictateAsync(Clip clip, DictationRequest request) =>
-        RunAsync(Source.Dictation, "我", "", clip, clip.Start, own: true, dictation: request);
+        RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request);
 
-    async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0, bool own = false,
+    async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0,
         DictationRequest? dictation = null, string? channel = null, bool teamColor = false)
     {
         if (session.IsCancellationRequested || dictation is { Current: false }) return;
         var ct = dictation?.Token ?? session;
         long serial = Interlocked.Increment(ref id);
         string trace = $"msg={serial} source={source}";
-        trace += source == Source.Chat ? $" scan={scan}" : $" input={(own ? "microphone" : "cable")}";
+        trace += source == Source.Chat ? $" scan={scan}" : $" input={(dictation != null ? "microphone" : "cable")}";
         int depth = Interlocked.Increment(ref pending);
         if (depth > 16)
         {
@@ -101,17 +72,9 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 var timer = Stopwatch.StartNew();
                 Interlocked.Increment(ref asrCalls);
                 Interlocked.Add(ref audioMs, clip.DurationMs);
-                SpeechHints hints;
-                if (dictation != null)
-                {
-                    hints = new("zh", Lexicon.AsrContext("zh"), Lexicon.AsrVocabulary("zh"));
-                }
-                else
-                {
-                    string? lang = Lexicon.NormalizeTeamLanguage(TeamVoiceLanguage) == Lexicon.LanguageEnglish ? "en" : null;
-                    hints = new(lang, Lexicon.AsrContext(lang, SnapshotRecentTranscripts(Environment.TickCount64)), Lexicon.AsrVocabulary(lang));
-                }
-                body = await (services.Speech ?? throw new HubException("请先配置语音识别。")).RecognizeAsync(clip.Wav, ct, hints);
+                var speech = services.Speech ?? throw new HubException("请先配置语音识别。");
+                var hints = HintsFor(speech, dictation != null);
+                body = await speech.RecognizeAsync(clip.Wav, ct, hints);
                 Interlocked.Exchange(ref asrMs, timer.ElapsedMilliseconds);
                 Log.Info("asr.ok", $"{trace} ms={timer.ElapsedMilliseconds}", LogEntry.FormatContent(original: body));
                 dictation?.CheckCurrent();
@@ -125,7 +88,7 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 if (dictation != null) error("未识别到有效短句，未复制。");
                 return;
             }
-            var action = source == Source.Voice ? Language.ClassifyVoiceCaption(body, out var reason) :
+            var action = source == Source.Voice ? Language.ClassifyVoiceCaption(body, out var reason, Plan) :
                 Language.Classify(body, source, out reason);
             if (action == ActionKind.Ignore)
             {
@@ -143,14 +106,10 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
             }
             else
             {
-                var mtContext = dictation != null ? null : SnapshotRecentContext(Environment.TickCount64);
-                bool bypassCache = dictation == null && mtContext is { Length: > 0 } && Lexicon.NeedsContextRefresh(body);
+                string cacheKey = Plan.Rules.ChatPrompt == Plan.Rules.VoicePrompt ? body : source + "\n" + body;
                 route = "cache";
-                var translations = dictation != null ? englishCache : cache;
-                if (!bypassCache)
-                    lock (translations) translations.TryGetValue(body, out translation);
-                else
-                    translation = null;
+                var translations = dictation != null ? outgoingCache : cache;
+                lock (translations) translations.TryGetValue(cacheKey, out translation);
                 if (translation == null)
                 {
                     stage = "missing_key";
@@ -161,15 +120,13 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                     var timer = Stopwatch.StartNew();
                     Interlocked.Increment(ref mtCalls);
                     translation = await services.Translation.TranslateAsync(body, ct,
-                        toEnglish: dictation != null,
+                        plan: Plan, source: source,
                         englishPrompt: EnglishPrompt,
-                        termStyle: TermStyle,
-                        context: mtContext);
+                        termStyle: TermStyle);
                     Interlocked.Exchange(ref mtMs, timer.ElapsedMilliseconds);
                     Log.Info("translation.ok", $"{trace} ms={timer.ElapsedMilliseconds}", LogEntry.FormatContent(translation: translation));
                     dictation?.CheckCurrent();
-                    if (!bypassCache)
-                        lock (translations) { if (translations.Count >= 200) translations.Clear(); translations[body] = translation; }
+                    lock (translations) { if (translations.Count >= 200) translations.Clear(); translations[cacheKey] = translation; }
                 }
             }
             session.ThrowIfCancellationRequested();
@@ -186,7 +143,6 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 else Log.Warn("clipboard.skipped", $"{trace} copy={copy}");
             }
             stage = "dispatch";
-            RecordContext(source, channel, body, action == ActionKind.ShowOriginal ? null : translation, Environment.TickCount64);
             Interlocked.Increment(ref ready);
             string readyContent = action == ActionKind.ShowOriginal
                 ? LogEntry.FormatContent(original: body)
@@ -197,6 +153,7 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 Channel = channel,
                 TeamColor = teamColor,
                 Copy = copy,
+                JapaneseOutput = Plan.Japan && dictation != null,
                 OriginalOnly = action == ActionKind.ShowOriginal
             });
         }

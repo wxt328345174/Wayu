@@ -32,11 +32,10 @@ internal sealed class PauseShortcut(Func<int, int, int, bool> register, Action<i
     {
         if (key == 0) return "";
         bool Matches(int other) => other == (key & 255) || (key & Chord) != 0 && other is 0xA2 or 0xA3;
-        if (Matches(options.PushToTalk)) return "与开麦键冲突";
-        if (Matches(options.DictationKey)) return "与中译英键冲突";
+        if (Matches(options.DictationKey)) return $"与{options.DictationLabel}键冲突";
         if (options.HistoryEnabled && Matches(options.HistoryKey)) return "与回看键冲突";
         if (Matches(options.LockKey)) return "与锁定键冲突";
-        if (isArea ? options.PauseKey != 0 && options.PauseKey == key : options.AreaKey != 0 && options.AreaKey == key)
+        if (isArea ? options.PauseKey != 0 && options.PauseKey == key : !options.JapanMode && options.AreaKey != 0 && options.AreaKey == key)
             return isArea ? "与启停键冲突" : "与框选键冲突";
         return "";
     }

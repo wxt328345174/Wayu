@@ -52,9 +52,12 @@ public sealed class CaptionBoard : Border
         TextTrimming = TextTrimming.CharacterEllipsis,
         FontFamily = CaptionFont
     };
-    public static Caption[] Sample()
+    public static Caption[] Sample(bool japan = false)
     {
-        Message[] sample = [
+        Message[] sample = japan ? [
+            new(1, 1, Source.Voice, "队友", "Aメインに二人", "A大两个"),
+            new(2, 2, Source.Voice, "队友", "ジェット one HP", "捷风一滴血"),
+            new(3, 3, Source.Voice, "队友", "裏取り注意", "小心绕后")] : [
             new(1, 1, Source.Chat, "聖祈", "Wait for me", "等我一下") { Channel = "队伍" },
             new(2, 2, Source.Voice, "蘇法", "Two mid, one B", "中路两个，B 点一个"),
             new(3, 3, Source.Chat, "我", "Watch flank", "小心绕后") { Channel = "队伍" }];
@@ -80,7 +83,7 @@ public sealed class CaptionBoard : Border
         {
             string note = copy switch
             {
-                CopyResult.Copied => "英文已复制",
+                CopyResult.Copied => rows[^1].Message.JapaneseOutput ? "日文已复制" : "英文已复制",
                 CopyResult.Changed => "未复制 · 已保留新的剪贴板内容",
                 CopyResult.Busy => "未复制 · 剪贴板被占用",
                 _ => "未复制 · 剪贴板不可用"
@@ -128,7 +131,7 @@ public sealed class CaptionBoard : Border
             who.Margin = new(0, (fontSize - labelSize) * 0.75, 0, 0);
             AutomationProperties.SetHelpText(who, m.Source switch
             {
-                Source.Voice => "语音", Source.Dictation => "中译英", _ => "文字"
+                Source.Voice => "语音", Source.Dictation => m.JapaneseOutput ? "中译日" : "中译英", _ => "文字"
             });
             line.Children.Add(who);
 

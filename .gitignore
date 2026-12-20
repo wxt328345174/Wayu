@@ -1,6 +1,7 @@
 bin/
 obj/
 artifacts/
+/.codex-attachments/
 models/
 TestResults/
 *.trx

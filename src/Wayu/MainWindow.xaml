@@ -53,7 +53,7 @@
                 <Setter Property="FontWeight" Value="SemiBold"/>
                 <Setter Property="FontSize" Value="13.5"/>
                 <Setter Property="Foreground" Value="{StaticResource InkSecondary}"/>
-                <Setter Property="Padding" Value="10,12,10,10"/>
+                <Setter Property="Padding" Value="6,12,6,10"/>
                 <Setter Property="Margin" Value="0,0,2,0"/>
                 <Setter Property="Cursor" Value="Hand"/>
                 <Setter Property="Template"><Setter.Value>
@@ -105,7 +105,7 @@
         </ResourceDictionary>
     </Window.Resources>
 
-    <Grid>
+    <Grid Background="{StaticResource Paper}">
       <Grid Name="Workspace">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
@@ -124,8 +124,9 @@
             <StackPanel Name="PageTabs" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Stretch">
               <RadioButton Name="NavHome" Style="{StaticResource WorkspaceTab}" Tag="&#xE80F;" Content="主页" Click="Navigate"/>
               <RadioButton Name="NavSettings" Style="{StaticResource WorkspaceTab}" Tag="&#xE713;" Content="翻译设置" Click="Navigate"/>
-              <RadioButton Name="NavModels" Style="{StaticResource WorkspaceTab}" Tag="&#xE9D9;" Content="模型配置" Click="Navigate"/>
-              <RadioButton Name="NavLogs" Style="{StaticResource WorkspaceTab}" Tag="&#xE756;" Content="调试日志" Click="Navigate"/>
+              <RadioButton Name="NavTerms" ToolTip="命中的术语和启用的热词可发送给所选模型，请勿填写隐私信息。" Style="{StaticResource WorkspaceTab}" Tag="&#xE82D;" Content="游戏术语" Click="Navigate"/>
+              <RadioButton Name="NavModels" ToolTip="翻译和语音识别分别保存，密钥存入 Windows 凭据管理器。" Style="{StaticResource WorkspaceTab}" Tag="&#xE9D9;" Content="模型配置" Click="Navigate"/>
+              <RadioButton Name="NavLogs" ToolTip="本机日志可能包含识别原文和译文。" Style="{StaticResource WorkspaceTab}" Tag="&#xE756;" Content="调试日志" Click="Navigate"/>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
               <Button Name="SupportButton" Style="{StaticResource HeaderToolButton}" Tag="&#xEB51;" Content="赞赏与交流" Click="OpenSupport"/>
@@ -137,10 +138,19 @@
         <!-- 主体内容区 -->
         <Grid Grid.Row="1" Margin="18,12,18,10">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-          <DockPanel LastChildFill="False" Margin="2,0,2,8">
-            <TextBlock Name="PageTitle" DockPanel.Dock="Left" Text="翻译工作台" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
-          </DockPanel>
+          <StackPanel>
+            <DockPanel LastChildFill="False" Margin="2,0,2,8">
+              <TextBlock Name="PageTitle" DockPanel.Dock="Left" Text="翻译工作台" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
+            </DockPanel>
+            <WrapPanel Name="SettingsNav" Visibility="{Binding Visibility, ElementName=SettingsPanel}" Margin="0,0,0,10">
+              <Button Style="{StaticResource SectionPill}" Content="快捷键" CommandParameter="ShortcutCard" Click="JumpToSection" Margin="0,0,6,0"/>
+              <Button Style="{StaticResource SectionPill}" Name="ChatJump" Content="文字选区与昵称" CommandParameter="ChatCard" Click="JumpToSection" Margin="0,0,6,0"/>
+              <Button Style="{StaticResource SectionPill}" Content="语音设备" CommandParameter="AudioCard" Click="JumpToSection" Margin="0,0,6,0"/>
+              <Button Name="PromptJump" Style="{StaticResource SectionPill}" Content="提示词与热词" CommandParameter="PromptCard" Click="JumpToSection"/>
+            </WrapPanel>
+          </StackPanel>
           <Grid Grid.Row="1">
+            <local:TermPanel x:Name="Terms" Visibility="Collapsed"/>
             <local:LogPanel x:Name="Logs" Visibility="Collapsed"/>
             <ScrollViewer Name="Scroller" SizeChanged="HomeResized" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <Grid>
@@ -226,39 +236,57 @@
                   </StackPanel>
 
                   <!-- 右列：本次采集来源开关 -->
-                  <Border Name="SourceCard" Grid.Column="1" Style="{StaticResource Card}" VerticalAlignment="Top" Margin="12,0,0,0" Padding="16,12,16,14">
-                    <StackPanel>
-                      <DockPanel Margin="0,0,0,6">
-                        <TextBlock Style="{StaticResource Label}" Text="本次采集"/>
-                        <TextBlock Style="{StaticResource Note}" FontSize="12" HorizontalAlignment="Right" Text="仅启用本局所需功能"/>
-                      </DockPanel>
-                      <UniformGrid Name="Sources" Columns="1" Margin="0,2,0,0">
+                  <Border Name="SourceCard" Grid.Column="1" Style="{StaticResource Card}" Margin="12,0,0,0" Padding="16,12,16,14">
+                    <Grid>
+                      <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        <RowDefinition/><RowDefinition Height="Auto"/>
+                      </Grid.RowDefinitions>
+                      <TextBlock Style="{StaticResource Label}" Text="本次采集" Margin="0,0,0,6"/>
+                      <UniformGrid Grid.Row="1" Columns="2" Margin="3,2,3,6" IsEnabled="{Binding IsEnabled, ElementName=Sources}">
+                        <UniformGrid.Resources>
+                          <Style TargetType="RadioButton">
+                            <Setter Property="Cursor" Value="Hand"/>
+                            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+                            <Setter Property="Template">
+                              <Setter.Value>
+                                <ControlTemplate TargetType="RadioButton">
+                                  <Border x:Name="ModePlate" Background="{StaticResource SurfaceSubtle}" CornerRadius="5" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="0,6">
+                                    <TextBlock Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" FontWeight="SemiBold" FontSize="13" HorizontalAlignment="Center"/>
+                                  </Border>
+                                  <ControlTemplate.Triggers>
+                                    <Trigger Property="IsChecked" Value="True">
+                                      <Setter TargetName="ModePlate" Property="Background" Value="{StaticResource AccentSoft}"/>
+                                      <Setter TargetName="ModePlate" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                      <Setter Property="Foreground" Value="{StaticResource AccentInk}"/>
+                                    </Trigger>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                      <Setter TargetName="ModePlate" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                    </Trigger>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                      <Setter Property="Opacity" Value="0.65"/>
+                                    </Trigger>
+                                  </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                              </Setter.Value>
+                            </Setter>
+                          </Style>
+                        </UniformGrid.Resources>
+                        <RadioButton Name="HongKongMode" Content="港服模式" Click="SwitchMode" Margin="0,0,3,0"/>
+                        <RadioButton Name="JapanMode" Content="日服模式" Click="SwitchMode" Margin="3,0,0,0"/>
+                      </UniformGrid>
+                      <UniformGrid Grid.Row="2" Name="Sources" Columns="1" Margin="0,2,0,0">
                         <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
-                          <StackPanel>
-                            <CheckBox Name="ChatToggle" Style="{StaticResource StretchToggle}" Content="文字聊天" Click="SaveToggle" ToolTip="英文私聊也可能发送给翻译服务。"/>
-                            <TextBlock Style="{StaticResource Note}" FontSize="11.5" Text="屏幕选区 → 字幕；中文显示原文" Margin="0,1,42,0"/>
-                          </StackPanel>
+                          <CheckBox Name="ChatToggle" ToolTipService.ShowOnDisabled="True" Style="{StaticResource StretchToggle}" Content="文字聊天" Click="SaveToggle" ToolTip="英文私聊也可能发送给翻译服务。"/>
                         </Border>
                         <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
-                          <StackPanel>
-                            <CheckBox Name="TeamVoiceToggle" Style="{StaticResource StretchToggle}" Content="队友语音" Click="SaveToggle"/>
-                            <TextBlock Style="{StaticResource Note}" FontSize="11.5" Text="VB-CABLE 队友声道 → 中文字幕" Margin="0,1,42,0"/>
-                          </StackPanel>
+                          <CheckBox Name="TeamVoiceToggle" ToolTip="通过 VB-CABLE 采集队友语音。" Style="{StaticResource StretchToggle}" Content="队友语音" Click="SaveToggle"/>
                         </Border>
                         <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
-                          <StackPanel>
-                            <CheckBox Name="SelfVoiceToggle" Style="{StaticResource StretchToggle}" Content="本人语音" Click="SaveToggle"/>
-                            <TextBlock Style="{StaticResource Note}" FontSize="11.5" Text="按住开麦键，麦克风 → 字幕" Margin="0,1,42,0"/>
-                          </StackPanel>
-                        </Border>
-                        <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
-                          <StackPanel>
-                            <CheckBox Name="DictationToggle" Style="{StaticResource StretchToggle}" Content="中译英" Click="SaveToggle"/>
-                            <TextBlock Style="{StaticResource Note}" FontSize="11.5" Text="按住独立键说中文，松开复制英文" Margin="0,1,42,0"/>
-                          </StackPanel>
+                          <CheckBox Name="DictationToggle" Style="{StaticResource StretchToggle}" Content="中译英" Click="SaveToggle"/>
                         </Border>
                       </UniformGrid>
-                      <Border Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource AccentSoftBorder}" BorderThickness="1"
+                      <Border Grid.Row="3" Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource AccentSoftBorder}" BorderThickness="1"
                               CornerRadius="6" Padding="11,8" Margin="3,8,3,0">
                         <DockPanel>
                           <Button DockPanel.Dock="Right" Content="快捷键与采集设置" Tag="&#xE713;" Click="OpenSettings"
@@ -269,7 +297,7 @@
                           </StackPanel>
                         </DockPanel>
                       </Border>
-                    </StackPanel>
+                    </Grid>
                   </Border>
 
                   <!-- 第二排：服务与模型 + 本次运行 -->
@@ -366,7 +394,6 @@
                                       FontSize="13.5" MinHeight="28" Width="30" Padding="0" Margin="4,0,0,0"
                                       Foreground="{StaticResource Accent}" AutomationProperties.Name="复制 QQ 群号" ToolTip="复制群号" Click="CopySidebarNumber"/>
                             </StackPanel>
-                            <TextBlock Style="{StaticResource Note}" FontSize="12" Text="点击赞赏码可放大查看 · 反馈与问题排查欢迎进群交流，赞赏完全自愿。"/>
                           </StackPanel>
                         </Grid>
                       </StackPanel>
@@ -377,7 +404,6 @@
                 <!-- 模型配置 -->
                 <StackPanel Name="ModelsPanel" Visibility="Collapsed">
                   <DockPanel Margin="0,0,0,10" LastChildFill="False">
-                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource Note}" Text="翻译与语音识别独立保存，仅保存有效配置时写入系统凭据管理器。"/>
                     <Button DockPanel.Dock="Right" Style="{StaticResource SectionPill}" Content="语音识别" CommandParameter="SpeechCard" Click="JumpToSection" Margin="6,0,0,0"/>
                     <Button DockPanel.Dock="Right" Style="{StaticResource SectionPill}" Content="翻译服务" CommandParameter="TranslationCard" Click="JumpToSection"/>
                   </DockPanel>
@@ -387,12 +413,6 @@
 
                 <!-- 翻译设置 -->
                 <StackPanel Name="SettingsPanel" Visibility="Collapsed">
-                  <WrapPanel Margin="0,0,0,10">
-                    <Button Style="{StaticResource SectionPill}" Content="快捷键" CommandParameter="ShortcutCard" Click="JumpToSection" Margin="0,0,6,0"/>
-                    <Button Style="{StaticResource SectionPill}" Content="文字选区与昵称" CommandParameter="ChatCard" Click="JumpToSection" Margin="0,0,6,0"/>
-                    <Button Style="{StaticResource SectionPill}" Content="语音设备" CommandParameter="AudioCard" Click="JumpToSection" Margin="0,0,6,0"/>
-                    <Button Style="{StaticResource SectionPill}" Content="中译英提示词" CommandParameter="PromptCard" Click="JumpToSection"/>
-                  </WrapPanel>
                   <Border Name="ShortcutCard" Style="{StaticResource Card}" Margin="0,0,0,12">
                     <Grid>
                       <Grid.ColumnDefinitions>
@@ -400,7 +420,6 @@
                         <ColumnDefinition Width="90"/><ColumnDefinition/>
                       </Grid.ColumnDefinitions>
                       <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -422,10 +441,6 @@
                       <ComboBox Grid.Row="3" Grid.Column="1" Name="LockButton" AutomationProperties.Name="锁定位置快捷键"
                                 Style="{StaticResource KeyPicker}" SelectionChanged="LockKeyChanged"/>
                       <TextBlock Grid.Row="4" Grid.Column="1" Name="LockKeyHint" Style="{StaticResource KeyWarning}"/>
-                      <TextBlock Grid.Row="3" Grid.Column="2" Text="本人开麦" Foreground="{StaticResource InkSecondary}"/>
-                      <ComboBox Grid.Row="3" Grid.Column="3" Name="TalkButton" AutomationProperties.Name="本人按住说话键"
-                                Style="{StaticResource KeyPicker}" SelectionChanged="OptionChanged"
-                                IsEnabled="{Binding IsEnabled, ElementName=Sources}" ToolTip="开启本人语音后，按住录音，松开停止。默认 V。"/>
                       <TextBlock Grid.Row="5" Text="按住回看" Foreground="{StaticResource InkSecondary}" Margin="0,10,0,0"/>
                       <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Margin="0,10,0,0">
                         <ComboBox Name="HistoryButton" AutomationProperties.Name="回看字幕快捷键" Style="{StaticResource KeyPicker}"
@@ -438,12 +453,11 @@
                       <ComboBox Grid.Row="5" Grid.Column="3" Name="DictationButton" AutomationProperties.Name="中译英快捷键"
                                 Style="{StaticResource KeyPicker}" SelectionChanged="OptionChanged" Margin="0,10,0,0"
                                 IsEnabled="{Binding IsEnabled, ElementName=Sources}" ToolTip="开启中译英后，按住说中文，松开复制英文。默认 Mouse4。"/>
-                      <TextBlock Grid.Row="6" Grid.Column="3" Name="DictationKeyHint" Style="{StaticResource KeyWarning}"/>
-                      <TextBlock Grid.Row="7" Text="框选区域" Foreground="{StaticResource InkSecondary}" Margin="0,10,0,0"/>
-                      <ComboBox Grid.Row="7" Grid.Column="1" Name="AreaButton" AutomationProperties.Name="全局框选聊天区域快捷键"
-                                Style="{StaticResource KeyPicker}" SelectionChanged="ChangeAreaKey" Margin="0,10,0,0"
+                      <TextBlock Grid.Row="3" Grid.Column="2" Text="框选区域" Foreground="{StaticResource InkSecondary}"/>
+                      <ComboBox Grid.Row="3" Grid.Column="3" Name="AreaButton" AutomationProperties.Name="全局框选聊天区域快捷键"
+                                Style="{StaticResource KeyPicker}" SelectionChanged="ChangeAreaKey"
                                 ToolTip="按一次直接框选当前屏幕聊天区域，游戏内和托盘状态均有效。选择「不绑定」关闭。"/>
-                      <TextBlock Grid.Row="8" Grid.Column="1" Name="AreaKeyHint" Style="{StaticResource KeyWarning}"/>
+                      <TextBlock Grid.Row="4" Grid.Column="3" Name="AreaKeyHint" Style="{StaticResource KeyWarning}"/>
                     </Grid>
                   </Border>
                   <StackPanel IsEnabled="{Binding IsEnabled, ElementName=Sources}">
@@ -473,7 +487,7 @@
                             <TextBox Name="ChatNickname" AutomationProperties.Name="我的昵称" MaxLength="45"
                                      ToolTip="选填。自动识别「我」和「我（角色名）」。昵称仅存本机。" LostFocus="SaveNickname"/>
                             <TextBlock Margin="11,0,0,0" FontSize="12.5" Foreground="#8E9CA8" IsHitTestVisible="False"
-                                       Text="选填，用于识别直接显示昵称的频道（仅存本机）">
+                                       Text="选填，只保存在本机">
                               <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
                                   <Setter Property="Visibility" Value="Collapsed"/>
@@ -524,6 +538,7 @@
                           <ComboBox Grid.Column="1" Grid.Row="1" Name="Mic" AutomationProperties.Name="麦克风" ItemTemplate="{StaticResource DeviceName}"
                                     ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,10" SelectionChanged="OptionChanged"/>
                           <TextBlock Grid.Row="2" Text="队友语种" Foreground="{StaticResource InkSecondary}"/>
+                          <TextBlock Name="JapanLanguage" Grid.Column="1" Grid.Row="2" Text="自动（日语和英语混合）" Foreground="{StaticResource AccentInk}" VerticalAlignment="Center" Visibility="Collapsed"/>
                           <ComboBox Grid.Column="1" Grid.Row="2" Name="TeamLanguageBox" AutomationProperties.Name="队友语音语种"
                                     DisplayMemberPath="Label" SelectionChanged="OptionChanged"
                                     ToolTip="百炼支持语种提示。混合对局建议保持「自动（中英）」，纯英文对局可切为「主要英文」。中译英向百炼提示中文。DeepSeek 和腾讯云不接收语种提示。"/>
@@ -543,9 +558,6 @@
                                     Tag="&#xE72E;" Click="OpenMicrophonePrivacySettings" HorizontalAlignment="Left" MinHeight="26" Padding="10,2" FontSize="12" Margin="0,8,0,0"/>
                           </StackPanel>
                         </Border>
-                        <Border Background="{StaticResource SurfaceSubtle}" CornerRadius="5" Padding="10,6" Margin="0,10,0,0">
-                          <TextBlock Name="SelfVoiceHint" Style="{StaticResource Note}" FontSize="12"/>
-                        </Border>
                       </StackPanel>
                     </Border>
                     <Border Name="PromptCard" Style="{StaticResource Card}" Margin="0,12,0,0">
@@ -559,6 +571,7 @@
                         <Border Style="{StaticResource Divider}" Margin="0,12"/>
                         <DockPanel>
                           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Height="30">
+                            <Button Name="ComparePrompt" Content="查看差异" Click="ComparePromptClick" MinHeight="28" Padding="9,3" Margin="0,0,6,0" FontSize="12.5" Visibility="Collapsed"/>
                             <Button Name="ResetPromptButton" Style="{StaticResource SubtleButton}" Content="恢复默认" Click="ResetPrompt" Visibility="Collapsed"
                                     Foreground="{StaticResource Accent}" MinHeight="28" Padding="9,3" FontSize="12.5" Margin="0,0,6,0"/>
                             <Button Name="EditPrompt" Content="编辑提示词" Click="TogglePromptEditor"
@@ -570,7 +583,7 @@
                             <Border Style="{StaticResource IconBadge}" Width="24" Height="24" Margin="0,0,8,0">
                               <TextBlock Text="&#xE70F;" FontFamily="{StaticResource Symbols}" FontSize="12.5" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
                             </Border>
-                            <TextBlock Style="{StaticResource Label}" Text="中译英提示词"/>
+                            <ComboBox Name="PromptKind" Width="224" DisplayMemberPath="Label" SelectionChanged="PromptKindChanged" AutomationProperties.Name="选择提示词、热词或术语格式"/>
                           </StackPanel>
                         </DockPanel>
                         <DockPanel Margin="0,7,0,9">
@@ -580,7 +593,8 @@
                           </Border>
                           <TextBlock Name="PromptHint" Style="{StaticResource Note}" FontSize="12"/>
                         </DockPanel>
-                        <TextBox Name="PromptInput" AutomationProperties.Name="中译英提示词" IsReadOnly="True"
+                        <TextBlock Name="PromptUpdates" Style="{StaticResource Note}" Foreground="{StaticResource AccentInk}" Visibility="Collapsed" Margin="0,0,0,8"/>
+                        <TextBox Name="PromptInput" AutomationProperties.Name="提示词与热词" IsReadOnly="True"
                                  AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                                  VerticalContentAlignment="Top" MinHeight="84" MaxHeight="274" FontSize="13"
                                  TextBlock.LineHeight="21" Foreground="{StaticResource Ink}" TextChanged="PromptChanged">
@@ -599,6 +613,43 @@
                             </ControlTemplate>
                           </TextBox.Template>
                         </TextBox>
+                        <Border Name="ComparePanel" Visibility="Collapsed" Margin="0,10,0,4" Background="{StaticResource SurfaceSubtle}" CornerRadius="7" Padding="12">
+                          <StackPanel>
+                            <DockPanel Margin="0,0,0,8">
+                              <Button Name="ToggleBaseline" Click="ToggleBaselineClick" DockPanel.Dock="Right" Style="{StaticResource SubtleButton}" FontSize="12" Padding="8,3" MinHeight="26"/>
+                              <TextBlock Style="{StaticResource Label}" Text="提示词差异" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <Grid>
+                              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                              <TextBlock Name="PreviousTitle" Foreground="{StaticResource ErrorInk}" FontWeight="SemiBold" FontSize="12.5"/>
+                              <TextBlock Grid.Column="2" Text="当前内置默认 · 新增" Foreground="{StaticResource SuccessInk}" FontWeight="SemiBold" FontSize="12.5"/>
+                              <ScrollViewer Grid.Row="1" MaxHeight="200" VerticalAlignment="Top" VerticalScrollBarVisibility="Auto" Margin="0,6,0,8">
+                                <TextBlock Name="DiffBefore" TextWrapping="Wrap" FontSize="13" LineHeight="21" Foreground="{StaticResource Ink}"/>
+                              </ScrollViewer>
+                              <ScrollViewer Grid.Row="1" Grid.Column="2" MaxHeight="200" VerticalAlignment="Top" VerticalScrollBarVisibility="Auto" Margin="0,6,0,8">
+                                <TextBlock Name="DiffAfter" TextWrapping="Wrap" FontSize="13" LineHeight="21" Foreground="{StaticResource Ink}"/>
+                              </ScrollViewer>
+                            </Grid>
+                            <DockPanel>
+                              <Button Name="UseNewDefault" DockPanel.Dock="Right" Click="UseNewDefaultClick" Content="默认值填入草稿" MinHeight="28" FontSize="12" Margin="6,0,0,0"/>
+                              <Button Name="KeepMine" DockPanel.Dock="Right" Click="KeepMineClick" Content="保留我的版本" MinHeight="28" FontSize="12"/>
+                              <TextBlock Name="DiffHelp" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            </DockPanel>
+                          </StackPanel>
+                        </Border>
+                        <WrapPanel Margin="0,8,0,0">
+                          <WrapPanel.Resources>
+                            <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                              <Setter Property="Margin" Value="0,4,18,4"/>
+                              <Setter Property="FontSize" Value="12.5"/>
+                              <EventSetter Event="Click" Handler="SaveRules"/>
+                            </Style>
+                          </WrapPanel.Resources>
+                          <CheckBox Name="UseTerms" Content="翻译时使用术语" ToolTip="所有翻译都会附加本句命中的游戏术语，包括使用自定义提示词的按键翻译。"/>
+                          <CheckBox Name="UseHotwords" ToolTipService.ShowOnDisabled="True" Content="语音识别热词"/>
+                          <CheckBox Name="UseContext" ToolTipService.ShowOnDisabled="True" Content="语音识别提示词"/>
+                        </WrapPanel>
                       </StackPanel>
                     </Border>
                   </StackPanel>
@@ -633,7 +684,15 @@
                         Click="OpenSettings" Background="{StaticResource WarningBg}" BorderBrush="{StaticResource WarningBorder}"
                         Foreground="{StaticResource WarningInk}" ToolTip="更改启停快捷键" Padding="8,2" MinHeight="22" FontSize="11.5"/>
               </DockPanel>
-              <TextBlock Name="Feedback" Style="{StaticResource Note}" FontSize="12" LineHeight="17" Margin="0,4,0,0" TextWrapping="Wrap"/>
+              <TextBlock Name="Feedback" FontSize="12" LineHeight="17" Margin="0,4,0,0" TextWrapping="Wrap">
+                <TextBlock.Style>
+                  <Style TargetType="TextBlock" BasedOn="{StaticResource Note}">
+                    <Style.Triggers>
+                      <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                    </Style.Triggers>
+                  </Style>
+                </TextBlock.Style>
+              </TextBlock>
               <TextBlock Name="Timings" Style="{StaticResource Note}" FontFamily="Consolas" FontSize="11.5" Visibility="Collapsed" Margin="0,2,0,0"/>
             </StackPanel>
             <Button Name="StartButton" Grid.Column="1" VerticalAlignment="Center" Margin="16,0,0,0"
@@ -663,10 +722,8 @@
                 <TextBlock Name="ReleaseNotes" TextWrapping="Wrap" FontSize="12.5" LineHeight="20" Foreground="{StaticResource Ink}"/>
               </ScrollViewer>
             </Border>
-            <CheckBox Name="CheckOnStartup" Content="启动时自动检查更新" HorizontalAlignment="Left"
+            <CheckBox Name="CheckOnStartup" ToolTip="每 24 小时检查一次 GitHub 正式版，手动下载。" Content="启动时自动检查更新" HorizontalAlignment="Left"
                       Click="ChangeUpdatePreference" Margin="0,12,0,0"/>
-            <TextBlock Style="{StaticResource Note}" FontSize="12" Margin="0,2,0,0"
-                       Text="每 24 小时检查一次 GitHub 正式版，手动下载。"/>
             <TextBlock Name="UpdateAdvice" Style="{StaticResource Note}" FontSize="12" Margin="0,6,0,0" Visibility="Collapsed"
                        Text="升级前请从托盘退出瓦语，完整解压到新目录。设置和密钥会保留。"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">

@@ -33,10 +33,10 @@ public class CalloutTests
     [Theory]
     [InlineData("wait", "wait, Jett", "Tumid.", "Too mid.")]
     [InlineData("go B", "Skye, don't go B", "One bee.", "Rotate to sea")]
-    public async Task TextAndBothVoiceLanesUseOnePlainPromptAndLiteralTranscripts(string shortText,
-        string addressedText, string teamWords, string selfWords)
+    public async Task TextAndTeamVoiceUseOnePlainPromptAndLiteralTranscripts(string shortText,
+        string addressedText, string teamWords, string otherWords)
     {
-        using var handler = new Hub(teamWords, selfWords, teamWords);
+        using var handler = new Hub(teamWords, otherWords, teamWords);
         using var client = new HttpClient(handler);
         List<Message> messages = [];
         var t = new Translator(new ModelServices("demo", client: client), messages.Add, Assert.Fail, default);
@@ -44,21 +44,21 @@ public class CalloutTests
         await t.ChatAsync(new("TEAM", "sender", shortText), 10);
         await t.ChatAsync(new("ALL", "second", addressedText), 20);
         await t.VoiceAsync(new(30, 130, new byte[44 + 3200]));
-        await t.VoiceAsync(new(140, 240, new byte[44 + 3200]), true);
-        await t.VoiceAsync(new(250, 350, new byte[44 + 3200]), true);
+        await t.VoiceAsync(new(140, 240, new byte[44 + 3200]));
+        await t.VoiceAsync(new(250, 350, new byte[44 + 3200]));
         await t.ChatAsync(new("ALL", "third", teamWords), 400);
 
         Assert.Equal(new[]
             {
                 Lexicon.Prompt(shortText, dedicatedMt: true),
-                Lexicon.Prompt(addressedText, context: [$"{shortText} => 模拟译文"], dedicatedMt: true),
-                Lexicon.Prompt(teamWords, context: [$"{shortText} => 模拟译文", $"{addressedText} => 模拟译文"], dedicatedMt: true),
-                Lexicon.Prompt(selfWords, context: [$"{shortText} => 模拟译文", $"{addressedText} => 模拟译文", $"{teamWords} => 模拟译文"], dedicatedMt: true)
+                Lexicon.Prompt(addressedText, dedicatedMt: true),
+                Lexicon.Prompt(teamWords, dedicatedMt: true),
+                Lexicon.Prompt(otherWords, dedicatedMt: true)
             },
             handler.Prompts);
-        Assert.Equal(new[] { shortText, addressedText, teamWords, selfWords, teamWords, teamWords },
+        Assert.Equal(new[] { shortText, addressedText, teamWords, otherWords, teamWords, teamWords },
             messages.Select(m => m.Original));
-        Assert.Equal(new[] { "sender", "second", "队友", "我", "我", "third" }, messages.Select(m => m.Speaker));
+        Assert.Equal(new[] { "sender", "second", "队友", "队友", "队友", "third" }, messages.Select(m => m.Speaker));
         Assert.Equal(new string?[] { "TEAM", "ALL", null, null, null, "ALL" }, messages.Select(m => m.Channel));
         Assert.Equal(6, messages.Select(m => m.Id).Distinct().Count());
         Assert.All(messages, m => Assert.Equal("模拟译文", m.Chinese));
@@ -105,7 +105,7 @@ public class CalloutTests
     }
 
     [Fact]
-    public async Task ContextSkipsWhispersAndShortAmbiguousCallsBypassStaticCache()
+    public async Task OnlyCurrentLineIsSentAndShortCallsReuseCachedTranslation()
     {
         using var handler = new Hub();
         using var client = new HttpClient(handler);
@@ -117,10 +117,11 @@ public class CalloutTests
         await t.ChatAsync(new("TEAM", "PlayerTwo", "two mid"), 3);
         await t.ChatAsync(new("TEAM", "PlayerThree", "here"), 4);
 
-        Assert.Equal(4, handler.Prompts.Count);
+        Assert.Equal(3, handler.Prompts.Count);
+        Assert.Equal(4, messages.Count);
         Assert.DoesNotContain("SecretNick", handler.Prompts[1]);
         Assert.DoesNotContain("private secret", handler.Prompts[1]);
         Assert.DoesNotContain("PlayerOne", handler.Prompts[2]);
-        Assert.Contains("two mid => 模拟译文", handler.Prompts[3]);
+        Assert.DoesNotContain("here", handler.Prompts[2]);
     }
 }
