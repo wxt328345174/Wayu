@@ -1078,7 +1078,7 @@ public partial class MainWindow : Window
 
     internal void TriggerAreaSelection()
     {
-        if (settings.JapanMode) return;
+        if (settings.JapanMode || downloading != null) return;
         if (closing || pickingArea || stopping is { IsCompleted: false }) return;
         _ = PickAreaAsync(fromHotkey: true);
     }
@@ -1123,6 +1123,7 @@ public partial class MainWindow : Window
     {
         if (closing || pickingArea || stopping is { IsCompleted: false }) return;
         if (running != null) { await StopAsync(); return; }
+        if (downloading != null) return;
         TranslationCard.Cancel();
         SpeechCard.Cancel();
         if (TranslationCard.Changed || SpeechCard.Changed)

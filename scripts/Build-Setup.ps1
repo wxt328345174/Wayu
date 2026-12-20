@@ -61,9 +61,13 @@ $lines = foreach ($name in $WayuPackage) {
     'Source: "' + (Join-Path $app $path) + '"; DestDir: "' + $dir + '"; Flags: ignoreversion'
 }
 Set-Content -LiteralPath $include -Value $lines -Encoding utf8BOM
-$arguments = @('/Q',"/DWayuVersion=$version","/DOutput=$build","/DChinese=$language","/DFileList=$include")
+$backupList = Join-Path $build 'backup.iss'
+$WayuPackage | ForEach-Object { "    SaveOriginal('$($_.Replace('/','\'))');" } |
+    Set-Content -LiteralPath $backupList -Encoding utf8BOM
+$arguments = @('/Q',"/DWayuVersion=$version","/DOutput=$build","/DChinese=$language","/DFileList=$include","/DBackupList=$backupList")
 # Separate staging-only build. No elevation, shortcuts, uninstaller, registry writes or runtime installation.
-$testArgs = @('/DWayuCheck=1', "/DPrereqs=$cache")
+$testId = [Guid]::NewGuid().ToString('N')
+$testArgs = @('/DWayuCheck=1', "/DPrereqs=$cache", "/DTestId=$testId")
 if ($CheckDownloads) { $testArgs += '/DCheckDownloads=1' }
 & $compiler @arguments @testArgs $script
 if ($LASTEXITCODE) { throw 'Cannot build setup check.' }
@@ -74,6 +78,35 @@ if ($check.ExitCode -ne 0) { throw "Setup test failed. See $log." }
 Assert-WayuPackage -Folder (Join-Path $build 'test-install') -Zip $zip
 Get-Content -LiteralPath $log | Where-Object {$_ -like '*Desktop needed:*'}
 Write-Host 'Setup staging check passed. Extracted files match the Windows ZIP.'
+$install = Join-Path $build 'test-install'
+foreach ($mode in 'rollback','portable','installed') {
+    $updateLog = Join-Path $build "$mode.log"
+    $kind = if ($mode -eq 'rollback') { 'portable' } else { $mode }
+    $start = [Diagnostics.ProcessStartInfo]::new($testFile)
+    $start.UseShellExecute = $false
+    $start.WindowStyle = 'Hidden'
+    foreach ($argument in '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOCANCEL',
+             "/WAYUUPDATE=$kind","/DIR=$install","/LOG=$updateLog") {
+        $start.ArgumentList.Add($argument)
+    }
+    if ($mode -eq 'rollback') { $start.ArgumentList.Add('/FAILUPDATE=1') }
+    else { [IO.File]::WriteAllText((Join-Path $install 'Wayu.dll'), 'old version') }
+    $mutex = [Threading.Mutex]::new($false, "Local\WayuCheck$testId")
+    try {
+        $locked = [IO.File]::OpenRead($testFile)
+        try { $update = [Diagnostics.Process]::Start($start) }
+        finally { $locked.Dispose() }
+        Start-Sleep -Milliseconds 1200
+    } finally { $mutex.Dispose() }
+    if (!$update.WaitForExit(90000) -or ($update.ExitCode -eq 0) -eq ($mode -eq 'rollback')) {
+        throw "Setup $mode check failed. See $updateLog."
+    }
+    if ($mode -eq 'rollback' -and !(Select-String -LiteralPath $updateLog -SimpleMatch 'Wayu.deps.json')) {
+        throw 'Failed before the rollback check.'
+    }
+    Assert-WayuPackage -Folder $install -Zip $zip
+    Write-Host "Setup $mode check passed."
+}
 & $compiler @arguments $script
 if ($LASTEXITCODE) { throw 'Cannot build Windows installer.' }
 $setup = Join-Path $build ([IO.Path]::GetFileName($target))

@@ -2554,6 +2554,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Assert.Equal(Visibility.Visible, window.UpdateLayer.Visibility);
         Assert.False(window.Workspace.IsEnabled);
         Assert.Contains("模拟更新", window.ReleaseNotes.Text);
+        Assert.Equal(Visibility.Collapsed, window.InstallUpdate.Visibility);
         RenderPanel(root, 778, 535, "Update");
         Assert.True(window.OpenDownload.TranslatePoint(new Point(), root).Y + window.OpenDownload.ActualHeight < 535);
         Click(window.OpenDownload);
@@ -2579,6 +2580,52 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Assert.Equal("暂未找到公开正式版", window.UpdateTitle.Text);
         Assert.Equal(feedback, window.Feedback.Text);
         window.Close();
+
+        int downloads = 0;
+        var version = new Version(99, 1, 0);
+        var release = new PublicRelease(version, "模拟更新") { Package = new(version, 12, new string('a', 64)) };
+        var pending = new TaskCompletionSource();
+        window = new MainWindow(new Options(), _ => { }, new MemoryVault(), () => [], supportFiles: syntheticSupport)
+        {
+            QueryLatest = _ => Task.FromResult<PublicRelease?>(release),
+            InstallPackage = (_, progress, token) =>
+            {
+                downloads++;
+                progress.Report(new(6, 12, 1048576));
+                return downloads switch
+                {
+                    1 => pending.Task.WaitAsync(token),
+                    2 => Task.FromException(new InvalidDataException("private-test-error")),
+                    _ => Task.CompletedTask
+                };
+            }
+        };
+        Click(window.UpdateButton);
+        Assert.Equal(0, downloads);
+        Assert.Equal(Visibility.Visible, window.InstallUpdate.Visibility);
+        RenderPanel((FrameworkElement)window.Content, 778, 535, "OneClick");
+        var bounds = window.InstallUpdate.TranslatePoint(new Point(), (FrameworkElement)window.Content);
+        Assert.True(bounds.X + window.InstallUpdate.ActualWidth < 778 && bounds.Y + window.InstallUpdate.ActualHeight < 535);
+        var first = window.InstallUpdateAsync();
+        window.InstallUpdateAsync().GetAwaiter().GetResult();
+        Assert.Equal(1, downloads);
+        Assert.False(window.RetryUpdate.IsEnabled);
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        Assert.Equal(50, window.UpdateProgress.Value);
+        Assert.Contains("MB/s", window.UpdateAdvice.Text);
+        Click(window.DismissUpdates);
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+        Assert.True(first.IsCompletedSuccessfully);
+        Assert.Equal("已取消更新", window.UpdateTitle.Text);
+        Click(window.InstallUpdate);
+        Assert.Contains("校验失败", window.UpdateAdvice.Text);
+        Assert.DoesNotContain("private-test-error", window.UpdateAdvice.Text);
+        Assert.True(window.OpenDownload.IsEnabled);
+        bool closed = false;
+        window.Closed += (_, _) => closed = true;
+        Click(window.InstallUpdate);
+        Assert.True(closed);
+        Assert.Equal(3, downloads);
     }
 
     static void RenderPanel(FrameworkElement root, int width, int height, string name, double scale = 1)

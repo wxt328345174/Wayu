@@ -29,6 +29,7 @@ OutputDir={#Output}
 OutputBaseFilename=TestSetup
 PrivilegesRequired=lowest
 DefaultDirName={#Output}\test-install
+AppMutex=Local\WayuCheck{#TestId}
 Uninstallable=no
 CreateUninstallRegKey=no
 #else
@@ -36,6 +37,8 @@ OutputBaseFilename=Wayu-{#WayuVersion}-Setup
 PrivilegesRequired=admin
 DefaultDirName={autopf}\Wayu
 AppMutex=Local\WayuSubtitlesDesktop
+Uninstallable=not PortableUpdate
+CreateUninstallRegKey=not PortableUpdate
 #endif
 
 [Languages]
@@ -48,10 +51,10 @@ FinishedLabel=瓦语已安装。请从开始菜单打开瓦语，在「模型配
 
 [InstallDelete]
 ; Only the retired Windows Graphics Capture dependencies shipped in earlier releases.
-Type: files; Name: "{app}\Microsoft.Windows.SDK.NET.dll"
-Type: files; Name: "{app}\WinRT.Runtime.dll"
-Type: files; Name: "{app}\licenses\CsWinRT.txt"
-Type: files; Name: "{app}\licenses\WindowsSdk.rtf"
+Type: files; Name: "{app}\Microsoft.Windows.SDK.NET.dll"; Check: not Updating
+Type: files; Name: "{app}\WinRT.Runtime.dll"; Check: not Updating
+Type: files; Name: "{app}\licenses\CsWinRT.txt"; Check: not Updating
+Type: files; Name: "{app}\licenses\WindowsSdk.rtf"; Check: not Updating
 
 [Files]
 #include FileList
@@ -61,8 +64,11 @@ Type: files; Name: "{app}\licenses\WindowsSdk.rtf"
 Name: "desktopicon"; Description: "在桌面创建快捷方式"; Flags: unchecked
 
 [Icons]
-Name: "{commonprograms}\瓦语"; Filename: "{app}\Wayu.exe"; WorkingDir: "{app}"
-Name: "{commondesktop}\瓦语"; Filename: "{app}\Wayu.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{commonprograms}\瓦语"; Filename: "{app}\Wayu.exe"; WorkingDir: "{app}"; Check: not Updating
+Name: "{commondesktop}\瓦语"; Filename: "{app}\Wayu.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: not Updating
+
+[Run]
+Filename: "{app}\Wayu.exe"; WorkingDir: "{app}"; Flags: nowait runascurrentuser; Check: Updating
 #endif
 
 [Code]
@@ -76,6 +82,113 @@ const
 var
   Downloads: TDownloadWizardPage;
   RestartPending: Boolean;
+  Backup: String;
+  Originals: TStringList;
+  Committed: Boolean;
+
+function PortableUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:WAYUUPDATE}') = 'portable';
+end;
+
+function Updating: Boolean;
+begin
+  Result := PortableUpdate or (ExpandConstant('{param:WAYUUPDATE}') = 'installed');
+end;
+
+function InitializeSetup: Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  if not Updating then exit;
+  { Let the parent finish stopping capture and saving settings before AppMutex is checked. }
+  for I := 1 to 300 do begin
+#ifdef WayuCheck
+    if not CheckForMutexes('Local\WayuCheck{#TestId}') then exit;
+#else
+    if not CheckForMutexes('Local\WayuSubtitlesDesktop') then exit;
+#endif
+    Sleep(100);
+  end;
+  MsgBox('瓦语尚未退出，已停止更新。请退出后重试。', mbError, MB_OK);
+  Result := False;
+end;
+
+function Attributes(Path: String): Integer;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+procedure SaveOriginal(Name: String);
+var
+  Source, Parent, Saved: String;
+begin
+  Source := ExpandConstant('{app}\') + Name;
+  Parent := Source;
+  while Length(Parent) > Length(ExpandConstant('{app}')) do begin
+    if (Attributes(Parent) <> -1) and ((Attributes(Parent) and $400) <> 0) then
+      RaiseException('更新目录中存在链接，请手动更新。');
+    Parent := ExtractFileDir(Parent);
+  end;
+  if not FileExists(Source) then exit;
+  Saved := Backup + '\' + Name;
+  if not ForceDirectories(ExtractFileDir(Saved)) then RaiseException('无法创建备份子目录。');
+  if not RenameFile(Source, Saved) then RaiseException('无法备份程序文件，请关闭占用文件的程序后重试。');
+  Originals.Add(Name);
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if not Updating then exit;
+  if Step = ssInstall then begin
+    if (Attributes(ExpandConstant('{app}')) and $400) <> 0 then
+      RaiseException('更新目录为链接，请手动更新。');
+#ifndef WayuCheck
+    if CheckForMutexes('Local\WayuSubtitlesDesktop') then RaiseException('瓦语正在运行，已停止更新。');
+#endif
+    Backup := ExpandConstant('{app}\Wayu-backup-') + GetDateTimeString('yyyymmddhhnnss', '-', ':');
+    if not CreateDir(Backup) then RaiseException('无法创建备份目录，已停止更新。');
+    Originals := TStringList.Create;
+    { Only touch the exact payload. A portable directory may contain unrelated user files. }
+#include BackupList
+#ifdef WayuCheck
+    { Force a real write error after Wayu.dll has been replaced. }
+    if ExpandConstant('{param:FAILUPDATE}') = '1' then
+      CreateDir(ExpandConstant('{app}\Wayu.deps.json'));
+#endif
+  end;
+  if Step = ssPostInstall then Committed := True;
+end;
+
+procedure DeinitializeSetup;
+var
+  I: Integer;
+  Saved, Target: String;
+  Failed: Boolean;
+begin
+  if Originals = nil then exit;
+#ifdef WayuCheck
+  if ExpandConstant('{param:FAILUPDATE}') = '1' then RemoveDir(ExpandConstant('{app}\Wayu.deps.json'));
+#endif
+  Failed := False;
+  for I := 0 to Originals.Count - 1 do begin
+    Saved := Backup + '\' + Originals[I];
+    Target := ExpandConstant('{app}\') + Originals[I];
+    if Committed then DeleteFile(Saved)
+    else begin
+      if FileExists(Target) then DeleteFile(Target);
+      if not RenameFile(Saved, Target) then Failed := True;
+    end;
+  end;
+  if Failed then MsgBox('恢复未完成，原文件保存在 ' + Backup, mbError, MB_OK)
+  else begin
+    for I := 0 to Originals.Count - 1 do begin
+      Target := ExtractFileDir(Backup + '\' + Originals[I]);
+      while (Target <> Backup) and RemoveDir(Target) do Target := ExtractFileDir(Target);
+    end;
+    RemoveDir(Backup);
+  end;
+  Originals.Free;
+end;
 
 function IsRelease10(const Version: String): Boolean;
 var
@@ -202,6 +315,11 @@ var
   NeedDesktop, NeedVc: Boolean;
 begin
   Result := '';
+  if Updating and ((CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{param:DIR}')), ExpandConstant('{app}')) <> 0)
+     or not FileExists(ExpandConstant('{app}\Wayu.exe')) or not FileExists(ExpandConstant('{app}\Wayu.dll'))) then begin
+    Result := '找不到原程序目录，已停止更新。';
+    exit;
+  end;
   NeedDesktop := not HasDesktop;
   NeedVc := not HasVC;
   Log('Desktop needed: ' + IntToStr(Ord(NeedDesktop)) + ', VC needed: ' + IntToStr(Ord(NeedVc)));

@@ -8,7 +8,8 @@ namespace Wayu;
 // Update checks never share a handler, credentials or headers with the translation services.
 internal sealed record PublicRelease(Version Version, string Notes)
 {
-    const string Repository = "wxt328345174/Wayu";
+    internal const string Repository = "wxt328345174/Wayu";
+    internal UpdatePackage? Package { get; init; }
     const string Endpoint = $"https://api.github.com/repos/{Repository}/releases/latest";
     internal string Page => $"https://github.com/{Repository}/releases/tag/v{Version}";
     internal bool IsNewer => Version > Version.Parse(App.DisplayVersion);
@@ -49,6 +50,9 @@ internal sealed record PublicRelease(Version Version, string Notes)
             ? raw.GetString()!.Trim() : "";
         if (body.Length > 2000) body = body[..2000] + "…";
         string notes = Regex.Replace(body.ReplaceLineEndings("\n"), @"(?m)^#{1,6} +|[\p{Cf}\x00-\x09\x0B-\x1F]", "");
-        return new(version, notes.Length > 0 ? notes : "请前往发布页查看版本说明。");
+        return new(version, notes.Length > 0 ? notes : "请前往发布页查看版本说明。")
+        {
+            Package = UpdatePackage.Find(data, version)
+        };
     }
 }
