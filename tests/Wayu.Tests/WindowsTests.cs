@@ -1145,11 +1145,12 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Assert.Equal(Visibility.Collapsed, asr.Copy.Visibility);
         RenderPanel(root, 1040, 695, "ModelFresh");
         mt.Vendor.SelectedItem = Providers.Bailian.Name;
-        Assert.Equal("qwen-mt-flash", mt.Model.Text);
+        Assert.Equal("qwen-flash", mt.Model.Text);
         Assert.Equal(Visibility.Visible, mt.Advanced.Visibility);
         Assert.Equal(Visibility.Visible, mt.Tenant.Visibility);
         Assert.True(mt.Model.IsEditable);
         RenderPanel(root, 1040, 695, "ModelBailian");
+        mt.Model.Text = "qwen-mt-flash";
 
         mt.Workspace.Text = "ws-ui-bailian";
         mt.KeyInput.Password = "private";
@@ -1173,7 +1174,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Assert.Equal(new[] { false, true }, calls);
         Assert.Contains("Hello", asr.Result.Text);
         Click(mt.Test);
-        mt.Model.SelectedIndex = 1;
+        mt.Model.SelectedItem = "qwen-flash";
         Assert.Equal(Visibility.Collapsed, mt.Result.Visibility);
         Assert.Equal(Visibility.Visible, asr.Result.Visibility);
         Click(mt.Save);

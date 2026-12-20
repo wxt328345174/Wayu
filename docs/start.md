@@ -41,7 +41,7 @@
 
 1. 在阿里云百炼控制台（**北京地域**）获取你的 **业务空间 ID** 和 **API Key**。
 2. 按默认组合，只需在「语音识别」卡片填入业务空间 ID 和百炼 API 密钥。保留 `qwen-audio-3.1-asr-flash`，点「测试语音」，成功后点「保存」。
-3. 如果想两项都用百炼，先在「翻译」选百炼和 `qwen-mt-flash`，填业务空间 ID 和密钥，测试并保存。语音识别使用同一业务空间且尚未填密钥时，可点「使用翻译密钥」，再测试并保存。
+3. 如果想两项都用百炼，先在「翻译」选百炼和 `qwen-flash`，填业务空间 ID 和密钥，测试并保存。语音识别使用同一业务空间且尚未填密钥时，可点「使用翻译密钥」，再测试并保存。
 
 ## 连接腾讯云 TokenHub
 
@@ -62,11 +62,11 @@
 
 | 服务厂商 | 翻译模型（按推荐排序） | 语音识别模型（按推荐排序） |
 | --- | --- | --- |
-| 阿里云百炼（北京） | `qwen-mt-flash`、`qwen-flash`、`qwen3.7-flash`、`qwen3.8-flash` | `qwen-audio-3.1-asr-flash`、`qwen3-asr-flash` |
+| 阿里云百炼（北京） | `qwen-flash`、`qwen3.7-flash`、`qwen3.8-flash`、`qwen-mt-flash` | `qwen-audio-3.1-asr-flash`、`qwen3-asr-flash` |
 | DeepSeek | `deepseek-flash`、`deepseek-v4-pro` | DeepSeek ASR |
 | 腾讯云 TokenHub（广州） | `hy-mt3-pro`、`hy4-flash`、`hy-mt3-lite` | `hy-asr-3.0` |
 
-点卡片右上角的「高级设置」查看请求地址。使用 DeepSeek 翻译、`hy4-flash` 或百炼通用 Flash 模型时，瓦语会自动关闭深度思考以降低延迟。`qwen-mt-flash` 使用专用翻译参数。
+点卡片右上角的「高级设置」查看请求地址。使用 DeepSeek 翻译、`hy4-flash` 或百炼通用 Flash 模型时，瓦语会自动关闭深度思考以降低延迟。`qwen-mt-flash` 使用专用翻译参数，翻译提示词仅支持英文。
 
 先核对请求地址，再填密钥。切换回曾保存过的厂商时，瓦语会自动恢复该厂商上次的模型、业务空间和已保存密钥，无需重新填写；但更改地址、业务空间后，原密钥不会发给新接口。不要把密钥写进网址、模型名或提示词。
 

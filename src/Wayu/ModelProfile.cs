@@ -52,7 +52,7 @@ internal static partial class Providers
     public const string QwenAudioAsr = "qwen-audio-3.1-asr-flash";
     public const string QwenAsr = "qwen3-asr-flash";
     public static readonly Provider Bailian = new("bailian", "阿里云百炼（北京）", "",
-        ["qwen-mt-flash", "qwen-flash", "qwen3.7-flash", "qwen3.8-flash"], [QwenAudioAsr, QwenAsr], AudioProtocol: "qwen");
+        ["qwen-flash", "qwen3.7-flash", "qwen3.8-flash", "qwen-mt-flash"], [QwenAudioAsr, QwenAsr], AudioProtocol: "qwen");
     public static readonly Provider Tencent = new("tencent", "腾讯云 TokenHub（广州）", "https://tokenhub.tencentmaas.com/v1",
         ["hy-mt3-pro", "hy4-flash", "hy-mt3-lite"], [HyAsr], AudioProtocol: "hy");
     public static readonly Provider DeepSeek = new("deepseek", "DeepSeek", "https://api.deepseek.com",

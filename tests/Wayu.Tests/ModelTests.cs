@@ -48,6 +48,7 @@ public class ModelTests
     }
 
     static ModelEndpoint Endpoint(string provider, bool voice = false) => ModelEndpoint.Resolve(Preset(provider, voice), voice);
+    static ModelEndpoint QwenMtEndpoint() => ModelEndpoint.Resolve(Preset("bailian") with { Model = "qwen-mt-flash" }, false);
     static object Chat(string text) => new { choices = new[] { new { finish_reason = "stop", message = new { content = text } } } };
 
     sealed class TestClipboard : IReplyClipboard
@@ -433,7 +434,7 @@ public class ModelTests
         var asr = new ModelClient(Endpoint("bailian", true), "demo", http);
         foreach (bool dictate in new[] { false, true })
             Assert.Equal("ok", await asr.RecognizeAsync([0, 1], default, plan.Speech(dictate, "en")));
-        var mt = new ModelClient(Endpoint("bailian"), "demo", http);
+        var mt = new ModelClient(QwenMtEndpoint(), "demo", http);
         Assert.Equal("捷风", await mt.TranslateAsync("ジェット", default, plan: plan));
         Assert.Equal("ジェット", await mt.TranslateAsync("捷风", default, plan: plan, source: Source.Dictation));
     }
@@ -444,7 +445,7 @@ public class ModelTests
         Assert.Equal(["bailian", "deepseek", "tencent"], Providers.All.Select(p => p.Id));
         Assert.Equal(["deepseek-flash", "deepseek-v4-pro"], Providers.DeepSeek.Text);
         Assert.Equal([Providers.DeepSeekAsr], Providers.DeepSeek.Audio!);
-        Assert.Equal(["qwen-mt-flash", "qwen-flash", "qwen3.7-flash", "qwen3.8-flash"], Providers.Bailian.Text);
+        Assert.Equal(["qwen-flash", "qwen3.7-flash", "qwen3.8-flash", "qwen-mt-flash"], Providers.Bailian.Text);
         Assert.Equal([Providers.QwenAudioAsr, Providers.QwenAsr], Providers.Bailian.Audio!);
         Assert.Equal(["hy-mt3-pro", "hy4-flash", "hy-mt3-lite"], Providers.Tencent.Text);
         Assert.Equal([Providers.HyAsr], Providers.Tencent.Audio!);
@@ -474,7 +475,7 @@ public class ModelTests
     [InlineData("deepseek", "https://api.deepseek.com/chat/completions")]
     public async Task TranslationUsesEachProvidersWireFormatAndBothOriginalPrompts(string provider, string uri)
     {
-        var endpoint = Endpoint(provider);
+        var endpoint = provider == "bailian" ? QwenMtEndpoint() : Endpoint(provider);
         int calls = 0;
         using var http = Http(async request =>
         {
@@ -537,7 +538,7 @@ public class ModelTests
             Assert.Contains("mixed Chinese and English", options.GetProperty("domains").GetString());
             return Chat("去 A 点，有两个人");
         });
-        var services = new ModelServices(new(Endpoint("bailian"), "demo-text", http),
+        var services = new ModelServices(new(QwenMtEndpoint(), "demo-text", http),
             new(Endpoint("bailian", true), "demo-voice", http));
         List<Message> messages = [];
         var translator = new Translator(services, messages.Add, Assert.Fail, default);
@@ -1135,7 +1136,7 @@ public class ModelTests
         var previous = endpoint.Profile with { Model = "ASR（自动语种）", Credential = id };
         var options = new Options
         {
-            Services = new(Preset("bailian"), previous),
+            Services = new(Preset("bailian") with { Model = "qwen-mt-flash" }, previous),
             SavedModels = new() { ["asr:deepseek"] = previous }
         };
         var store = new ModelStore(options, vault, _ => Assert.Fail());
