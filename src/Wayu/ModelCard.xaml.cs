@@ -82,7 +82,8 @@ public partial class ModelCard : UserControl
         Protocol.IsEnabled = false;
         Address.IsReadOnly = Selected.Id == "bailian";
         AddressLabel.Text = "API 地址";
-        Address.ToolTip = "填写含版本路径的基址，如 https://tokenhub.tencentmaas.com/v1";
+        Address.ToolTip = Selected.Id == "bailian" ? "根据业务空间 ID 自动填写" : $"官方基址：{Selected.Address}";
+        Model.IsEditable = profile.Protocol != "deepseek-asr";
         Tenant.Visibility = Show(Selected.Id == "bailian");
         TenantLabel.Text = "业务空间 ID";
         Advanced.Visibility = Show(Selected.Id == "bailian" || profile.Address != Selected.Address);
@@ -96,7 +97,9 @@ public partial class ModelCard : UserControl
     {
         ModelText.RemoveValueChanged(Model, ModelChanged);
         Model.ItemsSource = items;
-        Model.Text = text;
+        // With text search off, setting Text alone leaves the read-only selection box blank.
+        if (Model.IsEditable) Model.Text = text;
+        else Model.SelectedItem = text;
         ModelText.AddValueChanged(Model, ModelChanged);
     }
 

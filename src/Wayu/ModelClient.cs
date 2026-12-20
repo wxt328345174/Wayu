@@ -161,7 +161,8 @@ internal sealed class ModelClient
             {
                 ["model"] = Profile.Model, ["messages"] = new[] { new { role = "user", content = prompt } }
             };
-            if (Profile.Provider == "tencent" && Profile.Model.StartsWith("hy4", StringComparison.OrdinalIgnoreCase))
+            if (Profile.Provider == "deepseek" ||
+                Profile.Provider == "tencent" && Profile.Model.StartsWith("hy4", StringComparison.OrdinalIgnoreCase))
                 body["thinking"] = new { type = "disabled" };
             if (Profile.Provider == "bailian" && Profile.Model.Contains("flash", StringComparison.OrdinalIgnoreCase))
                 body["enable_thinking"] = false;
@@ -199,6 +200,12 @@ internal sealed class ModelClient
 
     HttpContent AudioPayload(byte[] wav, SpeechHints? hints)
     {
+        if (Profile.Protocol == "deepseek-asr")
+        {
+            var file = new ByteArrayContent(wav);
+            file.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+            return new MultipartFormDataContent { { file, "file", "voice.wav" } };
+        }
         if (Profile.Protocol == "hy")
             return JsonContent.Create(new
             {
@@ -251,6 +258,7 @@ internal sealed class ModelClient
                 throw new HubException("语音转写未完成，请检查模型权限。");
             text = Field(output, "text");
         }
+        else if (Profile.Protocol == "deepseek-asr") text = Field(root, "text");
         else text = bailianAudio ? BailianAudioText(root) : ChatText(root);
         if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。");
         return text?.Trim() ?? throw new HubException("未收到转写文本，请检查接口协议。");

@@ -90,7 +90,7 @@
                     </StackPanel>
                 </DockPanel>
                 <Button Name="Copy" TabIndex="12" Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Content="使用翻译密钥" Click="CopyKey"
-                        ToolTip="适用于两项使用同一腾讯云广州地址或同一阿里云百炼业务空间。保存后两份密钥独立管理。"/>
+                        ToolTip="两项均用 DeepSeek 官方地址、腾讯云广州官方地址或同一百炼业务空间时可复制。保存后两份密钥独立管理。"/>
             </StackPanel>
             <Border Visibility="{Binding Visibility, ElementName=Result}" Background="{StaticResource SurfaceSubtle}"
                     BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">

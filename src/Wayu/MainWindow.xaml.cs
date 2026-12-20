@@ -1026,8 +1026,13 @@ public partial class MainWindow : Window
             bool voice = services.Translation.Configured;
             var missing = models.Current.For(voice);
             string kind = voice ? "语音识别" : "翻译";
-            string key = missing.Provider == "bailian" ? "业务空间 ID 和 API 密钥" : "广州地域的 API 密钥";
-            Feedback.Text = $"请在「{kind}」中保存{key}，再点「{(voice ? "测试语音" : "测试翻译")}」。";
+            string key = missing.Provider switch
+            {
+                "bailian" => "业务空间 ID 和 API 密钥",
+                "tencent" => "广州地域的 API 密钥",
+                _ => "DeepSeek API 密钥"
+            };
+            Feedback.Text = $"请在「{kind}」中填写 {key}，点「{(voice ? "测试语音" : "测试翻译")}」，成功后保存。";
             if (voice) SpeechCard.BringIntoView();
             return;
         }

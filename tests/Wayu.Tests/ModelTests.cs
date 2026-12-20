@@ -51,18 +51,20 @@ public class ModelTests
     static object Chat(string text) => new { choices = new[] { new { finish_reason = "stop", message = new { content = text } } } };
 
     [Fact]
-    public void OnlyTestedBailianAndTencentProvidersAreExposedWithBailianDefault()
+    public void ProvidersDefaultToDeepSeekFlashAndBailianAudio31()
     {
-        Assert.Equal(["bailian", "tencent"], Providers.All.Select(p => p.Id));
+        Assert.Equal(["bailian", "tencent", "deepseek"], Providers.All.Select(p => p.Id));
+        Assert.Equal(["deepseek-flash", "deepseek-v4-pro"], Providers.DeepSeek.Text);
+        Assert.Equal([Providers.DeepSeekAsr], Providers.DeepSeek.Audio!);
         Assert.Equal(["qwen-mt-flash", "qwen-flash", "qwen3.7-flash", "qwen3.8-flash"], Providers.Bailian.Text);
         Assert.Equal([Providers.QwenAudioAsr, Providers.QwenAsr], Providers.Bailian.Audio!);
         Assert.Equal(["hy-mt3-pro", "hy4-flash", "hy-mt3-lite"], Providers.Tencent.Text);
         Assert.Equal([Providers.HyAsr], Providers.Tencent.Audio!);
 
         var defaults = ModelAccounts.Defaults();
-        Assert.Equal("bailian", defaults.Translation.Provider);
-        Assert.Equal("qwen-mt-flash", defaults.Translation.Model);
-        Assert.True(defaults.Translation.IsUnconfiguredBailian);
+        Assert.Equal("deepseek", defaults.Translation.Provider);
+        Assert.Equal("deepseek-flash", defaults.Translation.Model);
+        Assert.True(ModelEndpoint.Resolve(defaults.Translation, false).OfficialDeepSeek);
         Assert.Equal("bailian", defaults.Speech.Provider);
         Assert.Equal(Providers.QwenAudioAsr, defaults.Speech.Model);
         Assert.True(defaults.Speech.IsUnconfiguredBailian);
@@ -74,12 +76,14 @@ public class ModelTests
         Assert.False(store.Configured(true));
         Assert.False(store.Client(false).Configured);
         Assert.False(store.Client(true).Configured);
-        Assert.Throws<HubException>(() => ModelEndpoint.Resolve(defaults.Translation, false));
+        Assert.Throws<HubException>(() => ModelEndpoint.Resolve(defaults.Speech, true));
+        Assert.Empty(vault.Reads);
     }
 
     [Theory]
     [InlineData("bailian", "https://llm-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions")]
     [InlineData("tencent", "https://tokenhub.tencentmaas.com/v1/chat/completions")]
+    [InlineData("deepseek", "https://api.deepseek.com/chat/completions")]
     public async Task TranslationUsesEachProvidersWireFormatAndBothOriginalPrompts(string provider, string uri)
     {
         var endpoint = Endpoint(provider);
@@ -114,7 +118,9 @@ public class ModelTests
                     2 => "test-style\n请在中路等我",
                     _ => Lexicon.EnglishPrompt("请在中路等我", null, dedicatedMt: dedicatedMt)
                 }, prompt);
-                Assert.Equal(2, root.EnumerateObject().Count());
+                if (provider == "deepseek")
+                    Assert.Equal("disabled", root.GetProperty("thinking").GetProperty("type").GetString());
+                Assert.Equal(provider == "deepseek" ? 3 : 2, root.EnumerateObject().Count());
             }
             return Chat(calls == 1 ? "请看中路" : "hold on");
         });
@@ -186,6 +192,57 @@ public class ModelTests
             return new { output = new { text = "hello" } };
         });
         Assert.Equal("hello", await new ModelClient(endpoint, "demo-voice", http).RecognizeAsync(wav, default));
+    }
+
+    [Theory]
+    [InlineData("deepseek-flash")]
+    [InlineData("deepseek-v4-pro")]
+    public async Task DeepSeekUsesGlossaryAndContextWithoutReturningReasoning(string model)
+    {
+        var endpoint = ModelEndpoint.Resolve(Preset("deepseek") with { Model = model }, false);
+        string[] context = ["They are at A"];
+        using var http = Http(async request =>
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync());
+            var root = json.RootElement;
+            Assert.Equal(model, root.GetProperty("model").GetString());
+            Assert.Equal("disabled", root.GetProperty("thinking").GetProperty("type").GetString());
+            string? prompt = root.GetProperty("messages")[0].GetProperty("content").GetString();
+            Assert.Equal(Lexicon.Prompt("Clove A main", Lexicon.TermStyleBilingual, context), prompt);
+            Assert.Contains("暮蝶", prompt);
+            Assert.Contains(context[0], prompt);
+            return new { choices = new[] { new { message = new { reasoning_content = "hidden", content = "暮蝶在A大" } } } };
+        });
+        var client = new ModelClient(endpoint, "demo-text", http);
+        Assert.Equal("暮蝶在A大", await client.TranslateAsync("Clove A main", default,
+            termStyle: Lexicon.TermStyleBilingual, context: context));
+    }
+
+    [Fact]
+    public async Task DeepSeekAsrSendsOnlyWavAndRejectsReflectedCredentials()
+    {
+        var endpoint = Endpoint("deepseek", true);
+        Assert.Equal("https://api.deepseek.com/v1/tools/asr", endpoint.Request.AbsoluteUri);
+        Assert.Equal(endpoint.Scope, ModelEndpoint.Resolve(endpoint.Profile with
+            { Address = "https://api.deepseek.com/v1" }, true).Scope);
+        Assert.Throws<HubException>(() => ModelEndpoint.Resolve(endpoint.Profile with { Model = "other" }, true));
+        Assert.Throws<HubException>(() => ModelEndpoint.Resolve(endpoint.Profile with { Protocol = "qwen" }, true));
+        byte[] wav = Clip.EncodeWave([22, -25, 1, 5]);
+        int count = 0;
+        using var http = Http(async request =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal(endpoint.Request, request.RequestUri);
+            Assert.Equal("Bearer demo-voice", request.Headers.Authorization!.ToString());
+            var file = Assert.Single(Assert.IsType<MultipartFormDataContent>(request.Content));
+            Assert.Equal("file", file.Headers.ContentDisposition!.Name!.Trim('"'));
+            Assert.Equal("audio/wav", file.Headers.ContentType!.MediaType);
+            Assert.Equal(wav, await file.ReadAsByteArrayAsync());
+            return new { text = ++count == 1 ? "  two mid  " : "demo-voice" };
+        });
+        var client = new ModelClient(endpoint, "demo-voice", http);
+        Assert.Equal("two mid", await client.RecognizeAsync(wav, default, new("zh", "private", new Dictionary<string, int> { ["test"] = 1 })));
+        await Assert.ThrowsAsync<HubException>(() => client.RecognizeAsync(wav, default));
     }
 
     [Fact]
@@ -424,7 +481,7 @@ public class ModelTests
         var store = new ModelStore(options, new MemoryVault(), _ => Assert.Fail());
         Assert.NotNull(store.Warning);
         Assert.Null(options.SavedModels);
-        Assert.True(store.Current.Translation.IsUnconfiguredBailian);
+        Assert.Equal(Providers.DeepSeek.Preset(false), store.Current.Translation);
         Assert.Equal("tencent", store.Current.Speech.Provider);
     }
 
@@ -524,6 +581,31 @@ public class ModelTests
     }
 
     [Fact]
+    public void DeepSeekKeysStayIndependentAndCanOnlyBeCopiedBetweenOfficialEndpoints()
+    {
+        var store = new ModelStore(new Options { Services = ModelAccounts.Defaults() }, new MemoryVault(), _ => { });
+        var mt = Endpoint("deepseek");
+        var speech = Endpoint("deepseek", true);
+        var other = ModelEndpoint.Resolve(speech.Profile with { Address = "https://other.invalid" }, true);
+        store.Save(mt, "demo-deepseek", false);
+        Assert.True(store.CanCopyTranslationKey(speech));
+        Assert.False(store.CanCopyTranslationKey(other));
+        Assert.Throws<HubException>(() => store.CopyTranslationKey(other));
+        Assert.Throws<HubException>(() => store.CopyTranslationKey(Endpoint("tencent", true)));
+        store.Save(speech, store.CopyTranslationKey(speech), false);
+        Assert.NotEqual(store.Current.Translation.Credential, store.Current.Speech.Credential);
+        Assert.Empty(store.Read(other));
+        store.Save(ModelEndpoint.Resolve(mt.Profile with { Model = "deepseek-v4-pro" }, false), "", false);
+        store.Save(Endpoint("bailian"), "other-key", false);
+        Assert.Equal("deepseek-v4-pro", store.Recall("deepseek", false).Model);
+        Assert.Equal("demo-deepseek", store.Read(mt));
+        Assert.False(store.CanCopyTranslationKey(speech));
+        store.Save(ModelEndpoint.Resolve(mt.Profile with { Address = "https://other.invalid" }, false), "demo-alt", false);
+        Assert.False(store.CanCopyTranslationKey(speech));
+        Assert.Equal("demo-deepseek", store.Read(speech));
+    }
+
+    [Fact]
     public void ExistingSettingsFileKeepsLegacyChoicesAndNoExtraSources()
     {
         string path = Path.GetTempFileName();
@@ -577,6 +659,11 @@ public class ModelTests
     [InlineData("bailian", "tencent")]
     [InlineData("tencent", "bailian")]
     [InlineData("tencent", "tencent")]
+    [InlineData("deepseek", "tencent")]
+    [InlineData("deepseek", "bailian")]
+    [InlineData("bailian", "deepseek")]
+    [InlineData("tencent", "deepseek")]
+    [InlineData("deepseek", "deepseek")]
     public async Task MixedPipelineNeverSendsAudioToTranslationOrPromptToRecognition(string mt, string asr)
     {
         const string line = "please join us at the shop";
@@ -593,6 +680,7 @@ public class ModelTests
                 Assert.Equal("voice-secret", request.Headers.Authorization!.Parameter);
                 Assert.DoesNotContain("my-prompt", body);
                 Assert.DoesNotContain("将以下", body);
+                if (asr == "deepseek") return new { text = line };
                 return new { output = new { text = line } };
             }
             Assert.Equal(text.Request, request.RequestUri);
@@ -616,9 +704,9 @@ public class ModelTests
     [Theory]
     [InlineData("openai", "chat", "gpt-5.4-mini", "openai", "wav", "gpt-transcribe")]
     [InlineData("anthropic", "claude", "claude-haiku-5-5", "tencent", "hy", Providers.HyAsr)]
-    [InlineData("deepseek", "chat", "deepseek-flash", "silicon", "wav", "FunAudioLLM/SenseVoiceSmall")]
+    [InlineData("silicon", "chat", "demo", "silicon", "wav", "FunAudioLLM/SenseVoiceSmall")]
     [InlineData("compatible", "chat", "demo", "custom", "wav", "demo-asr")]
-    public void RemovedProvidersFallBackSafelyToBailianDefaults(
+    public void RemovedProvidersFallBackSafelyToCurrentDefaults(
         string mtProvider, string mtProtocol, string mtModel,
         string asrProvider, string asrProtocol, string asrModel)
     {
@@ -631,9 +719,9 @@ public class ModelTests
         };
         var store = new ModelStore(options, vault, _ => { });
         Assert.NotNull(store.Warning);
-        Assert.Equal("bailian", store.Current.Translation.Provider);
+        Assert.Equal("deepseek", store.Current.Translation.Provider);
         Assert.Equal("chat", store.Current.Translation.Protocol);
-        Assert.Equal("qwen-mt-flash", store.Current.Translation.Model);
+        Assert.Equal("deepseek-flash", store.Current.Translation.Model);
         if (asrProvider == "tencent")
         {
             Assert.Equal("tencent", store.Current.Speech.Provider);
@@ -648,6 +736,28 @@ public class ModelTests
         }
         Assert.False(store.Configured(false));
         Assert.False(store.Configured(true));
+    }
+
+    [Fact]
+    public void DeepSeekAsrLabelUpgradeKeepsActiveAndRememberedCredentialsAndExistingTranslation()
+    {
+        var vault = new MemoryVault();
+        var endpoint = Endpoint("deepseek", true);
+        var id = Guid.NewGuid();
+        vault.Values[endpoint.Target(id)] = "demo-speech";
+        var previous = endpoint.Profile with { Model = "ASR（自动语种）", Credential = id };
+        var options = new Options
+        {
+            Services = new(Preset("bailian"), previous),
+            SavedModels = new() { ["asr:deepseek"] = previous }
+        };
+        var store = new ModelStore(options, vault, _ => Assert.Fail());
+        Assert.Null(store.Warning);
+        Assert.Equal("qwen-mt-flash", store.Current.Translation.Model);
+        Assert.Equal("DeepSeek ASR", store.Current.Speech.Model);
+        Assert.Equal(store.Current.Speech, options.SavedModels!["asr:deepseek"]);
+        Assert.Equal("demo-speech", store.Read(endpoint));
+        Assert.Throws<HubException>(() => ModelEndpoint.Resolve(Preset("deepseek") with { Model = "DeepSeek ASR" }, false));
     }
 
     [Fact]

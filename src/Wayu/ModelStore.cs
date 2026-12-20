@@ -64,7 +64,7 @@ internal sealed class ModelStore
             catch (HubException) { }
         }
         Warning = "部分服务配置无效，请在「模型配置」中重新设置。";
-        return Providers.Bailian.Preset(voice);
+        return ModelAccounts.Defaults().For(voice);
     }
 
     // Write and verify fresh targets before publishing their IDs in the atomic settings file.
@@ -178,6 +178,7 @@ internal sealed class ModelStore
 
     static bool SameKeyOrigin(ModelEndpoint source, ModelEndpoint destination) =>
         source.OfficialTencent && destination.OfficialTencent ||
+        source.OfficialDeepSeek && destination.OfficialDeepSeek ||
         source.OfficialBailian && destination.OfficialBailian && source.Profile.Workspace == destination.Profile.Workspace;
 
     public bool CanCopyTranslationKey(ModelEndpoint? destination)

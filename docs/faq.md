@@ -4,7 +4,7 @@
 
 ## 下载哪个文件？
 
-在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)找到 **Assets**。第一次用选 `Wayu-0.4.0-Setup.exe`，装好后从开始菜单打开「瓦语」。用 ZIP 时，选 `Wayu-0.4.0-win-x64.zip` 并完整解压。**Source code** 里没有可直接运行的程序。
+在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)找到 **Assets**。第一次用选 `Wayu-0.4.1-Setup.exe`，装好后从开始菜单打开「瓦语」。用 ZIP 时，选 `Wayu-0.4.1-win-x64.zip` 并完整解压。**Source code** 里没有可直接运行的程序。
 
 ## 无法启动，或提示模型加载失败
 
@@ -16,13 +16,13 @@
 
 暂停后打开「模型配置」，分别点「测试翻译」和「测试语音」。只用文字时，关掉主页的三项语音功能即可。显示「正常（未保存）」时，记得在该卡片上点「保存」。
 
-- 提示密钥或权限有误时，检查厂商、地域、完整的 API Key 和模型权限。使用[阿里云百炼默认配置](start.md#连接阿里云百炼默认)时核对北京地域的业务空间 ID；使用[腾讯云配置](start.md#连接腾讯云-tokenhub)时选广州，不能只填 Key ID。
+- 提示密钥或权限有误时，检查厂商、地域、完整的 API Key 和模型权限。默认的 [DeepSeek 翻译](start.md#连接-deepseek)和[百炼语音](start.md#连接阿里云百炼)各用自己的密钥。百炼还要核对北京地域的业务空间 ID。使用[腾讯云](start.md#连接腾讯云-tokenhub)时选广州，不能只填 Key ID。
 - 切换厂商或地址后，先核对请求地址，再填写对应的密钥。想回到原来保存的配置，点「撤销改动」。
 - 模型下拉框列出推荐模型，也可以直接在模型栏手输其他模型名称再测试。[查看推荐模型列表](start.md#推荐模型列表)
 
 ## 测试语音失败怎么办？
 
-如果提示未找到可用的 Windows 语音包，请到「Windows 设置 → 时间和语言 → 语音」添加中文或英文语音包后重试。瓦语会优先用英文语音包，缺少时自动改用中文或其他可用语音包。如果提示模型权限，请确认密钥可以访问所选的同步语音模型（默认阿里云百炼 `qwen-audio-3.1-asr-flash`，腾讯云为 `hy-asr-3.0`）。测试通过后还要单独选好麦克风或队友声道。
+如果提示未找到可用的 Windows 语音包，请到「Windows 设置 → 时间和语言 → 语音」添加中文或英文语音包后重试。瓦语会优先用英文语音包，缺少时自动改用中文或其他可用语音包。如果提示模型权限，请确认密钥可以访问[所选的语音识别服务](start.md#推荐模型列表)。测试通过后还要单独选好麦克风或队友声道。
 
 ## 只看文字，为什么还要选麦克风？
 
@@ -72,8 +72,8 @@
 在下载文件夹中打开 PowerShell，运行对应的命令，把输出的 **Hash** 和发布页上同名文件的 SHA-256 逐位对照。两者不同请勿运行。
 
 ```powershell
-Get-FileHash -LiteralPath .\Wayu-0.4.0-Setup.exe
-Get-FileHash -LiteralPath .\Wayu-0.4.0-win-x64.zip
+Get-FileHash -LiteralPath .\Wayu-0.4.1-Setup.exe
+Get-FileHash -LiteralPath .\Wayu-0.4.1-win-x64.zip
 ```
 
 ## 怎么卸载

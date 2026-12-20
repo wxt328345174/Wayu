@@ -526,7 +526,7 @@
                           <TextBlock Grid.Row="2" Text="队友语种" Foreground="{StaticResource InkSecondary}"/>
                           <ComboBox Grid.Column="1" Grid.Row="2" Name="TeamLanguageBox" AutomationProperties.Name="队友语音语种"
                                     DisplayMemberPath="Label" SelectionChanged="OptionChanged"
-                                    ToolTip="中英玩家混杂建议保持「自动（中英）」；纯英文外服局可切为「主要英文」。需语音识别接口支持语种参数（如阿里云百炼或兼容接口），中译英始终按中文识别。"/>
+                                    ToolTip="百炼支持语种提示。混合对局建议保持「自动（中英）」，纯英文对局可切为「主要英文」。中译英向百炼提示中文。DeepSeek 和腾讯云不接收语种提示。"/>
                         </Grid>
                         <Border Name="TeamListenCard" Visibility="Collapsed" CornerRadius="6" BorderThickness="1" Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource Line}" Padding="10,8" Margin="0,10,0,0">
                           <StackPanel>

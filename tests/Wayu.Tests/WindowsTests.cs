@@ -78,6 +78,8 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         try
         {
             var preset = Options.Load(path);
+            Assert.Equal(Providers.DeepSeek.Preset(false), preset.Services!.Translation);
+            Assert.Equal(Providers.Bailian.Preset(true), preset.Services.Speech);
             Assert.True(preset.TextEnabled && preset.TeamVoiceEnabled && preset.SelfVoiceEnabled && preset.DictationEnabled);
             Assert.True(preset.AutoCheckUpdates && preset.Locked && preset.HistoryEnabled);
             Assert.False(preset.SupportCollapsed);
@@ -238,9 +240,9 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
                 Assert.True(Assert.Single(window.Device.Items.Cast<AudioChoice>()).Cable);
                 Assert.DoesNotContain(window.Mic.Items.Cast<AudioChoice>(), x => x.Cable);
                 Assert.Equal("V", ((TalkKey)window.TalkButton.SelectedItem).Label);
-                Assert.Equal("qwen-mt-flash", window.HomeTranslationModel.Text);
+                Assert.Equal("deepseek-flash", window.HomeTranslationModel.Text);
                 Assert.Equal(Providers.QwenAudioAsr, window.HomeVoiceModel.Text);
-                Assert.Equal("qwen-mt-flash", window.TranslationCard.Model.Text);
+                Assert.Equal("deepseek-flash", window.TranslationCard.Model.Text);
                 Assert.Equal(Providers.QwenAudioAsr, window.SpeechCard.Model.Text);
                 Assert.False(window.TranslationCard.Changed || window.SpeechCard.Changed);
                 Assert.False(window.Mic.IsEnabled);
@@ -314,7 +316,8 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
                                 Assert.True(card.Test.ActualWidth >= 74);
                                 Assert.True(card.Save.TranslatePoint(new Point(card.Save.ActualWidth, 0), root).X <= width);
                                 Assert.Empty(card.KeyInput.Password);
-                                Assert.Equal(Visibility.Visible, card.Advanced.Visibility);
+                                Assert.Equal(card == window.SpeechCard ? Visibility.Visible : Visibility.Collapsed,
+                                    card.Advanced.Visibility);
                             }
                             Assert.True(window.NavLogs.TranslatePoint(new Point(0, window.NavLogs.ActualHeight), root).Y <= height);
                             Assert.True(window.VersionLabel.TranslatePoint(new Point(0, window.VersionLabel.ActualHeight), root).Y < height - 16);
@@ -658,8 +661,15 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         main.ToggleTranslation();
         Assert.Equal("配置翻译服务", main.CloudStatus.Content);
         Assert.True(main.NavModels.IsChecked);
-        Assert.Contains("业务空间 ID 和 API 密钥", main.Feedback.Text);
+        Assert.Contains("DeepSeek API 密钥", main.Feedback.Text);
+        Assert.DoesNotContain("业务空间", main.Feedback.Text);
         Assert.Contains("测试翻译", main.Feedback.Text);
+        main.TranslationCard.KeyInput.Password = "demo-key";
+        main.TranslationCard.Save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        main.ToggleTranslation();
+        Assert.Contains("业务空间 ID 和 API 密钥", main.Feedback.Text);
+        Assert.Contains("测试语音", main.Feedback.Text);
+        Assert.Equal(Visibility.Collapsed, main.SpeechCard.Copy.Visibility);
         Assert.Equal("开始翻译", main.StartButton.Content);
         main.Close();
 
@@ -983,7 +993,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
             Assert.Equal(card, Bounds(window.PromptCard));
             Assert.Equal(Visibility.Visible, window.SavePromptButton.Visibility);
             Assert.Equal(Visibility.Visible, window.ResetPromptButton.Visibility);
-            Assert.Contains("阿里云百炼", window.PromptHint.Text);
+            Assert.Contains("DeepSeek", window.PromptHint.Text);
             Assert.Equal(Lexicon.DefaultEnglishPrompt, window.PromptInput.Text.ReplaceLineEndings("\n"));
             Assert.False(window.SavePromptButton.IsEnabled);
             Assert.True(Bounds(window.SavePromptButton).Right < width);
@@ -1013,6 +1023,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         window.PromptInput.Text = draft;
         Assert.True(window.SavePromptButton.IsEnabled);
         Assert.Null(settings.EnglishPrompt);
+        window.TranslationCard.Vendor.SelectedItem = Providers.Bailian.Name;
         window.TranslationCard.Workspace.Text = "ws-prompt";
         window.TranslationCard.Model.Text = "qwen-flash";
         window.TranslationCard.KeyInput.Password = "test";
@@ -1091,6 +1102,38 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         reopened.Close();
     }
 
+    [Fact]
+    public Task DeepSeekSpeechShowsSelectedModelAfterSwitchAndReload() => ui.RunAsync(_ =>
+    {
+        var store = new ModelStore(new Options { Services = ModelAccounts.Defaults() }, new MemoryVault(), _ => { });
+        var card = new ModelCard();
+        card.Attach(true, store, () => { }, default);
+        void CheckSelection(string name)
+        {
+            RenderPanel(card, 760, 260, name, 1.25);
+            Assert.Equal(Providers.DeepSeekAsr, card.Model.Text);
+            Assert.Equal(Providers.DeepSeekAsr, card.Model.SelectedItem);
+            Assert.Equal(Providers.DeepSeekAsr, card.Model.SelectionBoxItem);
+        }
+        try
+        {
+            card.Vendor.SelectedItem = "DeepSeek";
+            CheckSelection("DeepSeekSwitch");
+            card.KeyInput.Password = "demo-asr";
+            CheckSelection("DeepSeekInput");
+            store.Save(ModelEndpoint.Resolve(Providers.DeepSeek.Preset(true), true), "demo-asr", false);
+            card.Reset();
+            Assert.False(card.Changed);
+            card.Vendor.SelectedItem = Providers.Bailian.Name;
+            Assert.True(card.Model.IsEditable);
+            card.Vendor.SelectedItem = "DeepSeek";
+            CheckSelection("DeepSeekRecall");
+            Assert.Equal(Visibility.Visible, card.Stored.Visibility);
+            Assert.False(card.Changed);
+        }
+        finally { card.Detach(); }
+    }, 15);
+
     static void CheckCloudPanels(LogWriter writer)
     {
         static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1107,14 +1150,20 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
             return Task.FromResult((service.Voice ? "Hello, welcome to the team." : "中路两个，B 点一个", 321L));
         };
         window.NavModels.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Equal(["阿里云百炼（北京）", "腾讯云 TokenHub（广州）"], mt.Vendor.Items.Cast<string>());
-        Assert.Equal(["阿里云百炼（北京）", "腾讯云 TokenHub（广州）"], asr.Vendor.Items.Cast<string>());
-        Assert.Equal("qwen-mt-flash", mt.Model.Text);
+        Assert.Equal(["阿里云百炼（北京）", "腾讯云 TokenHub（广州）", "DeepSeek"], mt.Vendor.Items.Cast<string>());
+        Assert.Equal(["阿里云百炼（北京）", "腾讯云 TokenHub（广州）", "DeepSeek"], asr.Vendor.Items.Cast<string>());
+        Assert.Equal("deepseek-flash", mt.Model.Text);
         Assert.Equal(Providers.QwenAudioAsr, asr.Model.Text);
+        Assert.Equal(Visibility.Collapsed, mt.Tenant.Visibility);
+        Assert.Equal(Visibility.Visible, asr.Tenant.Visibility);
+        Assert.Equal(Visibility.Collapsed, asr.Copy.Visibility);
+        RenderPanel(root, 1040, 695, "ModelFresh");
+        mt.Vendor.SelectedItem = Providers.Bailian.Name;
+        Assert.Equal("qwen-mt-flash", mt.Model.Text);
         Assert.Equal(Visibility.Visible, mt.Advanced.Visibility);
         Assert.Equal(Visibility.Visible, mt.Tenant.Visibility);
         Assert.True(mt.Model.IsEditable);
-        RenderPanel(root, 1040, 695, "ModelFresh");
+        RenderPanel(root, 1040, 695, "ModelBailian");
 
         mt.Workspace.Text = "ws-ui-bailian";
         mt.KeyInput.Password = "private";
@@ -1196,6 +1245,29 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         mt.Vendor.SelectedIndex = 1;
         Assert.Equal("hy4-flash", mt.Model.Text);
         Assert.Equal("已保存", mt.KeyStatus.Text);
+        mt.Vendor.SelectedItem = "DeepSeek";
+        asr.Vendor.SelectedItem = "DeepSeek";
+        Assert.Equal("deepseek-flash", mt.Model.Text);
+        Assert.Equal(Providers.DeepSeekAsr, asr.Model.Text);
+        Assert.False(asr.Model.IsEditable);
+        Assert.Equal(Visibility.Collapsed, asr.Copy.Visibility);
+        mt.Probe = asr.Probe;
+        mt.KeyInput.Password = "demo-ds";
+        Click(mt.Test);
+        Assert.Contains("未保存", mt.Result.Text);
+        Click(mt.Save);
+        Assert.Equal(Visibility.Visible, asr.Copy.Visibility);
+        Click(asr.Copy);
+        Click(asr.Test);
+        Assert.Contains("Hello", asr.Result.Text);
+        Click(asr.Save);
+        Assert.Equal("deepseek-flash", window.HomeTranslationModel.Text);
+        Assert.Equal(Providers.DeepSeekAsr, window.HomeVoiceModel.Text);
+        asr.Vendor.SelectedIndex = 0;
+        Assert.True(asr.Model.IsEditable);
+        Assert.Equal(Providers.QwenAudioAsr, asr.Model.Text);
+        Click(asr.Undo);
+        Assert.Equal(Providers.DeepSeekAsr, asr.Model.Text);
         window.Close();
     }
 
@@ -2478,6 +2550,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
                 // 模型配置：已保存+测试成功+未保存提醒条+高级展开
                 window.NavModels.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
                 window.TranslationCard.Probe = (svc, _) => Task.FromResult(("中路两个，B 点一个", 285L));
+                window.TranslationCard.Vendor.SelectedItem = Providers.Bailian.Name;
                 window.TranslationCard.Workspace.Text = "ws-demo";
                 window.TranslationCard.KeyInput.Password = "sk-test-token";
                 window.TranslationCard.Save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

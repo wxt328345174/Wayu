@@ -26,7 +26,7 @@ public sealed record ModelAccounts(ModelProfile Translation, ModelProfile Speech
         voice ? this with { Speech = item } : this with { Translation = item };
 
     internal static ModelAccounts Defaults() =>
-        new(Providers.Bailian.Preset(false), Providers.Bailian.Preset(true));
+        new(Providers.DeepSeek.Preset(false), Providers.Bailian.Preset(true));
 
     internal static ModelAccounts LegacyTencent(string? legacy = null) =>
         new(Providers.Tencent.Preset(false) with { Model = legacy is "hy-mt3-lite" or "hy-mt3-plus" ? legacy : Providers.Tencent.Text[0] },
@@ -47,20 +47,25 @@ internal sealed record Provider(string Id, string Name, string Address, string[]
 internal static partial class Providers
 {
     public const string HyAsr = "hy-asr-3.0";
+    // Display label only. The ASR tool accepts no model or language parameter.
+    public const string DeepSeekAsr = "DeepSeek ASR";
     public const string QwenAudioAsr = "qwen-audio-3.1-asr-flash";
     public const string QwenAsr = "qwen3-asr-flash";
     public static readonly Provider Bailian = new("bailian", "阿里云百炼（北京）", "",
         ["qwen-mt-flash", "qwen-flash", "qwen3.7-flash", "qwen3.8-flash"], [QwenAudioAsr, QwenAsr], AudioProtocol: "qwen");
     public static readonly Provider Tencent = new("tencent", "腾讯云 TokenHub（广州）", "https://tokenhub.tencentmaas.com/v1",
         ["hy-mt3-pro", "hy4-flash", "hy-mt3-lite"], [HyAsr], AudioProtocol: "hy");
-    public static readonly Provider[] All = [Bailian, Tencent];
+    public static readonly Provider DeepSeek = new("deepseek", "DeepSeek", "https://api.deepseek.com",
+        ["deepseek-flash", "deepseek-v4-pro"], [DeepSeekAsr], AudioProtocol: "deepseek-asr");
+    public static readonly Provider[] All = [Bailian, Tencent, DeepSeek];
 
     public static Provider? Find(string id, bool voice) => All.FirstOrDefault(p => p.Id == id && (!voice || p.Audio != null));
     public static readonly Dictionary<string, string> Protocols = new()
     {
-        ["chat"] = "Chat Completions", ["hy"] = "TokenHub 同步识别", ["qwen"] = "千问 ASR"
+        ["chat"] = "Chat Completions", ["hy"] = "TokenHub 同步识别", ["qwen"] = "千问 ASR",
+        ["deepseek-asr"] = "DeepSeek ASR"
     };
-    public static bool VoiceProtocol(string protocol) => protocol is "hy" or "qwen";
+    public static bool VoiceProtocol(string protocol) => protocol is "hy" or "qwen" or "deepseek-asr";
     public static string BailianBase(string workspace) => workspace.Length == 0 ? "" :
         $"https://{workspace}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 
@@ -103,6 +108,7 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
         $"Wayu/Models/{(Voice ? "Speech" : "Translation")}/{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Scope)))}/{credential:N}";
 
     public bool OfficialTencent => Profile.Provider == "tencent" && Profile.Address == Providers.Tencent.Address;
+    public bool OfficialDeepSeek => Profile.Provider == "deepseek" && Profile.Address == Providers.DeepSeek.Address;
     public bool OfficialBailian => Profile.Provider == "bailian" && Profile.Workspace.Length > 0 &&
         Profile.Address == Providers.BailianBase(Profile.Workspace);
     public bool IsBailianAudioAsr => Profile.Provider == "bailian" && Voice && IsQwenAudioAsr(Profile.Model);
@@ -122,7 +128,8 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
 
     static readonly Dictionary<string, string> Routes = new()
     {
-        ["chat"] = "/chat/completions", ["hy"] = "/tenlai/asrproxy/hy/sentence_recognition", ["qwen"] = "/chat/completions"
+        ["chat"] = "/chat/completions", ["hy"] = "/tenlai/asrproxy/hy/sentence_recognition", ["qwen"] = "/chat/completions",
+        ["deepseek-asr"] = "/v1/tools/asr"
     };
 
     [GeneratedRegex(@"\A[a-z0-9][a-z0-9-]{0,61}\z")]
@@ -140,7 +147,7 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
 
     public static ModelEndpoint Resolve(ModelProfile profile, bool voice, bool requireModel = true)
     {
-        var provider = Providers.Find(profile.Provider, voice) ?? throw new HubException("仅支持阿里云百炼或腾讯云 TokenHub。");
+        var provider = Providers.Find(profile.Provider, voice) ?? throw new HubException("请选择阿里云百炼、腾讯云 TokenHub 或 DeepSeek。");
         if (profile.Protocol == null || !Routes.TryGetValue(profile.Protocol, out var route) ||
             Providers.VoiceProtocol(profile.Protocol) != voice ||
             profile.Protocol != (voice ? provider.AudioProtocol : provider.TextProtocol))
@@ -172,7 +179,14 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
         if (profile.ModelsPath == null || profile.ModelsPath.Length > 0)
             throw new HubException("当前版本不再支持自定义模型列表路径。");
         string model = profile.Model?.Trim() ?? "";
-        if (requireModel)
+        if (provider.Id == "deepseek" && voice)
+        {
+            // The fixed ASR label is never sent as a model ID. Preserve the previous local preset's scope.
+            if (model == "ASR（自动语种）") model = Providers.DeepSeekAsr;
+            if (requireModel && model != Providers.DeepSeekAsr)
+                throw new HubException("DeepSeek 语音识别只支持自动识别语种。");
+        }
+        else if (requireModel)
         {
             if (!Providers.ValidModel(model)) throw new HubException("请选择或填写正确的模型名称。");
             if (provider.Id == "tencent" && voice && model != Providers.HyAsr)
@@ -186,6 +200,8 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
             throw new HubException("API 地址与当前协议不匹配，请填写基址。");
         if (root.EndsWith("/v1/v1", StringComparison.OrdinalIgnoreCase))
             throw new HubException("API 地址中重复填写了 /v1。");
+        if (profile.Protocol == "deepseek-asr" && root.EndsWith("/v1", StringComparison.Ordinal))
+            root = root[..^3];
         var request = new Uri(root + route);
         // Keep Directory in Scope so existing Bailian and Tencent Credential Manager targets stay identical.
         Uri list = provider.Id == "bailian" ? new Uri(uri, "/api/v1/models") : new Uri(root + "/models");
