@@ -24,28 +24,20 @@ internal sealed record UpdatePackage(Version Version, long Size, string Digest)
     };
 
     static string Name(Version version) => $"Wayu-{version}-Setup.exe";
-    internal static UpdatePackage? Find(JsonElement release, Version version)
+    internal static UpdatePackage? Find(JsonElement data, Version version)
     {
-        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;
-        UpdatePackage? match = null;
-        foreach (var asset in assets.EnumerateArray())
-        {
-            if (asset.ValueKind != JsonValueKind.Object || !asset.TryGetProperty("name", out var name) ||
-                name.ValueKind != JsonValueKind.String || name.GetString() != Name(version)) continue;
-            if (match != null || !asset.TryGetProperty("state", out var state) || state.ValueKind != JsonValueKind.String || state.GetString() != "uploaded" ||
-                !asset.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
-                !size.TryGetInt64(out long bytes) || bytes is <= 0 or > 512 * 1024 * 1024 ||
-                !asset.TryGetProperty("digest", out var digest) || digest.ValueKind != JsonValueKind.String ||
-                digest.GetString() is not { Length: 71 } hash || !hash.StartsWith("sha256:", StringComparison.Ordinal) ||
-                hash.AsSpan(7).ContainsAnyExcept("0123456789abcdefABCDEF")) return null;
-            match = new(version, bytes, hash[7..]);
-        }
-        return match;
+        if (!data.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
+            !size.TryGetInt64(out long bytes) || bytes is <= 0 or > 512 * 1024 * 1024 ||
+            !data.TryGetProperty("sha256", out var digest) || digest.ValueKind != JsonValueKind.String ||
+            digest.GetString() is not { Length: 64 } hash ||
+            hash.AsSpan().ContainsAnyExcept("0123456789abcdefABCDEF")) return null;
+        return new(version, bytes, hash);
     }
 
-    async Task<HttpResponseMessage> OpenAsync(HttpClient client, CancellationToken token)
+    internal static async Task<HttpResponseMessage> OpenAssetAsync(HttpClient client, Version version, bool manifest, CancellationToken token)
     {
-        Uri url = new($"https://github.com/{PublicRelease.Repository}/releases/download/v{Version}/{Name(Version)}");
+        string file = manifest ? "update.json" : Name(version);
+        Uri url = new($"https://github.com/{PublicRelease.Repository}/releases/download/v{version}/{file}");
         for (int hop = 0; hop < 4; hop++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
@@ -67,7 +59,7 @@ internal sealed record UpdatePackage(Version Version, long Size, string Digest)
 
     internal async Task DownloadAsync(HttpClient client, Stream output, IProgress<DownloadProgress> progress, CancellationToken token)
     {
-        using var response = await OpenAsync(client, token).ConfigureAwait(false);
+        using var response = await OpenAssetAsync(client, Version, false, token).ConfigureAwait(false);
         if (response.Content.Headers.ContentLength is long length && length != Size) throw new InvalidDataException();
         await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         byte[] buffer = new byte[81920];

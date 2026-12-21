@@ -10,7 +10,7 @@ internal sealed record PublicRelease(Version Version, string Notes)
 {
     internal const string Repository = "wxt328345174/Wayu";
     internal UpdatePackage? Package { get; init; }
-    const string Endpoint = $"https://api.github.com/repos/{Repository}/releases/latest";
+    const string Endpoint = $"https://github.com/{Repository}/releases/latest";
     internal string Page => $"https://github.com/{Repository}/releases/tag/v{Version}";
     internal bool IsNewer => Version > Version.Parse(App.DisplayVersion);
 
@@ -28,25 +28,45 @@ internal sealed record PublicRelease(Version Version, string Notes)
 
     internal static async Task<PublicRelease?> FetchAsync(HttpClient client, CancellationToken token)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, Endpoint);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(8));
+        using var request = new HttpRequestMessage(HttpMethod.Head, Endpoint);
         request.Headers.UserAgent.ParseAdd("Wayu-Update");
-        request.Headers.Accept.ParseAdd("application/vnd.github+json");
-        using var response = await client.SendAsync(request, token).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
-        response.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
-        var data = doc.RootElement;
-        if (data.ValueKind != JsonValueKind.Object ||
-            !data.TryGetProperty("draft", out var draft) || draft.ValueKind != JsonValueKind.False ||
-            !data.TryGetProperty("prerelease", out var preview) || preview.ValueKind != JsonValueKind.False ||
-            !data.TryGetProperty("tag_name", out var tag) || tag.ValueKind != JsonValueKind.String ||
-            tag.GetString() is not { Length: <= 33 } name || !name.StartsWith('v') ||
-            !Version.TryParse(name.AsSpan(1), out var version) || version.Build < 0 || version.Revision >= 0 ||
-            name != $"v{version}")
-            throw new JsonException();
+        using var redirect = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
+        if (redirect.StatusCode == HttpStatusCode.NotFound) return null;
+        const string prefix = $"https://github.com/{Repository}/releases/tag/v";
+        if (redirect.StatusCode != HttpStatusCode.Found ||
+            redirect.Headers.Location?.OriginalString is not { } location ||
+            !location.StartsWith(prefix, StringComparison.Ordinal) || location.Length > prefix.Length + 32 ||
+            !Version.TryParse(location[prefix.Length..], out var version) || version.Build < 0 ||
+            version.Revision >= 0 || location != prefix + version)
+            throw new HttpRequestException();
 
+        var latest = new PublicRelease(version, "请前往发布页查看版本说明。");
+        if (!latest.IsNewer) return latest;
+        try
+        {
+            using var response = await UpdatePackage.OpenAssetAsync(client, version, true, limit.Token).ConfigureAwait(false);
+            await response.Content.LoadIntoBufferAsync(256 * 1024, limit.Token).ConfigureAwait(false);
+            var bytes = await response.Content.ReadAsByteArrayAsync(limit.Token).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            var data = doc.RootElement;
+            if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("version", out var id) ||
+                id.ValueKind != JsonValueKind.String || id.GetString() != version.ToString()) return latest;
+            return ParseManifest(data, version);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested &&
+            ex is HttpRequestException or JsonException or OperationCanceledException or System.IO.IOException)
+        {
+            // A missing or invalid manifest allows manual download only.
+            return latest;
+        }
+    }
+
+    static PublicRelease ParseManifest(JsonElement data, Version version)
+    {
         // Display only plain text. Ignore all response URLs, HTML and asset locations.
-        var body = data.TryGetProperty("body", out var raw) && raw.ValueKind == JsonValueKind.String
+        var body = data.TryGetProperty("notes", out var raw) && raw.ValueKind == JsonValueKind.String
             ? raw.GetString()!.Trim() : "";
         if (body.Length > 2000) body = body[..2000] + "…";
         string notes = Regex.Replace(body.ReplaceLineEndings("\n"), @"(?m)^#{1,6} +|[\p{Cf}\x00-\x09\x0B-\x1F]", "");
