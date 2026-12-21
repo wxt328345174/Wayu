@@ -14,7 +14,7 @@ using SkiaSharp;
 
 namespace Wayu.Tests;
 
-public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.UiHost>
+public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.UiHost>
 {
     // WPF permits one Application per AppDomain, even after Shutdown. Both tests
     // run on its STA, with independent windows, services and temporary files.
@@ -445,7 +445,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
                 CheckWaiting(overlay.Board);
                 CheckWaiting(window.Preview);
                 RenderPanel(root, 1040, 695, "Waiting");
-                Assert.True(overlay.IsExcludedFromCapture);
+                Assert.True(overlay.IsExcludedFromDuplication);
                 Assert.True(overlay.Locked);
                 Press(0);
                 // Let the real dispatcher timer observe the simulated F2 press with history off.
@@ -471,14 +471,14 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
                 window.HistoryToggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                 overlay.Left = SystemParameters.WorkArea.Left + 16;
                 overlay.Top = SystemParameters.WorkArea.Bottom - 180;
-                Assert.True(overlay.IsExcludedFromCapture);
+                Assert.True(overlay.IsExcludedFromDuplication);
                 Press(0x71);
                 Assert.True(overlay.Locked);
                 Assert.True(saved.Locked);
                 Assert.Equal(overlay.Left, saved.Left);
                 Assert.Equal(overlay.Top, saved.Top);
                 Press(0);
-                Assert.True(overlay.IsExcludedFromCapture);
+                Assert.True(overlay.IsExcludedFromDuplication);
                 Assert.Same(window.Preview.Background, overlay.Board.Background);
                 swatches[2].IsChecked = true;
                 Assert.Equal("#263645", saved!.CaptionBackground);
@@ -545,7 +545,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
                     Press(0);
                     Press(Options.DefaultHistoryKey);
                     CheckVisibleCaptions(window, overlay, 5);
-                    Assert.True(overlay.IsExcludedFromCapture);
+                    Assert.True(overlay.IsExcludedFromDuplication);
                     Press(0);
                     CheckVisibleCaptions(window, overlay, 3);
                     if (waitForIdle && i == 0) CheckIdleCaptions(window, overlay);
@@ -658,7 +658,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         static Overlay Open(Options settings)
         {
             var window = new Overlay(settings) { Opacity = 0 };
-            Assert.True(window.TryExcludeFromCapture());
+            Assert.True(window.PrepareForCapture(settings.ReadsChat));
             window.Show();
             window.UpdateLayout();
             return window;
@@ -700,7 +700,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         Assert.Equal(new Point(4, 4), overlay.RestoreBounds.TopLeft);
         overlay.Render(longRows, 24, true);
         Assert.True(overlay.RestoreBounds.Top >= 4);
-        Assert.True(overlay.IsExcludedFromCapture);
+        Assert.True(overlay.IsExcludedFromDuplication);
         overlay.Close();
 
         var partial = Open(preset with { Left = width - initial.Width + 10, Top = height - initial.Height + 10 });
@@ -787,7 +787,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
             Reset();
             Assert.Equal(expected, saved);
             Assert.Same(overlay, Assert.Single(Application.Current.Windows.OfType<Overlay>()));
-            Assert.True(overlay.Locked && overlay.IsExcludedFromCapture);
+            Assert.True(overlay.Locked && overlay.IsExcludedFromDuplication);
             Assert.False(overlay.IsHitTestVisible);
             Assert.Same(window.Preview.Background, overlay.Board.Background);
             Assert.Equal(0.15, overlay.Board.Background.Opacity);
@@ -2229,7 +2229,7 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         first = first with { Author = null };
         overlay.UpdateLayout();
         Assert.InRange(overlay.ActualHeight, 127, 129);
-        Assert.True(overlay.IsExcludedFromCapture);
+        Assert.True(overlay.IsExcludedFromDuplication);
         CheckVisibleCaptions(window, overlay, 1);
         window.FontSlider.Value = 19;
         Assert.Equal(0, window.DisplayMessage(first));
@@ -2245,14 +2245,14 @@ public class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<WindowsTests.U
         CheckVisibleCaptions(window, overlay, 3);
         Assert.Same(background, overlay.Board.Background);
         Assert.Equal(0.75, overlay.Board.Background.Opacity);
-        Assert.True(overlay.IsExcludedFromCapture);
+        Assert.True(overlay.IsExcludedFromDuplication);
         RenderPanel((FrameworkElement)window.Content, 1040, 695, "LiveCaptions");
         window.FontSlider.Value = 18;
         Assert.Equal(1, window.DisplayMessage(voice));
         CheckVisibleCaptions(window, overlay, 3);
         Assert.Equal(2, window.DisplayMessage(voice with { Id = 5, At = 40, Source = Source.Chat, Speaker = "我" }));
         CheckVisibleCaptions(window, overlay, 3);
-        Assert.True(overlay.IsExcludedFromCapture);
+        Assert.True(overlay.IsExcludedFromDuplication);
         foreach (var content in new[] { text, previewText })
         {
             var activeLabels = CaptionLines(content).Select(line => Assert.Single(line.Children.OfType<TextBlock>())).ToArray();

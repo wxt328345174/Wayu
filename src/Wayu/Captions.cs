@@ -322,9 +322,20 @@ internal static class CaptionPlacement
 
 public sealed class Overlay : Window
 {
-    const uint ExcludeFromCapture = 0x11; // WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+
-    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(nint handle, uint affinity);
-    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(nint handle, out uint affinity);
+    // WCA_EXCLUDED_FROM_DDA targets Desktop Duplication. Display affinity can
+    // make ShadowPlay stop recording the entire desktop as protected content.
+    const int ExcludedFromDda = 24;
+    [StructLayout(LayoutKind.Sequential)]
+    struct CompositionAttribute
+    {
+        public int Attribute;
+        public nint Data;
+        public uint Size;
+    }
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern bool SetWindowCompositionAttribute(nint handle, ref CompositionAttribute attribute);
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern bool GetWindowCompositionAttribute(nint handle, ref CompositionAttribute attribute);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern nint ReadStyle(nint handle, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern nint WriteStyle(nint handle, int index, nint value);
     [DllImport("user32.dll")] static extern bool GetWindowRect(nint handle, out WindowRect rect);
@@ -495,15 +506,28 @@ public sealed class Overlay : Window
         }
         scrollTimer.IsEnabled = Board.Viewports.Any(v => v.ScrollableHeight > 0);
     }
-    // Exclude this HWND before the first sample. Hiding it on each frame would flicker
-    // and could leave stale pixels in either OCR or speaker detection.
-    internal bool TryExcludeFromCapture()
+    // Configure and verify once, before Show. Never hide or move the window per frame.
+    internal bool PrepareForCapture(bool readsChat)
     {
         var handle = new WindowInteropHelper(this).EnsureHandle();
-        return OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)
-            && SetWindowDisplayAffinity(handle, ExcludeFromCapture) && IsExcludedFromCapture;
+        return !readsChat || CheckDdaExclusion(handle, enable: true);
     }
-    internal bool IsExcludedFromCapture => GetWindowDisplayAffinity(Handle, out uint value) && value == ExcludeFromCapture;
+    internal bool IsExcludedFromDuplication => CheckDdaExclusion(Handle, enable: false);
+    static unsafe bool CheckDdaExclusion(nint handle, bool enable)
+    {
+        int excluded = 1; // Win32 BOOL
+        var attribute = new CompositionAttribute
+        {
+            Attribute = ExcludedFromDda, Data = (nint)(&excluded), Size = sizeof(int)
+        };
+        try
+        {
+            if (enable && !SetWindowCompositionAttribute(handle, ref attribute)) return false;
+            excluded = 0;
+            return GetWindowCompositionAttribute(handle, ref attribute) && excluded != 0;
+        }
+        catch (EntryPointNotFoundException) { return false; }
+    }
     public void Lock(bool value)
     {
         Locked = value;

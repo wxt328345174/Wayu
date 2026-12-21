@@ -981,12 +981,12 @@ public partial class MainWindow : Window
         live?.CaptionRendered(message, slot, overlay != null, known);
         return slot;
     }
-    void ShowOverlay()
+    void ShowOverlay(bool readsChat)
     {
         var window = new Overlay(settings);
         window.Board.Background = Preview.Background;
         window.Board.Render(rows, settings.Font);
-        if (!window.TryExcludeFromCapture())
+        if (!window.PrepareForCapture(readsChat))
         {
             window.Close();
         }
@@ -1174,7 +1174,7 @@ public partial class MainWindow : Window
         running = new();
         var ct = running.Token;
         timeline.Clear(); lastLatency = null;
-        Render([]); ShowOverlay(); ShowState("翻译中", true);
+        Render([]); ShowOverlay(config.ReadsChat); ShowState("翻译中", true);
         Terms.IsEnabled = Sources.IsEnabled = false;
         TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = false;
         StartButton.Content = "暂停翻译";
@@ -1185,7 +1185,7 @@ public partial class MainWindow : Window
             log.Warn("overlay.exclusion_failed");
             Feedback.Text = "系统无法从采集画面中排除字幕窗。本次仅在主页显示字幕，暂停后可重试。";
         }
-        else log.Info("overlay.ready", "excluded=True");
+        else log.Info("overlay.ready", $"excluded={config.ReadsChat}");
         void Update(Action apply) => Dispatcher.BeginInvoke(() => { if (!ct.IsCancellationRequested) apply(); });
         var owner = new WindowInteropHelper(this).Handle;
         live = new(config, services, m => Dispatcher.BeginInvoke(() =>
