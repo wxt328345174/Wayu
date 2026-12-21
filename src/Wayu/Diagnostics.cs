@@ -62,7 +62,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 case '\n': sb.Append("\\n"); break;
                 case '\t': sb.Append("\\t"); break;
                 default:
-                    if (rune.Value < 0x20 || rune.Value == 0x7F)
+                    if (Rune.IsControl(rune) || rune.Value is 0x2028 or 0x2029)
                         sb.Append($"\\u{rune.Value:X4}");
                     else
                         sb.Append(rune);
@@ -95,6 +95,10 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
     [GeneratedRegex(@"\A[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\z")]
     private static partial Regex EventCode();
 
+    static readonly HashSet<string> KnownModels = Providers.All
+        .SelectMany(p => p.Models(false).Concat(p.Models(true)))
+        .Select(m => m.Replace(' ', '_')).ToHashSet(StringComparer.Ordinal);
+
     static bool ValidField(ReadOnlySpan<char> pair)
     {
         int split = pair.IndexOf('=');
@@ -102,6 +106,9 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
         var value = pair[(split + 1)..];
         return pair[..split] switch
         {
+            "model" => value is "none" or "custom" || KnownModels.Contains(value.ToString()),
+            "pack" => value is "builtin" or "updated" or "older" or "invalid" or "signature" or "oversize" or "unreadable",
+            "decision" => value is "Translate" or "Ignore" or "ShowOriginal",
             "source" => value is "Chat" or "Voice" or "Dictation",
             "copy" => value is "Copied" or "Changed" or "Busy" or "Failed",
             "input" => value is "cable" or "microphone",
@@ -110,14 +117,14 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "route" => value is "original" or "cache" or "cloud",
             "stage" => value is "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch",
             "state" => value is "loading" or "listening" or "screen_missing" or "reading" or "resolution_mismatch" or "retry",
-            "reason" => value is "no_source" or "missing_key" or "voice_route"
+            "reason" => value is "majority" or "minority" or "half" or "english" or "no_source" or "missing_key" or "voice_route"
                 or "queue_full" or "timeout" or "canceled" or "released" or "invalid" or "device" or "error"
                 or "empty" or "too_long" or "unsupported" or "mixed" or "chinese" or "no_words" or "gap" or "no_chinese"
                 or "held" or "initialize_failed" or "target_missing" or "target_closed"
                 or "size_changed" or "frame_failed" or "access_lost" or "device_lost" or "cursor_disable_failed" or "no_first_frame"
                 or "listen_disabled" or "listen_target_missing" or "listen_loopback" or "default_render_cable" or "listen_target_mismatch"
                 or "mic_access_denied" or "cable_render_missing" or "audio_muted" or "mic_unavailable",
-            "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
+            "japan" or "structured" or "vocabulary" or "cleaned" or "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
                 or "detailed" or "microphone" or "duplicate" or "dictation" or "expanded" or "raw" or "self" or "locked"
                 => value is "True" or "False",
             "voice" => value is "True" or "False" || !value.ContainsAnyExceptInRange('0', '9'),
@@ -127,6 +134,8 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "hr" => value.Length == 10 && value.StartsWith("0x") && !value[2..].ContainsAnyExcept(HexUpperChars),
             "type" => value.EndsWith("Exception") && !value.ContainsAnyExcept(TypeNameChars),
             "network" => Enum.TryParse<HttpRequestError>(value, out var error) && value.SequenceEqual(error.ToString()),
+            "revision" or "feishu" or "terms" or "words" or "contextChars" or "hits" or "foreign" or "total"
+                or "promptChars" or "outputChars" or "sourceChars" => !value.ContainsAnyExceptInRange('0', '9'),
             "ms" or "ageMs" or "audioMs" or "queueMs" or "totalMs" or "durationMs" or "latencyMs" or "receivedMs" or "silentMs"
                 or "msg" or "slot" or "scan" or "scans" or "frame" or "frames" or "boxes" or "rejected" or "reused" or "colored" or "inferred" or "lines" or "parsed"
                 or "eligible" or "suppressed" or "new" or "matched" or "retained" or "history" or "recent" or "registered" or "system" or "broadcast" or "party" or "invalid" or "stale" or "rendered"
@@ -150,7 +159,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
     public static LogEntry Create(string run, int session, string level, string code, string fields, string content = "") =>
         level is "INFO" or "WARN" or "ERROR" or "DEBUG" &&
         code.Length <= 64 && EventCode().IsMatch(code) && fields.Length <= 1024 && ValidMetadata(fields) &&
-        content.Length <= 2048 && !content.AsSpan().ContainsAny("\r\n")
+        content.Length <= 2048 && !content.AsSpan().ContainsAny("\r\n\u0085\u2028\u2029")
             ? new(DateTimeOffset.Now, run, session, level, code, fields, content)
             : new(DateTimeOffset.Now, run, session, "WARN", "log.invalid", "reason=metadata");
 

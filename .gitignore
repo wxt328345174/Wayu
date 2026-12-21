@@ -57,3 +57,5 @@ glossary.json
 profile.pending
 WayuBackups/
 *.key
+Wayu.lang
+!/src/Wayu/Assets/Wayu.lang

@@ -7,18 +7,15 @@ public record Metrics(int Calls, int AudioMs, int Dropped, long LastAsrMs, long 
 public sealed class Translator(ModelServices services, Action<Message> display, Action<string> error, CancellationToken session)
 {
     internal LogScope Log { get; set; }
-    internal TranslationPlan Plan { get; init; } = new();
-    internal string? EnglishPrompt { get; init; }
-    internal string TeamVoiceLanguage { get; init; } = Lexicon.LanguageAuto;
-    internal string TermStyle { get; init; } = Lexicon.TermStyleOfficial;
+    TranslationPlan? plan;
+    internal TranslationPlan Plan { get => LazyInitializer.EnsureInitialized(ref plan, () => new TranslationPlan()); init => plan = value; }
     // Both lists are fixed for the session. Build only the ones the client sends.
     SpeechHints? teamHints, dictationHints;
     SpeechHints? HintsFor(ModelClient speech, bool dictate)
     {
         if (!speech.UsesSpeechHints) return null;
         ref var hints = ref (dictate ? ref dictationHints : ref teamHints);
-        return LazyInitializer.EnsureInitialized(ref hints, () =>
-            Plan.Speech(dictate, TeamVoiceLanguage, speech.UsesWeightedHotwords));
+        return LazyInitializer.EnsureInitialized(ref hints, () => Plan.Speech(dictate));
     }
 
     readonly SemaphoreSlim parallel = new(4);
@@ -74,22 +71,23 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 Interlocked.Add(ref audioMs, clip.DurationMs);
                 var speech = services.Speech ?? throw new HubException("请先配置语音识别。");
                 var hints = HintsFor(speech, dictation != null);
+                Log.Info("asr.hints", $"{trace} model={speech.DiagnosticModel} words={hints?.Vocabulary?.Count ?? 0} contextChars={hints?.Context?.Length ?? 0} vocabulary={speech.UsesWeightedHotwords}");
                 body = await speech.RecognizeAsync(clip.Wav, ct, hints);
                 Interlocked.Exchange(ref asrMs, timer.ElapsedMilliseconds);
-                Log.Info("asr.ok", $"{trace} ms={timer.ElapsedMilliseconds}", LogEntry.FormatContent(original: body));
+                Log.Info("asr.ok", $"{trace} ms={timer.ElapsedMilliseconds} sourceChars={body.Length}",
+                    body.Length <= 400 ? LogEntry.FormatContent(original: body) : "");
                 dictation?.CheckCurrent();
             }
             stage = "language";
             if (body.Length is 0 or > 400)
             {
                 Interlocked.Increment(ref ignored);
-                Log.Info("message.ignored", $"{trace} reason={(body.Length == 0 ? "empty" : "too_long")}",
-                    body.Length > 0 ? LogEntry.FormatContent(original: body) : "");
+                Log.Info("message.ignored", $"{trace} reason={(body.Length == 0 ? "empty" : "too_long")} sourceChars={body.Length}");
                 if (dictation != null) error("未识别到有效短句，未复制。");
                 return;
             }
-            var action = source == Source.Voice ? Language.ClassifyVoiceCaption(body, out var reason, Plan) :
-                Language.Classify(body, source, out reason);
+            var action = Language.ClassifyIncoming(body, source, Plan, out var reason, out int foreign, out int total);
+            Log.Info("language.decision", $"{trace} decision={action} reason={reason} foreign={foreign} total={total}");
             if (action == ActionKind.Ignore)
             {
                 Interlocked.Increment(ref ignored);
@@ -106,7 +104,7 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
             }
             else
             {
-                string cacheKey = Plan.Rules.ChatPrompt == Plan.Rules.VoicePrompt ? body : source + "\n" + body;
+                string cacheKey = body;
                 route = "cache";
                 var translations = dictation != null ? outgoingCache : cache;
                 lock (translations) translations.TryGetValue(cacheKey, out translation);
@@ -119,10 +117,9 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                     Log.Info("translation.start", $"{trace} queueMs={wait}");
                     var timer = Stopwatch.StartNew();
                     Interlocked.Increment(ref mtCalls);
-                    translation = await services.Translation.TranslateAsync(body, ct,
-                        plan: Plan, source: source,
-                        englishPrompt: EnglishPrompt,
-                        termStyle: TermStyle);
+                    translation = await services.Translation.TranslateAsync(body, ct, plan: Plan, source: source,
+                        prepared: (hits, size, structured) => Log.Info("translation.request",
+                            $"{trace} model={services.Translation.DiagnosticModel} hits={hits} promptChars={size} structured={structured}"));
                     Interlocked.Exchange(ref mtMs, timer.ElapsedMilliseconds);
                     Log.Info("translation.ok", $"{trace} ms={timer.ElapsedMilliseconds}", LogEntry.FormatContent(translation: translation));
                     dictation?.CheckCurrent();
@@ -130,11 +127,15 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 }
             }
             session.ThrowIfCancellationRequested();
+            string original = CaptionText.Clean(body);
+            string output = action == ActionKind.ShowOriginal ? original : CaptionText.Clean(translation);
+            if (Log.Detailed)
+                Log.Debug("message.format", $"{trace} sourceChars={body.Length} outputChars={output.Length} cleaned={original != body || output != translation}");
             CopyResult? copy = null;
             if (dictation != null)
             {
                 stage = "clipboard";
-                copy = await dictation.CopyAsync(translation);
+                copy = await dictation.CopyAsync(output);
                 dictation.CheckCurrent();
                 // Timestamp the temporary reply when the clipboard result is ready.
                 at = Environment.TickCount64;
@@ -147,7 +148,7 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 ? LogEntry.FormatContent(original: body)
                 : LogEntry.FormatContent(original: body, translation: translation);
             Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={queued.ElapsedMilliseconds}", readyContent);
-            display(new(serial, at, source, speaker, body, translation, clip?.LastSound)
+            display(new(serial, at, source, speaker, original, output, clip?.LastSound)
             {
                 Author = author,
                 Channel = channel,

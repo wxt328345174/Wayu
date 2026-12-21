@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.wav binary
+*.lang binary
+*.tsv text eol=lf whitespace=-blank-at-eol
 *.cmd text eol=crlf

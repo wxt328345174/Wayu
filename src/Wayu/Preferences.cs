@@ -36,38 +36,10 @@ public sealed record Options
     // Remember non-secret per-provider drafts and Credential GUIDs so switching vendors does not lose saved keys.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, ModelProfile>? SavedModels { get; set; }
-    // An absent override follows the built-in prompt, including on older installations.
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? EnglishPrompt
-    {
-        get;
-        set
-        {
-            var text = value?.Trim().ReplaceLineEndings("\n");
-            field = text is { Length: > 0 and <= Lexicon.MaxEnglishPromptLength } && text != Lexicon.DefaultEnglishPrompt
-                ? text : null;
-        }
-    }
     public bool JapanMode { get; set; }
-    public string? JapanesePrompt { get; set; }
-    public PromptRules HongKongRules { get; set; } = new();
-    public PromptRules JapanRules { get; set; } = new();
-    public GameTerm[] PersonalTerms { get; set => field = value is { Length: > 0 } ? value : []; } = [];
-    // Internal metadata is never projected into the legacy settings or sent to a model.
-    internal Dictionary<string,string>? PromptDefaults { get; set; }
     internal string? ProfileNotice { get; set; }
     internal bool ReadsChat => !JapanMode && TextEnabled;
     internal string DictationLabel => JapanMode ? "中译日" : "中译英";
-    internal PromptRules Rules
-    {
-        get => (JapanMode ? JapanRules : HongKongRules) ?? new();
-        set { if (JapanMode) JapanRules = value; else HongKongRules = value; }
-    }
-    internal string? OutgoingPrompt
-    {
-        get => JapanMode ? JapanesePrompt : EnglishPrompt;
-        set { if (JapanMode) JapanesePrompt = value; else EnglishPrompt = value; }
-    }
 
     // Only the public allocation identifier may be persisted here. Never accept a pasted API secret.
     public string BillingKeyId { get; set => field = Providers.IsAllocationKeyId(value) ? value : ""; } = "";
@@ -80,8 +52,6 @@ public sealed record Options
     // Keep the existing cable preference. Legacy SelfVoiceEnabled and PushToTalk fields are ignored.
     [JsonPropertyName("CableVoiceEnabled")]
     public bool TeamVoiceEnabled { get; set; }
-    public string TeamVoiceLanguage { get; set => field = Lexicon.NormalizeTeamLanguage(value); } = Lexicon.LanguageAuto;
-    public string TermStyle { get; set => field = Lexicon.NormalizeTermStyle(value); } = Lexicon.TermStyleOfficial;
     internal bool NeedsMicrophone => DictationEnabled;
     public bool Locked { get; set; } = true;
     public int LockKey { get; set; } = DefaultLockKey;
@@ -135,7 +105,11 @@ public sealed record Options
     internal static Options Decode(string json)
     {
         using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        return Decode(document.RootElement);
+    }
+
+    internal static Options Decode(JsonElement root)
+    {
         var options = root.Deserialize<Options>() ?? throw new JsonException();
         // Only an actual pre-upgrade file may consult the legacy credential.
         if (options.Services == null && (root.TryGetProperty(nameof(Services), out _) ||
@@ -151,7 +125,7 @@ public sealed record Options
         {
             return new() { Services = ModelAccounts.Defaults(), TeamVoiceEnabled = true, DictationEnabled = true };
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or JsonException or InvalidOperationException or UnauthorizedAccessException)
         {
             return new() { Services = ModelAccounts.Defaults() };
         }

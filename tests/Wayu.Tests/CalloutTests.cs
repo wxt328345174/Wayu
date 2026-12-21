@@ -7,8 +7,6 @@ namespace Wayu.Tests;
 
 public class CalloutTests
 {
-    const string ToChinese = Lexicon.DefaultChinesePrompt;
-
     sealed class Hub(params string[] transcripts) : HttpMessageHandler
     {
         int offset;
@@ -48,15 +46,16 @@ public class CalloutTests
         await t.VoiceAsync(new(250, 350, new byte[44 + 3200]));
         await t.ChatAsync(new("ALL", "third", teamWords), 400);
 
+        var plan = new TranslationPlan();
         Assert.Equal(new[]
             {
-                Lexicon.Prompt(shortText, dedicatedMt: true),
-                Lexicon.Prompt(addressedText, dedicatedMt: true),
-                Lexicon.Prompt(teamWords, dedicatedMt: true),
-                Lexicon.Prompt(otherWords, dedicatedMt: true)
+                plan.Compose(shortText, Source.Chat).Prompt,
+                plan.Compose(addressedText, Source.Chat).Prompt,
+                plan.Compose(teamWords, Source.Voice).Prompt,
+                plan.Compose(otherWords, Source.Voice).Prompt
             },
             handler.Prompts);
-        Assert.Equal(new[] { shortText, addressedText, teamWords, otherWords, teamWords, teamWords },
+        Assert.Equal(new[] { shortText, addressedText, teamWords, otherWords, teamWords, teamWords }.Select(CaptionText.Clean),
             messages.Select(m => m.Original));
         Assert.Equal(new[] { "sender", "second", "队友", "队友", "队友", "third" }, messages.Select(m => m.Speaker));
         Assert.Equal(new string?[] { "TEAM", "ALL", null, null, null, "ALL" }, messages.Select(m => m.Channel));
@@ -93,11 +92,8 @@ public class CalloutTests
         Assert.Single(warnings);
         await t.ChatAsync(new("Team", "second", "go B"), 1);
         await t.ChatAsync(new("All", "third", "go B"), 2);
-        Assert.Equal(new[]
-            {
-                Lexicon.Prompt("go B", dedicatedMt: true),
-                Lexicon.Prompt("go B", dedicatedMt: true)
-            }, handler.Prompts);
+        var prompt = new TranslationPlan().Compose("go B", Source.Chat).Prompt;
+        Assert.Equal(new[] { prompt, prompt }, handler.Prompts);
         Assert.Equal(new[] { "second", "third" }, messages.Select(m => m.Speaker));
         Assert.Equal(new[] { "Team", "All" }, messages.Select(m => m.Channel));
         Assert.NotEqual(messages[0].Id, messages[1].Id);

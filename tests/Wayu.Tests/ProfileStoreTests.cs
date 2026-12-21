@@ -10,167 +10,219 @@ public sealed class ProfileStoreTests : IDisposable
     string Home => root.FullName;
     string Backups => Path.Combine(Home, "history");
     string PathOf(string file) => Path.Combine(Home, file);
+    string Read(string file) => File.ReadAllText(PathOf(file));
+    void Write(string file, string text) => File.WriteAllText(PathOf(file), text);
     ProfileStore Store() => new(Home, Backups);
     public void Dispose() => root.Delete(true);
 
-    static Options Example() => new()
-    {
-        JapanMode = true, EnglishPrompt = "hk-custom", JapanesePrompt = "jp-custom",
-        HongKongRules = new() { ChatPrompt = "chat", VoiceWords = "台词", UseHotwords = false },
-        JapanRules = new() { VoicePrompt = "訳文", TranslationHistory = false, DictationWords = "台词" },
-        PersonalTerms = [new("test", "地图点位", "二楼", "heaven", "ヘブン", Hotword: true)],
-        Services = ModelAccounts.Defaults(), ChatNickname = "synthetic-name", Microphone = "synthetic-device"
-    };
-    static void Verify(Options o)
-    {
-        var expected = Example();
-        Assert.Equal(expected.EnglishPrompt, o.EnglishPrompt);
-        Assert.Equal(expected.JapanesePrompt, o.JapanesePrompt);
-        Assert.Equal(expected.HongKongRules, o.HongKongRules);
-        Assert.Equal(expected.JapanRules, o.JapanRules);
-        Assert.Equal(expected.PersonalTerms, o.PersonalTerms);
-        Assert.True(o.JapanMode);
-    }
+    const string Prompts = """{"Schema":1,"JapanMode":true,"EnglishPrompt":"legacy-only","Defaults":{"x":"old"}}""";
+    const string Glossary = """{"Schema":1,"Terms":[{"Id":"custom"}]}""";
 
     [Fact]
-    public void MigratesOnceAndOldReleaseCannotEraseNewFields()
+    public void NewInstallSavesOnlyGeneralSettings()
     {
-        string old = JsonSerializer.Serialize(Example());
-        File.WriteAllText(PathOf("settings.json"), old);
-        var migrated = Store().Open();
-        Verify(migrated);
-        Assert.Null(migrated.ProfileNotice);
-        Assert.Equal(TranslationPlan.JapanesePrompt, migrated.PromptDefaults!["jp/out/llm"]);
-        Assert.Equal(Lexicon.DefaultEnglishPrompt, migrated.PromptDefaults["hk/out/llm"]);
-        var first = Assert.Single(Directory.GetDirectories(Backups));
-        Assert.Equal(old, File.ReadAllText(Path.Combine(first, "settings.json")));
-        Assert.Contains("jp-custom", File.ReadAllText(PathOf("prompts.json")));
-        Assert.DoesNotContain("jp-custom", File.ReadAllText(PathOf("glossary.json")));
-        var active = Store();
-        var options = active.Open();
-        Verify(options);
-        options.Font = 21;
-        active.Save(options);
-        Assert.Single(Directory.GetDirectories(Backups));
-        Assert.True(File.Exists(PathOf("settings.previous.json")));
-        // A pre-Japan binary recognizes the English prompt, but no other new fields.
-        File.WriteAllText(PathOf("settings.json"), """{"EnglishPrompt":"from-old","Font":20}""");
-        var upgraded = Store().Open();
-        Assert.Equal("from-old", upgraded.EnglishPrompt);
-        Assert.Equal(20, upgraded.Font);
-        Verify(upgraded with { EnglishPrompt = "hk-custom" });
-        Assert.Equal("hk-custom", PersonalProfile.Parse(File.ReadAllText(Path.Combine(first, "personal.json"))).Prompts.EnglishPrompt);
-    }
-
-    [Fact]
-    public void RemovedSidecarsRecoverEvenAfterOldSettingsHaveBeenSaved()
-    {
-        Store().Save(Example());
-        File.WriteAllText(PathOf("settings.json"), "{}");
-        File.WriteAllText(PathOf("prompts.json"), "{");
-        File.Delete(PathOf("glossary.json"));
-        var restored = Store().Open();
-        Verify(restored);
-        Assert.Contains("恢复", restored.ProfileNotice);
-        Verify(Store().Open());
-        Assert.Contains(Directory.GetDirectories(Backups), f => File.Exists(Path.Combine(f,"prompts.json")) &&
-            File.ReadAllText(Path.Combine(f,"prompts.json")) == "{");
-    }
-
-    [Fact]
-    public void BrokenSettingsCannotEraseSidecarsOrReviveAudioConsent()
-    {
-        Store().Save(Example() with { DictationEnabled = true });
-        File.WriteAllText(PathOf("settings.json"), "{");
-        var store = Store();
-        var readable = store.Open();
-        Verify(readable);
-        Assert.False(readable.NeedsMicrophone);
-        Assert.Throws<IOException>(() => store.Save(readable));
-        Assert.Equal("{", File.ReadAllText(PathOf("settings.json")));
-        File.Delete(PathOf("settings.json"));
-        var restored = Store().Open();
-        Verify(restored);
-        Assert.False(restored.NeedsMicrophone);
-    }
-
-    [Fact]
-    public void NewSchemaStaysUntouchedAndBlocksIncompatibleWrites()
-    {
-        Store().Save(Example());
-        var path = PathOf("glossary.json");
-        const string future = """{"Schema":42,"Terms":[]}""";
-        File.WriteAllText(path, future);
         var store = Store();
         var options = store.Open();
-        Assert.Contains("暂停保存", options.ProfileNotice);
-        Assert.Throws<IOException>(() => store.Save(options));
-        Assert.Equal(future, File.ReadAllText(path));
-    }
-
-    [Fact]
-    public void FailedFinalWriteRollsBackBothPersonalFiles()
-    {
-        var store = Store();
-        var options = Example();
+        Assert.True(options.TextEnabled && options.TeamVoiceEnabled && options.DictationEnabled);
+        Assert.Equal(ModelAccounts.Defaults(), options.Services);
+        Assert.Empty(root.GetFileSystemInfos());
         store.Save(options);
-        using (File.Open(PathOf("settings.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
-        {
-            var error = Record.Exception(() => store.Save(options with { JapanesePrompt = "failed", PersonalTerms = [] }));
-            Assert.True(error is IOException or UnauthorizedAccessException);
-        }
-        Verify(Store().Open());
-        Assert.False(File.Exists(PathOf("profile.pending")));
+        store.Save(options);
+        Assert.Equal("settings.json", Assert.Single(root.GetFileSystemInfos()).Name);
+        Assert.Equal(options, Store().Open());
+        AssertNoLanguageOverrides(Read("settings.json"));
     }
 
-    [Fact]
-    public void InterruptedWriteIsRecoveredAtNextOpen()
+    static void AssertNoLanguageOverrides(string json)
     {
-        Store().Save(Example());
-        string id = Guid.NewGuid().ToString("N");
-        string folder = Directory.CreateDirectory(Path.Combine(Backups,id)).FullName;
-        foreach (var name in new[] { "prompts.json", "glossary.json" })
-            File.Copy(PathOf(name), Path.Combine(folder, name));
-        File.WriteAllText(Path.Combine(folder, "personal.json"), PersonalProfile.From(new()).Export());
-        File.WriteAllText(PathOf("profile.pending"), id);
-        File.WriteAllText(PathOf("prompts.json"), JsonSerializer.Serialize(PromptFile.From(new())));
-        Verify(Store().Open());
-        Assert.False(File.Exists(PathOf("profile.pending")));
-    }
-
-    [Fact]
-    public void AutomaticSnapshotOmitsAccountsAndPrivateDeviceMetadata()
-    {
-        var original = Example();
-        original.PromptDefaults = new() { ["jp/out/llm"] = "previous" };
-        Store().Save(original);
-        string json = File.ReadAllText(Path.Combine(Assert.Single(Directory.GetDirectories(Backups)), "personal.json"));
-        var updated = Store().Open();
-        Verify(updated);
-        Assert.Null(updated.ProfileNotice);
-        Assert.Equal("previous", updated.PromptDefaults!["jp/out/llm"]);
-        foreach (var forbidden in new[] { "Credential", "Services", "synthetic-name", "synthetic-device", "BillingKeyId" })
-            Assert.DoesNotContain(forbidden, json);
-        var restored = new Options { ChatNickname = "another" };
-        PersonalProfile.Parse(json).Apply(restored);
-        Verify(restored);
-        Assert.Equal("previous", restored.PromptDefaults!["jp/out/llm"]);
-        Assert.Equal("another", restored.ChatNickname);
-        var broken = JsonNode.Parse(json)!;
-        broken["Prompts"]!["JapanRules"]!["TermTemplate"] = "missing markers";
-        Assert.Throws<InvalidDataException>(() => PersonalProfile.Parse(broken.ToJsonString()));
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(1, doc.RootElement.GetProperty("SettingsSchema").GetInt32());
+        foreach (string prop in new[] { "EnglishPrompt", "JapanesePrompt", "HongKongRules", "JapanRules",
+            "PersonalTerms", "PromptDefaults", "TeamVoiceLanguage", "TermStyle", "ProfileRevision" })
+            Assert.False(doc.RootElement.TryGetProperty(prop, out _), prop);
+        Assert.DoesNotContain("legacy-only", json);
     }
 
     [Theory]
-    [InlineData("旧版ジェット🎤", "新版ジェット🌟")]
-    [InlineData("one\n{原词}", "two\n{译词}")]
-    [InlineData("", "hello")]
-    public void DiffPreservesBothTextsAndHighlightsChanges(string mine, string current)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MigratesOnlyModeOnceAndPreservesGeneralSettingsAndRollbackFiles(bool japan)
     {
-        var runs = PromptDifference.Compare(mine, current).ToArray();
-        Assert.Equal(mine, string.Concat(runs.Where(x => x.Side <= 0).Select(x => x.Text)));
-        Assert.Equal(current, string.Concat(runs.Where(x => x.Side >= 0).Select(x => x.Text)));
-        Assert.Contains(runs, x => x.Side == 1);
-        Assert.All(runs, x => Assert.DoesNotContain("�", x.Text));
+        var services = ModelAccounts.Defaults();
+        var translation = services.Translation with { Credential = Guid.NewGuid() };
+        services = services with { Translation = translation };
+        var old = new Options
+        {
+            Services = services, SavedModels = new() { ["mt:deepseek"] = translation },
+            Font = 21, PauseKey = 118, Chat = new(10, 20, 320, 160), ChatDisplay = "display-test",
+            JapanMode = !japan, TextEnabled = false, TeamVoiceEnabled = true, DictationEnabled = false,
+            ChatNickname = "test-name", TeamInput = "test-cable", Microphone = "test-mic"
+        };
+        var settings = JsonSerializer.SerializeToNode(old)!.AsObject();
+        settings["ProfileRevision"] = Guid.NewGuid().ToString("N");
+        settings["EnglishPrompt"] = "legacy-only";
+        settings["JapanesePrompt"] = "legacy-only";
+        settings["HongKongRules"] = new JsonObject { ["VoiceWords"] = "legacy-only" };
+        settings["JapanRules"] = new JsonObject { ["UseTerms"] = false };
+        settings["PersonalTerms"] = new JsonArray("legacy-only");
+        settings["TermStyle"] = "english";
+        settings["TeamVoiceLanguage"] = "en";
+        var prompts = JsonNode.Parse(Prompts)!;
+        prompts["JapanMode"] = japan;
+        Write("prompts.json", prompts.ToJsonString());
+        Write("glossary.json", Glossary);
+        Write("settings.json", settings.ToJsonString());
+        Write("settings.previous.json", "older-build");
+
+        var store = Store();
+        var current = store.Open();
+        Assert.Null(current.ProfileNotice);
+        Assert.Equal(japan, current.JapanMode);
+        Assert.False(current.ReadsChat);
+        Assert.Equal(translation, current.SavedModels!["mt:deepseek"]);
+        Assert.Equal(old with { JapanMode = japan, SavedModels = current.SavedModels }, current);
+        AssertNoLanguageOverrides(Read("settings.json"));
+        string backup = Assert.Single(Directory.GetDirectories(Backups));
+        Assert.Equal(settings.ToJsonString(), File.ReadAllText(Path.Combine(backup, "settings.json")));
+        Assert.Equal("older-build", Read("settings.previous.json"));
+
+        store.Save(current with { JapanMode = !japan, TextEnabled = true });
+        var reopened = Store().Open();
+        Assert.Equal(!japan, reopened.JapanMode);
+        Assert.Equal(japan, reopened.ReadsChat);
+        Assert.Equal(services, reopened.Services);
+        AssertNoLanguageOverrides(Read("settings.previous.json"));
+        AssertNoLanguageOverrides(Read("settings.json"));
+        Assert.Equal(prompts.ToJsonString(), Read("prompts.json"));
+        Assert.Equal(Glossary, Read("glossary.json"));
+        Assert.Single(Directory.GetDirectories(Backups));
+        Assert.Equal("settings.json", Path.GetFileName(Assert.Single(Directory.GetFiles(backup))));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{")]
+    [InlineData("""{"Schema":1,"JapanMode":"false"}""")]
+    [InlineData("""{"Schema":42,"JapanMode":false}""")]
+    public void MissingOrUnreadablePersonalFilesCannotBlockGeneralSettings(string? prompts)
+    {
+        Write("settings.json", """{"JapanMode":true,"Model":"hy-mt3-plus","EnglishPrompt":"legacy-only"}""");
+        if (prompts != null) Write("prompts.json", prompts);
+        Write("glossary.json", "{");
+        var store = Store();
+        var options = store.Open();
+        Assert.Null(options.ProfileNotice);
+        Assert.True(options.JapanMode);
+        Assert.False(options.NeedsMicrophone || options.TeamVoiceEnabled);
+        Assert.Null(options.Services); // Preserve the existing legacy credential migration path.
+        Assert.Equal("hy-mt3-plus", options.Model);
+        store.Save(options with { Font = 24 });
+        Assert.Equal(24, Store().Open().Font);
+        AssertNoLanguageOverrides(Read("settings.json"));
+        if (prompts == null) Assert.False(File.Exists(PathOf("prompts.json")));
+        else Assert.Equal(prompts, Read("prompts.json"));
+        Assert.Equal("{", Read("glossary.json"));
+    }
+
+    [Fact]
+    public void MissingSettingsDoNotRestoreCredentialsOrAudioConsentFromOldBackups()
+    {
+        Write("prompts.json", Prompts);
+        Write("settings.previous.json", """{"CableVoiceEnabled":true,"DictationEnabled":true,"Model":"hy-mt3-lite"}""");
+        var options = Store().Open();
+        Assert.True(options.JapanMode);
+        Assert.False(options.TeamVoiceEnabled || options.DictationEnabled);
+        Assert.Equal(ModelAccounts.Defaults(), options.Services);
+        Assert.Equal(Prompts, Read("prompts.json"));
+        AssertNoLanguageOverrides(Read("settings.json"));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("null")]
+    [InlineData("""{"SettingsSchema":2,"DictationEnabled":true}""")]
+    [InlineData("""{"SettingsSchema":{},"CableVoiceEnabled":true}""")]
+    public void BrokenOrFutureSettingsStayReadOnly(string json)
+    {
+        Write("settings.json", json);
+        Write("prompts.json", Prompts);
+        var store = Store();
+        var settings = store.Open();
+        Assert.Contains("暂停保存", settings.ProfileNotice);
+        Assert.False(settings.NeedsMicrophone || settings.TeamVoiceEnabled);
+        Assert.Throws<IOException>(() => store.Save(settings));
+        Assert.Equal(json, Read("settings.json"));
+        Assert.Equal(Prompts, Read("prompts.json"));
+        Assert.False(Directory.Exists(Backups));
+    }
+
+    [Fact]
+    public void AStaleWindowCannotOverwriteAnotherSave()
+    {
+        var first = Store();
+        var second = Store();
+        var original = first.Open();
+        second.Save(second.Open() with { JapanMode = true });
+        Assert.Throws<IOException>(() => first.Save(original));
+        Assert.True(Store().Open().JapanMode);
+    }
+
+    [Fact]
+    public void FailedFinalWriteLeavesPreviousSettingsInPlace()
+    {
+        var store = Store();
+        var original = new Options { JapanMode = true, Services = ModelAccounts.Defaults() };
+        store.Save(original);
+        using (File.Open(PathOf("settings.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var error = Record.Exception(() => store.Save(original with { JapanMode = false }));
+            Assert.True(error is IOException or UnauthorizedAccessException);
+        }
+        Assert.Equal(original, Store().Open());
+        Assert.Empty(root.GetFiles("*.tmp"));
+        store.Save(original with { JapanMode = false });
+        Assert.False(Store().Open().JapanMode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolvesPendingLegacyTransactionBeforeImportingTheMode(bool committed)
+    {
+        string id = $"20261220-123456-{Guid.NewGuid():N}";
+        string folder = Directory.CreateDirectory(Path.Combine(Backups, id)).FullName;
+        File.WriteAllText(Path.Combine(folder, "prompts.json"), Prompts);
+        File.WriteAllText(Path.Combine(folder, "glossary.json.absent"), "");
+        File.WriteAllText(Path.Combine(folder, "personal.json"), "{}");
+        Write("profile.pending", id);
+        Write("settings.json", committed ? JsonSerializer.Serialize(new { ProfileRevision = id }) : "{}");
+        Write("prompts.json", """{"Schema":1,"JapanMode":false}""");
+        Write("glossary.json", Glossary);
+        var options = Store().Open();
+        Assert.Null(options.ProfileNotice);
+        Assert.Equal(!committed, options.JapanMode);
+        Assert.False(File.Exists(PathOf("profile.pending")));
+        Assert.Equal(committed, File.Exists(PathOf("glossary.json")));
+        Assert.Equal(committed, File.Exists(Path.Combine(folder, "personal.json")));
+        Assert.Equal(!committed, File.Exists(Path.Combine(folder, "uncommitted.json")));
+        Assert.Equal(options.JapanMode, Store().Open().JapanMode);
+    }
+
+    [Fact]
+    public void IncompleteRollbackIsNotAppliedPartially()
+    {
+        string id = Guid.NewGuid().ToString("N");
+        string folder = Directory.CreateDirectory(Path.Combine(Backups, id)).FullName;
+        File.WriteAllText(Path.Combine(folder, "prompts.json"), Prompts);
+        File.WriteAllText(Path.Combine(folder, "personal.json"), "{}");
+        Write("profile.pending", id);
+        Write("settings.json", "{}");
+        Write("prompts.json", "in-progress");
+        var store = Store();
+        var options = store.Open();
+        Assert.Throws<IOException>(() => store.Save(options));
+        Assert.Equal("in-progress", Read("prompts.json"));
+        Assert.Equal(id, Read("profile.pending"));
+        Assert.Equal("{}", Read("settings.json"));
     }
 }

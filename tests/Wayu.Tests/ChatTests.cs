@@ -35,7 +35,7 @@ public class ChatTests
         live.AcceptScan(tracker, 2, [Anchor, partial], 30);
         live.AcceptScan(tracker, 2, [Anchor, full], 40);
         Assert.Same(original, Assert.Single(shown));
-        Assert.Equal((1L, 10L, "我", full.Body, OfflineChatStub.Translation),
+        Assert.Equal((1L, 10L, "我", "You can go Sage", OfflineChatStub.Translation),
             (original.Id, original.At, original.Speaker, original.Original, original.Translation));
         if (correctFirst || yellow) Assert.Empty(updates);
         else Assert.Same(original.Author, Assert.Single(updates));
@@ -434,7 +434,10 @@ public class ChatTests
         Assert.Equal(new[] {true,false,false,false,false}, messages.Select(m => m.FromSelf));
         Assert.Equal(new[] {"密語","队伍","隊伍","所有玩家","ALL"}, messages.Select(m => m.Channel));
         Assert.Equal(new long[] {0,440,490,550,660}, messages.Select(m => m.At));
-        Assert.Equal(OfflineChatStub.Prompt + "\nNova, wait", Assert.Single(api.Prompts));
+        var prompt = Assert.Single(api.Prompts);
+        Assert.Equal(new TranslationPlan().Compose("Nova, wait", Source.Chat).Prompt, prompt);
+        Assert.EndsWith("\nNova, wait", prompt);
+        Assert.All(messages, m => Assert.Equal("Nova wait", m.Original));
     }
 
     [Fact]
@@ -499,6 +502,7 @@ public class ChatTests
     [InlineData("【隊伍】聖祈：對面在繞後", "對面在繞後", ActionKind.ShowOriginal)]
     [InlineData("(队伍) Sage: 等一下", "等一下", ActionKind.ShowOriginal)]
     [InlineData("(隊伍) 小明: 别 peek，等我", "别 peek,等我", ActionKind.ShowOriginal)]
+    [InlineData("(密語) 小明: go now 快", "go now 快", ActionKind.Translate)]
     [InlineData("(隊伍) A: 對面在 B", "對面在 B", ActionKind.ShowOriginal)]
     [InlineData("(隊伍) A: wait 𠮷", "wait 𠮷", ActionKind.ShowOriginal)]
     [InlineData("(Team) Skye: 123", "123", ActionKind.ShowOriginal)]
@@ -552,7 +556,10 @@ public class ChatTests
         await translator.ChatAsync(line, 1);
         Assert.Equal(OfflineChatStub.Translation, Assert.Single(result).Chinese);
         Assert.Equal(1, translator.Stats.Calls);
-        Assert.Equal(OfflineChatStub.Prompt + "\n" + line.Body, Assert.Single(api.Prompts));
+        var prompt = Assert.Single(api.Prompts);
+        Assert.Equal(new TranslationPlan().Compose(line.Body, Source.Chat).Prompt, prompt);
+        Assert.DoesNotContain(line.Speaker, prompt);
+        Assert.DoesNotContain(line.Channel, prompt);
 
         const string spaced = "(密语) 玩家123: go B";
         Assert.Empty(tracker.Advance(ChatParser.Parse([spaced, "群組：note: wait"])));
@@ -768,7 +775,6 @@ public class ChatTests
 
 internal sealed class OfflineChatStub : HttpMessageHandler
 {
-    internal const string Prompt = Lexicon.DefaultChinesePrompt;
     internal const string Translation = "模拟译文";
     readonly HttpClient client;
     internal readonly List<string> Prompts = [];

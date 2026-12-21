@@ -110,7 +110,7 @@ public sealed class CaptionBoard : Border
             new(2, 2, Source.Voice, "队友", "ジェット one HP", "捷风一滴血"),
             new(3, 3, Source.Voice, "队友", "裏取り注意", "小心绕后")] : [
             new(1, 1, Source.Chat, "聖祈", "Wait for me", "等我一下") { Channel = "队伍" },
-            new(2, 2, Source.Voice, "蘇法", "Two mid, one B", "中路两个，B 点一个"),
+            new(2, 2, Source.Voice, "蘇法", "Two mid one B", "中路两个 B 点一个"),
             new(3, 3, Source.Chat, "我", "Watch flank", "小心绕后") { Channel = "队伍" }];
         return sample.Select((m, i) => new Caption(m, i == sample.Length - 1)).ToArray();
     }

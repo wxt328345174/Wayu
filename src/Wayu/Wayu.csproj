@@ -6,12 +6,15 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>Assets/Wayu.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <WayuLanguagePack Condition="'$(WayuLanguagePack)' == '' and Exists('Assets/Wayu.lang')">Assets/Wayu.lang</WayuLanguagePack>
     <GuideRoot>../../</GuideRoot>
     <GuideRoot Condition="Exists('../../public/support/README.md')">../../public/</GuideRoot>
   </PropertyGroup>
   <ItemGroup>
     <Using Remove="System.Drawing;System.Windows.Forms" />
     <InternalsVisibleTo Include="Wayu.Tests" />
+    <EmbeddedResource Include="$(WayuLanguagePack)" LogicalName="Wayu.Language" Condition="'$(WayuLanguagePack)' != ''" />
+    <EmbeddedResource Include="Assets/Glossary.tsv" LogicalName="Wayu.Glossary" Condition="'$(WayuLanguagePack)' == ''" />
     <EmbeddedResource Include="Assets/TestEn.wav" LogicalName="Wayu.TestEn.wav" />
     <EmbeddedResource Include="Assets/TestJa.wav" LogicalName="Wayu.TestJa.wav" />
     <Resource Include="Assets/Wayu.ico" />

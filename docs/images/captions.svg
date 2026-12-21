@@ -19,15 +19,20 @@
     <path d="M790 123 813 106 836 123Z M787 136H839V142H787Z" fill="#235765"/>
     <path d="M595 320Q659 243 770 238T960 215V320Z" fill="#255366"/>
     <path d="m726 77 10 4 10-7m-62 27 7 2 7-5m35 17 7 3 8-5" stroke="#397987" fill="none" stroke-width="2.5" stroke-linecap="round"/>
-    <rect x="45" y="34" width="578" height="190" rx="16" fill="#142f40" fill-opacity=".93"/>
-    <path d="M66 87H600M66 139H600" stroke="#496373"/>
-    <g fill="white" font-size="21" font-weight="600">
-      <text x="68" y="68">队友</text><text x="150" y="68">等我一下</text>
-      <text x="68" y="120" fill="#91dfef">队友</text><text x="150" y="120" fill="#91dfef">我马上到</text>
-      <text x="68" y="174">队友</text><text x="150" y="174">这回合打得漂亮</text>
+    <rect x="45" y="24" width="578" height="206" rx="16" fill="#142f40" fill-opacity=".93"/>
+    <path d="M66 74H600M66 119H600" stroke="#496373"/>
+    <g font-size="16" font-weight="600">
+      <text x="68" y="57" fill="#9ac6da">队伍</text>
+      <text x="68" y="102" fill="#eaeeb2">我</text>
+      <text x="68" y="147" fill="#f05c57">全体玩家</text>
     </g>
-    <text x="150" y="203" fill="#bed0db" font-size="17">Nice round!</text>
-    <text x="596" y="203" text-anchor="end" fill="#d5e4e8" font-size="14">瓦语</text>
+    <g fill="#fff" font-size="21" font-weight="600">
+      <text x="150" y="58">等我一下</text>
+      <text x="150" y="103">我马上到</text>
+      <text x="150" y="148">这回合打得漂亮</text>
+    </g>
+    <text x="150" y="176" fill="#fff" font-size="17">Nice round</text>
+    <text x="68" y="211" fill="#f2f3f5" font-size="14" font-weight="700">瓦语</text>
     <g fill="#fffefb"><rect x="45" y="244" width="225" height="47" rx="13"/><rect x="282" y="244" width="225" height="47" rx="13"/></g>
     <g fill="#185868" font-size="17" font-weight="600" text-anchor="middle">
       <text x="157.5" y="274">按住回看键 · 最近 8 条</text><text x="394.5" y="274">解锁后可拖动字幕框</text>

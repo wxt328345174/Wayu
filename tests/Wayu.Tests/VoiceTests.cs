@@ -376,10 +376,11 @@ public partial class VoiceTests
     }
 
     [Fact]
-    public async Task TeamVoiceTranslatesEnglishAndMixedSpeechAndShowsOtherTranscriptsOnce()
+    public async Task TeamVoiceTranslatesOnlyEnglishMajoritiesAndShowsOtherTranscriptsOnce()
     {
-        string[] words = ["中路两个", "先别走", "了解です", "120", "wait，先别走", "別 peek", "Two mid",
-            "Don't rotate", "", "……", "[BLANK_AUDIO]", "［背景音乐］", "<|nospeech|>"];
+        string[] originals = ["中路两个", "先别走", "了解です", "120", "wait，先别走", "別 peek"];
+        string[] translated = ["別 peek yet", "Two mid!", "Don't rotate"];
+        string[] words = [.. originals, .. translated, "", "……", "[BLANK_AUDIO]", "［背景音乐］", "<|nospeech|>"];
         List<Message> messages = [];
         int calls = 0;
         List<string> mtPrompts = [];
@@ -392,7 +393,7 @@ public partial class VoiceTests
             if (req.RequestUri!.AbsolutePath.EndsWith("/chat/completions"))
             {
                 mtPrompts.Add(root.GetProperty("messages")[0].GetProperty("content").GetString()!);
-                return Task.FromResult(Translated($"模拟译文 {mtPrompts.Count}"));
+                return Task.FromResult(Translated($"模拟译文 {mtPrompts.Count}！"));
             }
             Assert.Equal("/v1/tenlai/asrproxy/hy/sentence_recognition", req.RequestUri!.AbsolutePath);
             Assert.Equal("hy-asr-3.0", root.GetProperty("model").GetString());
@@ -404,25 +405,21 @@ public partial class VoiceTests
         var t = new Translator(new ModelServices("demo", client: http), messages.Add, Assert.Fail, default);
         for (int i = 0; i < words.Length; i++) await t.VoiceAsync(clip);
         Assert.Equal(words.Length, calls);
-        Assert.Equal(words.Length + 4, t.Stats.Calls);
-        Assert.Equal(new[]
-        {
-            Lexicon.Prompt("wait，先别走", dedicatedMt: true),
-            Lexicon.Prompt("別 peek", dedicatedMt: true),
-            Lexicon.Prompt("Two mid", dedicatedMt: true),
-            Lexicon.Prompt("Don't rotate", dedicatedMt: true)
-        }, mtPrompts);
-        Assert.Equal(words.Take(4).Concat(["模拟译文 1", "模拟译文 2", "模拟译文 3", "模拟译文 4"]), messages.Select(m => m.Chinese));
-        Assert.Equal(words.Take(8), messages.Select(m => m.Original));
+        Assert.Equal(words.Length + translated.Length, t.Stats.Calls);
+        var plan = new TranslationPlan();
+        Assert.Equal(translated.Select(text => plan.Compose(text, Source.Voice).Prompt), mtPrompts);
+        string[] unchanged = ["中路两个", "先别走", "了解です", "120", "wait 先别走", "別 peek"];
+        Assert.Equal(unchanged.Concat(["模拟译文 1", "模拟译文 2", "模拟译文 3"]), messages.Select(m => m.Chinese));
+        Assert.Equal(unchanged.Concat(["別 peek yet", "Two mid", "Don't rotate"]), messages.Select(m => m.Original));
         Assert.All(messages, m => Assert.Equal("队友", m.Speaker));
-        Assert.All(messages.Take(4), m =>
+        Assert.All(messages.Take(originals.Length), m =>
         {
             Assert.True(m.OriginalOnly);
             Assert.Equal(m.Original, new Caption(m, true).Primary);
             Assert.Null(new Caption(m, true).Secondary);
             Assert.Equal(m.Original, new Caption(m, false).Primary);
         });
-        Assert.All(messages.Skip(4), m =>
+        Assert.All(messages.Skip(originals.Length), m =>
         {
             Assert.False(m.OriginalOnly);
             Assert.Equal(m.Original, new Caption(m, true).Secondary);

@@ -93,7 +93,6 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             Assert.True(TalkKey.CanDictate(preset));
             Assert.Equal((18d, "#808080", 15), (preset.Font, preset.CaptionBackground, preset.BackgroundOpacity));
             Assert.Equal("hy-mt3-lite", preset.Model);
-            Assert.Null(preset.EnglishPrompt);
             Assert.Null(preset.LastUpdateCheck);
             Assert.Null(preset.Chat);
             Assert.All(new[] { preset.ChatNickname, preset.BillingKeyId, preset.Microphone, preset.TeamInput, preset.ChatDisplay },
@@ -372,7 +371,6 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                     }
                 }
                 CheckCloudPanels(writer);
-                CheckPromptEditor(writer);
                 CheckScreenSelection(writer);
                 window.ChatNickname.Text = "  private  ";
                 window.ChatNickname.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
@@ -528,8 +526,6 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 Assert.True(window.PauseButton.IsEnabled && window.LockButton.IsEnabled && window.HistoryButton.IsEnabled);
                 Assert.True(window.HistoryToggle.IsEnabled);
                 Assert.False(window.DictationButton.IsEnabled);
-                Assert.False(window.EditPrompt.IsEnabled);
-                Assert.Equal(Lexicon.DefaultEnglishPrompt, window.PromptInput.Text.ReplaceLineEndings("\n"));
                 window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
                 for (int i = 0; i < 2; i++)
                 {
@@ -940,153 +936,6 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         }
     }
 
-    static void CheckPromptEditor(LogWriter writer)
-    {
-        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        bool fail = false;
-        var settings = new Options();
-        Options? saved = null;
-        var window = new MainWindow(settings, value =>
-        {
-            if (fail) throw new IOException("private failure");
-            saved = value with { };
-        }, new MemoryVault(), () => [], new(writer), supportFiles: syntheticSupport);
-        var root = (FrameworkElement)window.Content;
-        window.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Equal(Lexicon.DefaultEnglishPrompt, window.PromptInput.Text.ReplaceLineEndings("\n"));
-        Assert.Contains("默认", window.PromptStatus.Text);
-        Assert.True(window.PromptInput.IsReadOnly);
-        Assert.Equal(Visibility.Collapsed, window.SavePromptButton.Visibility);
-        Assert.Equal(Visibility.Collapsed, window.ResetPromptButton.Visibility);
-        foreach (var (width, height) in new[] { (778, 535), (906, 673), (1040, 695) })
-        {
-            RenderPanel(root, width, height, "SettingsTop");
-            double offset = window.PromptCard.TranslatePoint(new Point(), window.SettingsPanel).Y;
-            window.Scroller.ScrollToVerticalOffset(offset);
-            RenderPanel(root, width, height, "PromptActive");
-            var area = window.PromptInput;
-            Rect Bounds(FrameworkElement el) => new(el.TranslatePoint(new Point(), root), el.RenderSize);
-            var before = Bounds(area);
-            var card = Bounds(window.PromptCard);
-            Assert.True(area.IsReadOnly);
-            Assert.True(area.ActualHeight >= 84 && area.ActualWidth > 360);
-            Click(window.EditPrompt);
-            RenderPanel(root, width, height, "PromptEditor");
-            Assert.False(area.IsReadOnly);
-            Assert.Equal(before, Bounds(area));
-            Assert.Equal(card, Bounds(window.PromptCard));
-            Assert.Equal(Visibility.Visible, window.SavePromptButton.Visibility);
-            Assert.Equal(Visibility.Visible, window.ResetPromptButton.Visibility);
-            Assert.Equal(Visibility.Collapsed, window.PromptHint.Visibility);
-            Assert.Contains("隐私", Assert.IsType<string>(area.ToolTip));
-            Assert.Equal(Lexicon.DefaultEnglishPrompt, window.PromptInput.Text.ReplaceLineEndings("\n"));
-            Assert.False(window.SavePromptButton.IsEnabled);
-            Assert.True(Bounds(window.SavePromptButton).Right < width);
-            Assert.True(Bounds(window.ResetPromptButton).Left > before.Left + 130);
-            area.Clear();
-            root.UpdateLayout();
-            Assert.Equal(before, Bounds(area));
-            Click(window.EditPrompt);
-            root.UpdateLayout();
-            Assert.True(area.IsReadOnly);
-            Assert.Equal(before, Bounds(area));
-            Assert.Equal(Lexicon.DefaultEnglishPrompt, area.Text.ReplaceLineEndings("\n"));
-            window.Scroller.ScrollToTop();
-        }
-        Click(window.EditPrompt);
-        window.PromptInput.Text = "   ";
-        Assert.False(window.SavePromptButton.IsEnabled);
-        window.PromptInput.Text = string.Join("\n", Enumerable.Repeat("draft", 60));
-        root.UpdateLayout();
-        Assert.True(window.PromptInput.ExtentHeight > window.PromptInput.ViewportHeight);
-        window.PromptInput.ScrollToEnd();
-        root.UpdateLayout();
-        Assert.True(window.PromptInput.VerticalOffset > 0);
-        window.PromptInput.Text = new string('x', Lexicon.MaxEnglishPromptLength + 1);
-        Assert.False(window.SavePromptButton.IsEnabled);
-        const string draft = "private draft\n翻译成简短的一行英文";
-        window.PromptInput.Text = draft;
-        Assert.True(window.SavePromptButton.IsEnabled);
-        Assert.Null(settings.EnglishPrompt);
-        window.TranslationCard.Vendor.SelectedItem = Providers.Bailian.Name;
-        window.TranslationCard.Workspace.Text = "ws-prompt";
-        window.TranslationCard.Model.Text = "qwen-flash";
-        window.TranslationCard.KeyInput.Password = "test";
-        Click(window.TranslationCard.Save);
-        Assert.Null(saved!.EnglishPrompt);
-        fail = true;
-        Click(window.SavePromptButton);
-        Assert.Null(settings.EnglishPrompt);
-        Assert.Equal(draft, window.PromptInput.Text.ReplaceLineEndings("\n"));
-        Assert.False(window.PromptInput.IsReadOnly);
-        Assert.Contains("失败", window.PromptStatus.Text);
-        fail = false;
-        Click(window.SavePromptButton);
-        Assert.Equal(draft, saved.EnglishPrompt);
-        Assert.Equal(draft, window.PromptInput.Text.ReplaceLineEndings("\n"));
-        Assert.Contains("自定义", window.PromptStatus.Text);
-        Assert.True(window.PromptInput.IsReadOnly);
-        Assert.Equal(Visibility.Collapsed, window.SavePromptButton.Visibility);
-        Assert.Equal(Visibility.Collapsed, window.ResetPromptButton.Visibility);
-        window.Close();
-
-        var reopened = new MainWindow(saved, value => saved = value with { }, new MemoryVault(), () => [], supportFiles: syntheticSupport);
-        reopened.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Equal(draft, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
-        Click(reopened.EditPrompt);
-        Assert.False(reopened.PromptInput.CanUndo);
-        Click(reopened.ResetPromptButton);
-        Assert.Equal(draft, saved.EnglishPrompt);
-        Assert.Equal(Lexicon.DefaultEnglishPrompt, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
-        Click(reopened.EditPrompt);
-        Assert.Equal(draft, saved.EnglishPrompt);
-        Click(reopened.EditPrompt);
-        Assert.False(reopened.PromptInput.CanUndo);
-        Assert.Equal(draft, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
-        Click(reopened.ResetPromptButton);
-        Click(reopened.SavePromptButton);
-        Assert.Null(saved.EnglishPrompt);
-        Assert.Equal(Lexicon.DefaultEnglishPrompt, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
-        Assert.Equal("qwen-flash", saved.Services!.Translation.Model);
-        Click(reopened.EditPrompt);
-        reopened.PromptInput.Text = draft;
-        Click(reopened.SavePromptButton);
-        reopened.TranslationCard.Vendor.SelectedItem = "腾讯云 TokenHub（广州）";
-        reopened.TranslationCard.KeyInput.Password = "test";
-        Click(reopened.TranslationCard.Save);
-        Assert.Equal("tencent", saved.Services!.Translation.Provider);
-        Assert.Equal(Lexicon.LanguageAuto, saved.TeamVoiceLanguage);
-        Assert.Equal(Lexicon.TermStyleOfficial, saved.TermStyle);
-        reopened.TeamLanguageBox.SelectedIndex = 1;
-        reopened.TermStyleBox.SelectedIndex = 2;
-        Assert.Equal(Lexicon.LanguageEnglish, saved.TeamVoiceLanguage);
-        Assert.Equal(Lexicon.TermStyleBilingual, saved.TermStyle);
-        reopened.Close();
-
-        var legacyPath = Path.Combine(Path.GetTempPath(), $"wayu-legacy-{Guid.NewGuid():N}.json");
-        try
-        {
-            File.WriteAllText(legacyPath, """{"Model":"hy-mt3-lite"}""");
-            var legacy = Options.Load(legacyPath);
-            Assert.Equal(Lexicon.LanguageAuto, legacy.TeamVoiceLanguage);
-            Assert.Equal(Lexicon.TermStyleOfficial, legacy.TermStyle);
-        }
-        finally { File.Delete(legacyPath); }
-
-        var reopened2 = new MainWindow(saved, value => saved = value with { }, new MemoryVault(), () => [], supportFiles: syntheticSupport);
-        Assert.Equal(1, reopened2.TeamLanguageBox.SelectedIndex);
-        Assert.Equal(2, reopened2.TermStyleBox.SelectedIndex);
-        reopened2.Close();
-        reopened = new MainWindow(saved, value => saved = value with { }, new MemoryVault(), () => [], supportFiles: syntheticSupport);
-        reopened.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Equal(draft, saved.EnglishPrompt);
-        Click(reopened.EditPrompt);
-        Assert.Equal(Visibility.Collapsed, reopened.PromptHint.Visibility);
-        Assert.Equal(draft, reopened.PromptInput.Text.ReplaceLineEndings("\n"));
-        Assert.DoesNotContain(writer.Recent(), entry => entry.ToString().Contains("private"));
-        reopened.Close();
-    }
-
     [Fact]
     public Task DeepSeekSpeechShowsSelectedModelAfterSwitchAndReload() => ui.RunAsync(_ =>
     {
@@ -1412,7 +1261,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         mt.Probe = asr.Probe = (service, _) =>
         {
             calls.Add(service.Voice);
-            return Task.FromResult((service.Voice ? "Hello, welcome to the team." : "中路两个，B 点一个", 321L));
+            return Task.FromResult((service.Voice ? "Hello, welcome to the team." : "中路两个 B 点一个", 321L));
         };
         window.NavModels.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         Assert.Equal(["阿里云百炼（北京）", "DeepSeek", "腾讯云 TokenHub（广州）", "硅基流动"], mt.Vendor.Items.Cast<string>());
@@ -1442,9 +1291,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Contains("321 ms", mt.Result.Text);
         Assert.Contains("未保存", mt.Result.Text);
         Click(mt.Save);
-        Assert.Contains("qwen-mt-flash", window.PromptHint.Text);
-        Assert.Contains("仅支持英文", window.PromptHint.Text);
-        Assert.Equal(Visibility.Visible, window.PromptHint.Visibility);
+        Assert.Equal("qwen-mt-flash", window.HomeTranslationModel.Text);
         Assert.Empty(mt.KeyInput.Password);
         asr.Workspace.Text = "ws-ui-bailian";
         Assert.Equal(Visibility.Visible, asr.Copy.Visibility);
@@ -1828,7 +1675,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         void Bind(int key) => window.PauseButton.SelectedItem = PauseShortcut.Choices.Single(k => k.Code == key);
         Bind(0);
         Assert.Equal(0, registered);
-        Assert.Equal("切换窗口后仍会采集。选区内的英文聊天和有效语音可能上传并计费。", window.StartButton.ToolTip);
+        Assert.Equal("切换窗口后仍会采集\n选区内以英语为主的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
         Assert.False(Send(stale));
         Assert.Equal(0, settings.PauseKey);
         Assert.Equal(0, saved());
@@ -1844,7 +1691,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Bind(0x78);
         Assert.Contains("占用", window.PauseHint.Text);
         Assert.Equal(Visibility.Visible, window.PauseWarning.Visibility);
-        Assert.Equal("切换窗口后仍会采集。选区内的英文聊天和有效语音可能上传并计费。", window.StartButton.ToolTip);
+        Assert.Equal("切换窗口后仍会采集\n选区内以英语为主的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
         window.PauseWarning.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         window.UpdateLayout();
         Assert.True(window.NavSettings.IsChecked);
@@ -2945,71 +2792,38 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.True(chat.Within(w, h));
     }
 
-    [Fact]
-    public Task PromptComparisonAndResetRemainAvailableWithoutProfileControls() => ui.RunAsync(_ =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PlayerSettingsExcludeLanguageManagement(bool japan) => ui.RunAsync(_ =>
     {
-        static void Click(System.Windows.Controls.Primitives.ButtonBase b) => b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        static string ContentOf(TextBlock block) => string.Concat(block.Inlines.OfType<System.Windows.Documents.Run>().Select(r => r.Text));
-        var settings = new Options
-        {
-            JapanMode = true, JapanesePrompt = "日本語で短く。人数、位置、残りHPを正確に。訳文だけを出力。",
-            EnglishPrompt = "hk", Services = ModelAccounts.Defaults(),
-            PromptDefaults = new() { ["jp/out/llm"] = "中国語を日本語に訳してください。人数、位置、残りHPを保ってください。" }
-        };
-        Options? saved = null;
-        bool fail = false;
-        var win = new MainWindow(settings, o => { if (fail) throw new IOException(); saved = o with { }; },
-            new MemoryVault(), () => [], supportFiles: new SupportFiles("empty", _ => { }));
+        var settings = new Options { JapanMode = japan, Services = ModelAccounts.Defaults(), DictationEnabled = true };
+        var win = new MainWindow(settings, _ => { }, new MemoryVault(), () => [],
+            supportFiles: new SupportFiles("empty", _ => { }));
         try
         {
-            var root = (FrameworkElement)win.Content;
-            Click(win.NavSettings);
-            Assert.Contains("更新", win.ComparePrompt.Content.ToString());
-            Click(win.ComparePrompt);
-            Assert.Equal(Visibility.Visible, win.ComparePanel.Visibility);
-            Assert.Equal(settings.JapanesePrompt, ContentOf(win.DiffBefore));
-            Assert.Equal(TranslationPlan.JapanesePrompt, ContentOf(win.DiffAfter));
-            foreach (int width in new[] {778,1040})
-            {
-                RenderPanel(root, width, 695, "ProfileSetup");
-                win.Scroller.ScrollToVerticalOffset(win.PromptCard.TranslatePoint(new Point(), win.SettingsPanel).Y + 60);
-                RenderPanel(root, width, 695, "ProfileDiff");
-            }
-            Click(win.ToggleBaseline);
-            Assert.Equal(settings.PromptDefaults["jp/out/llm"], ContentOf(win.DiffBefore));
-            fail = true;
-            Click(win.KeepMine);
-            Assert.NotEqual(TranslationPlan.JapanesePrompt, settings.PromptDefaults["jp/out/llm"]);
-            fail = false;
-            Click(win.KeepMine);
-            Assert.Equal(TranslationPlan.JapanesePrompt, saved!.PromptDefaults!["jp/out/llm"]);
-            Assert.Equal(settings.JapanesePrompt, saved.JapanesePrompt);
-            Assert.DoesNotContain("更新", win.ComparePrompt.Content.ToString());
-            Click(win.ComparePrompt);
-            Click(win.UseNewDefault);
-            Assert.Equal(TranslationPlan.JapanesePrompt, win.PromptInput.Text);
-            Assert.NotNull(settings.JapanesePrompt);
-            fail = true;
-            Click(win.SavePromptButton);
-            Assert.Equal(saved.JapanesePrompt, settings.JapanesePrompt);
-            fail = false;
-            Click(win.SavePromptButton);
-            Assert.Null(settings.JapanesePrompt);
-            Assert.Equal("hk", settings.EnglishPrompt);
-            Assert.Equal(TranslationPlan.JapanesePrompt, win.PromptInput.Text);
-            Assert.Null(win.FindName("ProfileCard"));
-            Assert.Equal(new[] { "ShortcutCard", "ChatCard", "AudioCard", "PromptCard" },
-                win.SettingsNav.Children.OfType<Button>().Select(b => b.CommandParameter as string));
+            ClickUi(win.NavSettings);
+            Assert.Equal(new[] { "NavHome", "NavSettings", "NavModels", "NavLogs" },
+                win.PageTabs.Children.OfType<RadioButton>().Select(tab => tab.Name));
+            Assert.Equal(new[] { "ShortcutCard", "ChatCard", "AudioCard" },
+                win.SettingsNav.Children.OfType<Button>().Select(button => button.CommandParameter as string));
+            foreach (var name in new[] { "NavTerms", "Terms", "PromptJump", "PromptCard", "PromptInput",
+                "EditPrompt", "ComparePanel", "TeamLanguageBox", "JapanLanguage", "TermStyleBox",
+                "UseContext", "UseHotwords", "UseTerms" })
+                Assert.Null(win.FindName(name));
+            Assert.DoesNotContain("50%", win.DirectionHint.Text);
+            Assert.Equal(!japan, win.ChatJump.IsEnabled);
+            Assert.True(win.Device.IsEnabled && win.Mic.IsEnabled);
         }
         finally { win.Close(); }
     }, 35);
 
     [Fact]
-    public Task JapanAndGlossaryUseIsolatedSettings() => ui.RunAsync(_ =>
+    public Task JapanModePreservesHongKongChatAndAreaBinding() => ui.RunAsync(_ =>
     {
         static void Click(System.Windows.Controls.Primitives.ButtonBase b) => b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        var settings = new Options { TeamVoiceLanguage = "en", TeamVoiceEnabled = true, DictationEnabled = true,
-            EnglishPrompt = "old-en", ChatNickname = "tester", Chat = new(1,2,100,100) };
+        var settings = new Options { TeamVoiceEnabled = true, DictationEnabled = true,
+            ChatNickname = "tester", Chat = new(1,2,100,100) };
         bool fail = false;
         var win = new MainWindow(settings, _ => { if (fail) throw new IOException(); }, new MemoryVault(),
             () => [], supportFiles: new SupportFiles("empty", _ => { }))
@@ -3019,8 +2833,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         try
         {
             var root = (FrameworkElement)win.Content;
-            Assert.Equal("按键翻译 · 中译英提示词", AutomationProperties.GetName(win.PromptInput));
-            Assert.Null(win.FindName("OutgoingTerms"));
+            Assert.Contains("以英语为主的私聊", Assert.IsType<string>(win.ChatToggle.ToolTip));
+            Assert.Equal("中译英快捷键", AutomationProperties.GetName(win.DictationButton));
             Assert.Contains("计费", Assert.IsType<string>(win.StartButton.ToolTip));
             int areaKey = 0;
             using var shortcut = new PauseShortcut((_, _, key) => { areaKey = key; return true; },
@@ -3043,80 +2857,28 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 Assert.True(win.NavLogs.TranslatePoint(new Point(win.NavLogs.ActualWidth, 0), root).X <= win.SupportButton.TranslatePoint(new Point(),root).X);
             }
             Click(win.NavSettings);
-            Assert.Equal(TranslationPlan.JapanesePrompt, win.PromptInput.Text);
-            Assert.Equal("按键翻译 · 中译日提示词", AutomationProperties.GetName(win.PromptInput));
+            Assert.Equal("中译日快捷键", AutomationProperties.GetName(win.DictationButton));
+            Assert.False(win.ChatJump.IsEnabled);
             Assert.Equal(Visibility.Collapsed, win.Feedback.Visibility);
-            Assert.Equal(Visibility.Collapsed, win.PromptHint.Visibility);
-            win.PromptKind.SelectedIndex = 2;
-            Assert.Contains("400", win.PromptHint.Text);
-            Assert.Contains(Providers.QwenAudioAsr, win.PromptHint.Text);
-            win.PromptKind.SelectedIndex = 4;
-            Assert.Contains("热词", AutomationProperties.GetName(win.PromptInput));
-            Click(win.EditPrompt);
-            win.PromptInput.Text = new string('長', 16);
-            Assert.False(win.SavePromptButton.IsEnabled);
-            Assert.Contains("热词长度", win.PromptStatus.Text);
-            win.PromptInput.Text = string.Join("、", Enumerable.Range(0, 201));
-            Assert.False(win.SavePromptButton.IsEnabled);
-            win.PromptInput.Text = "ジェット、Jett";
-            Assert.True(win.SavePromptButton.IsEnabled);
-            Click(win.SavePromptButton);
-            Assert.Equal("ジェット、Jett", settings.JapanRules.VoiceWords);
-            win.PromptKind.SelectedIndex = 0;
-            Click(win.EditPrompt);
-            win.PromptInput.Text = "日语风格";
-            Click(win.SavePromptButton);
-            Assert.Equal("日语风格", settings.JapanesePrompt);
-            win.PromptKind.SelectedIndex = 1;
-            Assert.Equal("队内语音 · 翻译提示词", AutomationProperties.GetName(win.PromptInput));
-            Click(win.EditPrompt);
-            win.PromptInput.Text = "语音风格";
-            Click(win.SavePromptButton);
-            Assert.Equal("语音风格", settings.JapanRules.VoicePrompt);
-            win.UseTerms.IsChecked = false;
-            Click(win.UseTerms);
-            Assert.False(settings.JapanRules.UseTerms);
-            Assert.DoesNotContain(win.PromptKind.Items.Cast<object>(), item => item.ToString()!.Contains("上文"));
-            RenderPanel(root, 1040, 695, "JapanSettings");
+            RenderPanel(root, 778, 535, "JapanSettings");
             Assert.Equal(Visibility.Visible, win.SettingsNav.Visibility);
             var nav = win.SettingsNav.TranslatePoint(new Point(), root);
-            win.Scroller.ScrollToBottom();
-            RenderPanel(root, 1040, 695, "JapanPrompt");
+            Click((Button)win.SettingsNav.Children[2]);
+            RenderPanel(root, 778, 535, "JapanAudio");
             Assert.True(win.Scroller.VerticalOffset > 0);
             Assert.Equal(nav, win.SettingsNav.TranslatePoint(new Point(), root));
             Assert.True(nav.Y + win.SettingsNav.ActualHeight <= win.Scroller.TranslatePoint(new Point(), root).Y);
             Click((Button)win.SettingsNav.Children[0]);
             root.UpdateLayout();
             Assert.Equal(0, win.Scroller.VerticalOffset);
-            Click(win.NavTerms);
-            Assert.Equal(Visibility.Collapsed, win.SettingsNav.Visibility);
-            var panel = win.Terms;
-            foreach (int width in new[] {778, 1040}) RenderPanel(root, width, 695, "Terms");
-            panel.Search.Text = "ヘブン";
-            Assert.Single(panel.Rows.Items);
-            panel.Edit(TermBook.Defaults.Single(t => t.English == "heaven"));
-            panel.Zh.Text = "二楼";
-            RenderPanel(root, 778, 535, "TermEdit");
-            fail = true;
-            Click(panel.Save);
-            Assert.Empty(settings.PersonalTerms);
-            fail = false;
-            Click(panel.Save);
-            Assert.Equal("二楼", Assert.Single(settings.PersonalTerms).Chinese);
-            Click(panel.Add);
-            panel.Zh.Text = "特殊点位";
-            panel.En.Text = "synthetic spot";
-            Click(panel.Save);
-            Assert.Equal(2, settings.PersonalTerms.Length);
             Click(win.NavHome);
             Click(win.HongKongMode);
             Assert.True(win.ChatToggle.IsEnabled && win.ChatToggle.IsChecked == true && win.AreaButton.IsEnabled);
             Assert.Equal(Options.DefaultAreaKey, areaKey);
-            Assert.Equal("old-en", win.PromptInput.Text);
-            Assert.Equal("en", settings.TeamVoiceLanguage);
+            Assert.Equal("中译英", win.DictationToggle.Content);
+            Assert.Equal(Visibility.Collapsed, win.SettingsNav.Visibility);
             Assert.Equal("tester", settings.ChatNickname);
             Assert.Equal(new Region(1,2,100,100), settings.Chat);
-            Assert.True(settings.Rules.UseTerms);
         }
         finally { win.Close(); }
     }, 35);
@@ -3238,7 +3000,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 window.FontSlider.Value = 19;
                 var liveSamples = CaptionBoard.Sample().Select(row => new Caption(row.Message with
                 {
-                    Translation = row.Latest ? "注意看 B 点二楼，他们可能静步摸过来了。" : row.Message.Translation
+                    Translation = row.Latest ? "注意看 B 点二楼 他们可能静步摸过来了" : row.Message.Translation
                 }, row.Latest)).ToArray();
                 window.Preview.Render(liveSamples, 19);
                 RenderPanel(root, 1040, 695, "HomeLive");
@@ -3267,21 +3029,18 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 RenderPanel(root, 778, 535, "HomeSupportFolded");
                 window.FoldSupport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
-                // 翻译设置：语音与提示词编辑态（零跳动校验）
-                window.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-                window.Scroller.ScrollToVerticalOffset(window.PromptCard.TranslatePoint(new Point(), window.SettingsPanel).Y);
-                RenderPanel(root, 1040, 695, "PromptRead");
-                var areaBefore = new Rect(window.PromptInput.TranslatePoint(new Point(), root), window.PromptInput.RenderSize);
-                window.EditPrompt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                RenderPanel(root, 1040, 695, "PromptEdit");
-                var areaAfter = new Rect(window.PromptInput.TranslatePoint(new Point(), root), window.PromptInput.RenderSize);
-                Assert.Equal(areaBefore, areaAfter);
-                window.EditPrompt.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                // 翻译设置在最小窗口下可直接跳转至语音设备
+                ClickUi(window.NavSettings);
+                RenderPanel(root, 778, 535, "SettingsTop");
+                ClickUi((Button)window.SettingsNav.Children[2]);
+                RenderPanel(root, 778, 535, "AudioSettings");
+                Assert.True(window.Mic.TranslatePoint(new Point(0, window.Mic.ActualHeight), window.Scroller).Y
+                    <= window.Scroller.ViewportHeight + 1);
                 window.Scroller.ScrollToTop();
 
                 // 模型配置：已保存+测试成功+未保存提醒条+高级展开
                 window.NavModels.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-                window.TranslationCard.Probe = (svc, _) => Task.FromResult(("中路两个，B 点一个", 285L));
+                window.TranslationCard.Probe = (svc, _) => Task.FromResult(("中路两个 B 点一个", 285L));
                 window.TranslationCard.Vendor.SelectedItem = Providers.Bailian.Name;
                 window.TranslationCard.Workspace.Text = "ws-demo";
                 window.TranslationCard.KeyInput.Password = "sk-test-token";

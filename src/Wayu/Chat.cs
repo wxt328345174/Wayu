@@ -128,16 +128,18 @@ public sealed class Timeline(int capacity = Timeline.DefaultCapacity)
 public static class Language
 {
     public static ActionKind Classify(string body, Source source) => Classify(body, source, out _);
-    internal static ActionKind Classify(string body, Source source, out string reason, bool translateMixed = false)
+    internal static ActionKind Classify(string body, Source source, out string reason)
     {
+        if (source == Source.Chat) return ClassifyIncoming(body, source, null, out reason, out _, out _);
+
+        // Dictation input and English clipboard validation never use the incoming majority rule.
         bool han = false, latin = false;
         reason = "unsupported";
         foreach (var c in body.Normalize(NormalizationForm.FormKC).EnumerateRunes())
         {
-            if (c.Value is >= '\u3400' and <= '\u9fff' ||
-                source == Source.Chat && c.Value is >= 0x20000 and <= 0x323AF && Rune.IsLetter(c)) han = true;
+            if (Han(c)) han = true;
             else if (c.IsAscii && Rune.IsLetter(c)) latin = true;
-            else if (Rune.IsLetter(c)) return source == Source.Chat ? ActionKind.ShowOriginal : ActionKind.Ignore;
+            else if (Rune.IsLetter(c)) return ActionKind.Ignore;
         }
         if (source == Source.Dictation)
         {
@@ -147,36 +149,92 @@ public static class Language
         }
         if (latin && !han) { reason = "english"; return ActionKind.Translate; }
         reason = latin ? "mixed" : han ? "chinese" : "no_words";
-        if (translateMixed && latin && han) return ActionKind.Translate;
-        return source == Source.Chat && !string.IsNullOrWhiteSpace(body) ? ActionKind.ShowOriginal : ActionKind.Ignore;
+        return ActionKind.Ignore;
     }
 
-    // Live captions and outgoing clipboard validation have separate language rules.
+    static bool Han(Rune c) => c.Value is >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF ||
+        c.Value is >= 0x20000 and <= 0x3347F && Rune.IsLetter(c);
+
     internal static bool Kana(char c) => c is >= 'ぁ' and <= 'ゖ' or >= 'ァ' and <= 'ヺ';
-    internal static ActionKind ClassifyVoiceCaption(string body, out string reason, TranslationPlan? plan = null)
+
+    internal static bool Latin(char c) => char.IsAsciiLetter(c) || c is >= 'Ａ' and <= 'Ｚ' or >= 'ａ' and <= 'ｚ';
+
+    // Keep single-letter initials together (H.P.), but not adjacent words (hold.wait).
+    internal static bool InitialSeparator(string text, int i) =>
+        i > 0 && i + 1 < text.Length && Latin(text[i - 1]) && Latin(text[i + 1]) &&
+        (i < 2 || !Latin(text[i - 2])) && (i + 2 == text.Length || !Latin(text[i + 2]));
+
+    static bool Site(char c) => c is 'A' or 'B' or 'C' or 'a' or 'b' or 'c';
+
+    static bool IsNonSpeech(string normalized, bool japan)
     {
-        var normalized = body.Normalize(NormalizationForm.FormKC).Trim();
         var marker = normalized.TrimEnd('.', '。', '!', '！').ToUpperInvariant();
-        if (plan?.Japan == true && marker is ("[無音]" or "[音楽]" or "[雑音]" or "(無音)" or "(音楽)" or "(雑音)") ||
+        return japan && marker is ("[無音]" or "[音楽]" or "[雑音]" or "(無音)" or "(音楽)" or "(雑音)") ||
             marker is "<|NOSPEECH|>" or "<|NO_SPEECH|>" ||
             (marker.Length >= 3 && ((marker[0], marker[^1]) is ('[', ']') or ('(', ')') or ('<', '>')) &&
             (marker[1..^1].Trim() is "BLANK_AUDIO" or "NO SPEECH" or "NO_SPEECH" or "SILENCE" or "MUSIC" or "NOISE"
-                or "静音" or "音乐" or "背景音乐" or "噪声" or "音效")))
-        {
-            reason = "no_words";
-            return ActionKind.Ignore;
-        }
+                or "静音" or "音乐" or "背景音乐" or "噪声" or "音效"));
+    }
 
-        if (plan?.Japan == true && (normalized.Any(Kana) || plan.Terms.JapaneseCall(normalized.ToLowerInvariant())))
+    internal static ActionKind ClassifyIncoming(string body, Source source, TranslationPlan? plan,
+        out string reason, out int foreign, out int total)
+    {
+        foreign = total = 0;
+        reason = "no_words";
+        string text = body.Normalize(NormalizationForm.FormKC).Trim();
+        bool japan = plan?.Japan == true;
+        if (text.Length == 0 || source != Source.Chat && IsNonSpeech(text, japan)) return ActionKind.Ignore;
+        if (source == Source.Dictation) return Classify(text, source, out reason);
+
+        bool spoken = false;
+        for (int i = 0; i < text.Length;)
         {
-            reason = "mixed";
-            return ActionKind.Translate;
+            int start = i;
+            Rune c = Rune.GetRuneAt(text, i);
+            i += c.Utf16SequenceLength;
+            if (!Rune.IsLetterOrDigit(c)) continue;
+            spoken = true;
+            if (Rune.IsDigit(c)) continue;
+            if (c.IsAscii)
+            {
+                // English words, including contractions and slash names, count once.
+                while (i < text.Length)
+                {
+                    if (char.IsAsciiLetter(text[i])) i++;
+                    else if (text[i] == '/' && i == start + 1 && Site(text[start]) &&
+                        InitialSeparator(text, i) && Site(text[i + 1])) break;
+                    else if (text[i] == '.' && InitialSeparator(text, i)) i += 2;
+                    else if (text[i] is '\'' or '’' or '‘' or 'ʼ' or '/' or '-' &&
+                        i + 1 < text.Length && char.IsAsciiLetter(text[i + 1])) i += 2;
+                    else break;
+                }
+                if (i == start + 1 && Site(text[start])) continue;
+                foreign++;
+                total++;
+            }
+            else if (Han(c) || Kana(text[start]))
+            {
+                // Restrict Japanese context to an uninterrupted run. Count Unicode scalars,
+                // not UTF-16 code units, so that supplementary Han characters count once.
+                bool kana = Kana(text[start]);
+                int count = 1;
+                while (i < text.Length)
+                {
+                    var next = Rune.GetRuneAt(text, i);
+                    if (Kana(text[i])) kana = true;
+                    else if (!Han(next) && !(kana && text[i] == 'ー')) break;
+                    i += next.Utf16SequenceLength;
+                    count++;
+                }
+                total += count;
+                if (japan && (kana || plan!.Terms.JapaneseCall(text[start..i]))) foreign += count;
+            }
+            else total++;
         }
-        var action = Classify(body, Source.Voice, out reason, translateMixed: true);
-        if (action != ActionKind.Ignore) return action;
-        foreach (var rune in normalized.EnumerateRunes())
-            if (Rune.IsLetterOrDigit(rune)) return ActionKind.ShowOriginal;
-        return ActionKind.Ignore;
+        if (source == Source.Voice && !spoken) return ActionKind.Ignore;
+        if (total == 0) return ActionKind.ShowOriginal;
+        reason = 2 * foreign > total ? "majority" : 2 * foreign == total ? "half" : "minority";
+        return 2 * foreign > total ? ActionKind.Translate : ActionKind.ShowOriginal;
     }
 
     public static string Fingerprint(string text) =>

@@ -116,7 +116,7 @@ public partial class ModelCard : UserControl
         Address.ToolTip = Selected.Id == "bailian" ? "根据业务空间 ID 自动填写" : $"官方基址：{Selected.Address}";
         Model.IsEditable = profile.Protocol != "deepseek-asr" && !silicon;
         ModelNote.Visibility = Show(silicon);
-        ModelNote.Text = !silicon ? "" : voice ? "SenseVoiceSmall 免费。语种自动识别，不发送识别提示词或热词。" :
+        ModelNote.Text = !silicon ? "" : voice ? "SenseVoiceSmall 免费" :
             "Hunyuan-MT-7B 免费。免费项限流时不会自动切换到收费模型。";
         Tenant.Visibility = Show(Selected.Id == "bailian");
         TenantLabel.Text = "业务空间 ID";
@@ -316,8 +316,9 @@ public partial class ModelCard : UserControl
             if (request != current) return;
             current.Token.ThrowIfCancellationRequested();
             log.Info("connection.ok", $"{stage} ms={ms}");
-            var sample = text.Contains(key, StringComparison.Ordinal) ? "" :
-                "  ·  " + (text.Length > 80 ? text[..80] + "…" : text);
+            var clean = CaptionText.Clean(text);
+            var sample = text.Contains(key, StringComparison.Ordinal) || clean.Contains(key, StringComparison.Ordinal) ? "" :
+                "  ·  " + (clean.Length > 80 ? clean[..80] + "…" : clean);
             Report($"正常{(Changed ? "（未保存）" : "")}  ·  {ms} ms{sample}");
         }
         catch (Exception ex)

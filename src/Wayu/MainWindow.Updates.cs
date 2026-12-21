@@ -95,9 +95,9 @@ public partial class MainWindow
     internal async Task InstallUpdateAsync()
     {
         if (closing || checking || downloading != null || pickingArea || available?.Package is not { } package) return;
-        if (TranslationCard.Changed || SpeechCard.Changed || !PromptInput.IsReadOnly || Terms.Editor.Visibility == Visibility.Visible)
+        if (TranslationCard.Changed || SpeechCard.Changed)
         {
-            UpdateAdvice.Text = "请先保存或取消编辑中的模型、提示词或术语，再更新。";
+            UpdateAdvice.Text = "请先保存或放弃模型配置改动再更新";
             return;
         }
         if (!Persist())

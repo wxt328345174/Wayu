@@ -9,18 +9,6 @@ namespace Wayu;
 
 public partial class MainWindow : Window
 {
-    sealed record SettingChoice(string Value, string Label);
-    static readonly SettingChoice[] TeamLanguageChoices =
-    [
-        new(Lexicon.LanguageAuto, "自动（中英）"),
-        new(Lexicon.LanguageEnglish, "主要英文")
-    ];
-    static readonly SettingChoice[] TermStyleChoices =
-    [
-        new(Lexicon.TermStyleOfficial, "官方中文（如暮蝶、A大）"),
-        new(Lexicon.TermStyleEnglish, "保留英文专名（如 Clove、A main）"),
-        new(Lexicon.TermStyleBilingual, "中英对照（如暮蝶(Clove)）")
-    ];
     readonly Options settings;
     readonly Action<Options> save;
     readonly ModelStore models;
@@ -94,12 +82,6 @@ public partial class MainWindow : Window
         ChatToggle.IsChecked = settings.TextEnabled;
         ChatNickname.Text = settings.ChatNickname;
         TeamVoiceToggle.IsChecked = settings.TeamVoiceEnabled;
-        TeamLanguageBox.ItemsSource = TeamLanguageChoices;
-        TeamLanguageBox.SelectedItem = TeamLanguageChoices.FirstOrDefault(c => c.Value == settings.TeamVoiceLanguage) ?? TeamLanguageChoices[0];
-        settings.TeamVoiceLanguage = ((SettingChoice)TeamLanguageBox.SelectedItem).Value;
-        TermStyleBox.ItemsSource = TermStyleChoices;
-        TermStyleBox.SelectedItem = TermStyleChoices.FirstOrDefault(c => c.Value == settings.TermStyle) ?? TermStyleChoices[0];
-        settings.TermStyle = ((SettingChoice)TermStyleBox.SelectedItem).Value;
         if (!TalkKey.Valid(settings.DictationKey))
         {
             settings.DictationEnabled = false;
@@ -136,7 +118,6 @@ public partial class MainWindow : Window
         timer.Tick += Tick;
         replyTimer.Tick += (_, _) => PollReply(Environment.TickCount64);
         captionKeyTimer.Tick += (_, _) => PollCaptionKeys();
-        Terms.Attach(settings, TrySave);
         ApplyMode();
         ready = true;
     }
@@ -339,7 +320,9 @@ public partial class MainWindow : Window
     void RefreshPauseWarning() => PauseWarning.Visibility =
         Home.Visibility == Visibility.Visible && PauseHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-    string Privacy => settings.JapanMode ? "日服不读取屏幕。切换窗口后仍会采集，语音和译文请求可能计费。" : "切换窗口后仍会采集。选区内的英文聊天和有效语音可能上传并计费。";
+    string Privacy => settings.JapanMode
+        ? "日服不读取屏幕\n切换窗口后仍会采集 语音和译文请求可能计费"
+        : "切换窗口后仍会采集\n选区内以英语为主的聊天和有效语音可能上传并计费";
 
     void SelectPage(RadioButton selected)
     {
@@ -369,9 +352,7 @@ public partial class MainWindow : Window
         }
         ModelsPanel.Visibility = selected == NavModels ? Visibility.Visible : Visibility.Collapsed;
         Logs.Visibility = selected == NavLogs ? Visibility.Visible : Visibility.Collapsed;
-        Terms.Visibility = selected == NavTerms ? Visibility.Visible : Visibility.Collapsed;
-        if (selected == NavTerms) Terms.Refresh();
-        Scroller.Visibility = selected == NavLogs || selected == NavTerms ? Visibility.Collapsed : Visibility.Visible;
+        Scroller.Visibility = selected == NavLogs ? Visibility.Collapsed : Visibility.Visible;
         Scroller.ScrollToTop();
         Feedback.Text = selected == NavModels ? ModelHint :
             selected == NavSettings && running != null ? "暂停后可修改录音键、设备和翻译设置。" : "";
@@ -421,8 +402,6 @@ public partial class MainWindow : Window
     void ModelSaved(bool speech)
     {
         ClearDiscard();
-        if (PromptInput.IsReadOnly) SetPromptEditing(false);
-        ShowRules();
         RefreshAudioOptions();
         RefreshLabels();
         if (!speech) SpeechCard.Refresh();
@@ -474,7 +453,6 @@ public partial class MainWindow : Window
         bool readyForVoice = !(settings.TeamVoiceEnabled || settings.DictationEnabled) || models.Configured(true);
         CloudStatus.Content = !models.Configured(false) ? "配置翻译服务" :
             !readyForVoice ? "配置语音识别" : "模型配置  ·  已就绪";
-        RefreshPromptHint();
         RefreshChatArea();
     }
     void RefreshChatArea()
@@ -487,104 +465,6 @@ public partial class MainWindow : Window
     void SaveNickname(object sender, RoutedEventArgs e)
     {
         if (settings.ChatNickname != ChatNickname.Text.Trim()) Persist();
-    }
-    string SavedPrompt => CustomPrompt ?? DefaultPrompt;
-    string PromptDraft => PromptInput.Text.Trim().ReplaceLineEndings("\n");
-
-    void RefreshPromptHint()
-    {
-        var profile = models.Current.For(SpeechSlot);
-        PromptHint.Text = PromptSlot switch
-        {
-            "out" or "voice" or "chat" when QwenTranslation => $"{profile.Model} 的提示词仅支持英文。",
-            "format" when QwenTranslation => $"{profile.Model} 使用独立术语字段，不套用此格式。",
-            "format" => $"末行须包含 {{原词}} 和 {{译词}}，展开后最多发送 {TranslationPlan.MaxTermText} 字的完整术语。",
-            _ when SpeechSlot && !SpeechReferences => $"{profile.Model} 不支持识别提示词和热词。",
-            "voiceWords" or "dictationWords" when WeightedWords => $"用顿号或换行分隔，最多 {TranslationPlan.MaxHotwords} 个，词库优先。每项限 15 字，纯英文限 7 个单词。",
-            "voiceWords" or "dictationWords" => $"用顿号或换行分隔，最多 {TranslationPlan.MaxHotwords} 个，词库热词优先。",
-            "voiceContext" or "dictationContext" when WeightedWords => $"{profile.Model} 最多接收 {TranslationPlan.MaxWeightedContext} 字。",
-            _ => ""
-        };
-        PromptHint.Visibility = PromptHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        PromptInput.ToolTip = PromptInput.IsReadOnly ? null : "内容可能发送给所选模型，请勿填写隐私信息。";
-    }
-
-    void TogglePromptEditor(object sender, RoutedEventArgs e) => SetPromptEditing(PromptInput.IsReadOnly);
-
-    void SetPromptEditing(bool edit)
-    {
-        // Keep the same text surface and scroll position while editing or clearing the entire draft.
-        PromptInput.Height = edit && PromptInput.ActualHeight > 0 ? PromptInput.ActualHeight : double.NaN;
-        PromptKind.IsEnabled = !edit;
-        PromptInput.IsReadOnly = !edit;
-        PromptInput.IsUndoEnabled = edit;
-        SavePromptButton.Visibility = ResetPromptButton.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
-        EditPrompt.Content = edit ? "取消" : PromptSlot == "format" ? "编辑格式" :
-            PromptSlot.EndsWith("Words") ? "编辑热词" : "编辑提示词";
-        RefreshPromptHint();
-        if (edit)
-        {
-            UpdatePromptStatus();
-            PromptInput.Focus();
-        }
-        else
-        {
-            PromptInput.Text = SavedPrompt;
-            PromptInput.ScrollToHome();
-            SetPromptStatus(true, PromptStatusText());
-        }
-        RefreshComparison();
-    }
-
-    void SetPromptStatus(bool ok, string text)
-    {
-        PromptStatusBadge.Background = (Brush)FindResource(ok ? "SuccessBg" : "ErrorBg");
-        PromptStatusBadge.BorderBrush = (Brush)FindResource(ok ? "SuccessBorder" : "ErrorBorder");
-        PromptStatus.Foreground = (Brush)FindResource(ok ? "SuccessInk" : "ErrorInk");
-        PromptStatus.Text = text;
-    }
-
-    void PromptChanged(object sender, TextChangedEventArgs e)
-    {
-        if (!PromptInput.IsReadOnly) UpdatePromptStatus();
-    }
-
-    void UpdatePromptStatus()
-    {
-        string draft = PromptDraft;
-        var words = PromptSlot.EndsWith("Words") ? TranslationPlan.ParseWords(draft) : null;
-        bool invalidWord = WeightedWords && words?.Any(w => !TranslationPlan.ValidWeightedWord(w)) == true;
-        bool valid = draft.Length > 0 && draft.Length <= PromptLimit && TranslationPlan.ValidTemplate(PromptSlot, draft) &&
-            !invalidWord && (words == null || words.DistinctBy(Lexicon.NormalizeEnglish).Count() is > 0 and <= TranslationPlan.MaxHotwords);
-        SavePromptButton.IsEnabled = valid && (draft != SavedPrompt || CustomPrompt != null && draft == DefaultPrompt);
-        ResetPromptButton.IsEnabled = draft != DefaultPrompt;
-        SetPromptStatus(valid, draft.Length == 0 ? "请填写提示词" : invalidWord ? "请检查单个热词长度" : !valid && draft.Length <= PromptLimit ?
-            "请检查格式或词数" : $"{draft.Length} / {PromptLimit}");
-    }
-
-    void ResetPrompt(object sender, RoutedEventArgs e)
-    {
-        PromptInput.Text = DefaultPrompt;
-        PromptInput.ScrollToHome();
-        PromptInput.Focus();
-    }
-
-    void SavePrompt(object sender, RoutedEventArgs e)
-    {
-        if (PromptInput.IsReadOnly || !SavePromptButton.IsEnabled || running != null) return;
-        string? previous = CustomPrompt;
-        var previousDefaults = settings.PromptDefaults;
-        CustomPrompt = PromptDraft == DefaultPrompt ? null : PromptDraft;
-        RememberDefault();
-        if (!Persist())
-        {
-            CustomPrompt = previous;
-            settings.PromptDefaults = previousDefaults;
-            SetPromptStatus(false, "保存失败，请重试");
-            return;
-        }
-        SetPromptEditing(false);
-        Confirm("已保存，下次开始翻译时生效。");
     }
 
     bool Persist()
@@ -727,9 +607,6 @@ public partial class MainWindow : Window
         if (!ready || refreshing) return;
         if (Device.SelectedItem is AudioChoice d) settings.TeamInput = d.Id;
         if (Mic.SelectedItem is AudioChoice mic) settings.Microphone = mic.Id;
-        if (TeamLanguageBox.SelectedItem is SettingChoice lang) settings.TeamVoiceLanguage = lang.Value;
-        if (sender == TeamLanguageBox && PromptInput.IsReadOnly) SetPromptEditing(false);
-        if (TermStyleBox.SelectedItem is SettingChoice style) settings.TermStyle = style.Value;
         if (DictationButton.SelectedItem is TalkKey dictation) settings.DictationKey = dictation.Code;
         RefreshAudioOptions();
         if (sender == Device || sender == Mic)
@@ -1180,7 +1057,7 @@ public partial class MainWindow : Window
         var ct = running.Token;
         timeline.Clear(); lastLatency = null;
         Render([]); ShowOverlay(config.ReadsChat); ShowState("翻译中", true);
-        Terms.IsEnabled = Sources.IsEnabled = false;
+        Sources.IsEnabled = false;
         TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = false;
         StartButton.Content = "暂停翻译";
         PreviewTitle.Text = "实时字幕";
@@ -1247,7 +1124,7 @@ public partial class MainWindow : Window
         running = null; session.Dispose(); worker = null; live = null;
         CloseOverlay(); Render(CaptionBoard.Sample(settings.JapanMode));
         ShowState("已暂停", false);
-        Terms.IsEnabled = Sources.IsEnabled = true;
+        Sources.IsEnabled = true;
         TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = true;
         StartButton.IsEnabled = true; StartButton.Content = "开始翻译"; PreviewTitle.Text = "字幕预览 · 示例";
         Feedback.Text = "";

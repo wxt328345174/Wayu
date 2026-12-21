@@ -13,7 +13,7 @@ public sealed class HubException(string message, int? status = null) : Exception
 
 // Optional language and context hints passed only on protocols that support them.
 internal sealed record SpeechHints(string? Language = null, string? Context = null,
-    IReadOnlyDictionary<string, int>? Vocabulary = null, string[]? Languages = null);
+    IReadOnlyList<string>? Vocabulary = null, string[]? Languages = null);
 
 // A session owns this immutable pair. The speech client is absent in text-only sessions.
 public sealed class ModelServices
@@ -68,6 +68,9 @@ internal sealed class ModelClient
     ModelProfile Profile => Target.Profile;
     public bool Voice => voice;
     public bool Configured => endpoint != null && key.Length != 0;
+    internal string DiagnosticModel => endpoint == null ? "none" :
+        Providers.Find(Profile.Provider, voice)?.Models(voice).Contains(Profile.Model) == true
+            ? Profile.Model.Replace(' ', '_') : "custom";
 
     async Task<JsonDocument> SendAsync(Uri uri, HttpContent? payload, CancellationToken ct, bool disableDashScopeSse = false)
     {
@@ -108,6 +111,16 @@ internal sealed class ModelClient
     // and the text forwarded from recognition to another service.
     bool EchoesKey(string? text) => Providers.ContainsKey(text, key);
 
+    // Detect a repeated instruction even when the service reformats it or drops punctuation.
+    static bool EchoesInstruction(string text, string? instruction)
+    {
+        if (string.IsNullOrEmpty(instruction)) return false;
+        if (text.Contains(instruction, StringComparison.OrdinalIgnoreCase)) return true;
+        string first = instruction.Split('。', '.')[0];
+        var start = CaptionText.Clean(first.Length >= 24 ? first : instruction);
+        return text.Length >= start.Length && CaptionText.Clean(text).Contains(start, StringComparison.OrdinalIgnoreCase);
+    }
+
     static string? Field(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) &&
         value.ValueKind == JsonValueKind.String ? value.GetString() : null;
@@ -126,16 +139,15 @@ internal sealed class ModelClient
     }
 
     public async Task<string> TranslateAsync(string text, CancellationToken ct, bool toEnglish = false,
-        string? englishPrompt = null, string termStyle = Lexicon.TermStyleOfficial,
-        TranslationPlan? plan = null, Source source = Source.Voice)
+        TranslationPlan? plan = null, Source source = Source.Voice, Action<int, int, bool>? prepared = null)
     {
         if (Voice) throw new InvalidOperationException();
-        bool qwenMt = Profile.Provider == "bailian" && Lexicon.IsQwenMt(Profile.Model);
+        bool qwenMt = Profile.Provider == "bailian" && Profile.Model.StartsWith("qwen-mt", StringComparison.OrdinalIgnoreCase);
         plan ??= new();
         if (toEnglish) source = Source.Dictation;
         bool outgoing = source == Source.Dictation;
-        var (prompt, hits) = plan.Compose(text, source, termStyle, englishPrompt, Lexicon.IsDedicatedMt(Profile.Model), qwenMt,
-            Providers.IsSiliconHunyuan(Profile));
+        var (prompt, hits) = plan.Compose(text, source, qwenMt);
+        prepared?.Invoke(hits.Count, prompt.Length, qwenMt);
         Dictionary<string, object> body;
         if (qwenMt)
         {
@@ -170,12 +182,12 @@ internal sealed class ModelClient
         using var data = await SendAsync(Target.Request, JsonContent.Create(body), ct).ConfigureAwait(false);
         string? content = ChatText(data.RootElement);
         if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。");
-        if (string.IsNullOrWhiteSpace(content) || content.Length > 500) throw new HubException("翻译结果为空或过长。");
-        if (Providers.IsSiliconHunyuan(Profile) &&
-            (content.TrimStart().StartsWith(TranslationPlan.HunyuanTarget(plan.Japan, outgoing), StringComparison.OrdinalIgnoreCase) ||
-                content.Trim().Equals(prompt.Trim(), StringComparison.Ordinal)))
+        if (content != null && (EchoesInstruction(content, plan.Instruction(source)) ||
+            content.TrimStart().StartsWith("Suggested terms", StringComparison.OrdinalIgnoreCase)))
             throw new HubException("翻译模型回显了提示词，未使用该结果。");
-        if (outgoing && !TranslationPlan.ValidDictation(content, text, plan.Japan))
+        if (string.IsNullOrWhiteSpace(content) || content.Length > 500) throw new HubException("翻译结果为空或过长。");
+        if (outgoing && (!TranslationPlan.ValidDictation(content, text, plan.Japan, hits) ||
+                         !TranslationPlan.ValidDictation(CaptionText.Clean(content), text, plan.Japan, hits)))
             throw new HubException(plan.Japan ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。");
         return Regex.Replace(content.Trim(), @"\s+", " ");
     }
@@ -226,13 +238,13 @@ internal sealed class ModelClient
                 // Static domain reference only. No preceding utterances or synthetic assistant turns.
                 if (!string.IsNullOrWhiteSpace(hints.Context))
                     input.Add(new { role = "user", content = new[] {
-                        new { type = "input_text", text = TranslationPlan.Limit(hints.Context, TranslationPlan.MaxWeightedContext) } } });
+                        new { type = "input_text", text = hints.Context } } });
                 if (hints.Languages is { Length: > 0 })
                     parameters["language_hints"] = hints.Languages;
                 else if (!string.IsNullOrWhiteSpace(hints.Language))
                     parameters["language_hints"] = new[] { hints.Language };
                 if (hints.Vocabulary is { Count: > 0 })
-                    parameters["vocabulary"] = hints.Vocabulary;
+                    parameters["vocabulary"] = hints.Vocabulary.ToDictionary(word => word, _ => 4);
             }
             input.Add(new { role = "user", content = new[] { audio } });
             return JsonContent.Create(new { model = Profile.Model, input = new { messages = input }, parameters });
@@ -244,7 +256,7 @@ internal sealed class ModelClient
         // Qwen3 accepts a single text reference, not weighted vocabulary.
         string reference = hints.Context ?? "";
         if (hints.Vocabulary is { Count: > 0 })
-            reference = (reference + "\n" + string.Join("、", hints.Vocabulary.Keys)).Trim();
+            reference = (reference + "\n" + string.Join("、", hints.Vocabulary)).Trim();
         if (reference.Length > 0)
             messages.Add(new { role = "system", content = new[] { new { type = "text", text = reference } } });
         messages.Add(new { role = "user", content = new[] { qwenAudio } });
@@ -282,6 +294,10 @@ internal sealed class ModelClient
             text = SenseVoiceTags.Replace(text, "");
             if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。");
         }
+        if (UsesSpeechHints && (EchoesInstruction(text, hints?.Context) ||
+            hints?.Vocabulary is { Count: >= 8 } words && text.Length >= 16 &&
+            CaptionText.Clean(text).Contains(string.Join(" ", words.Take(8).Select(CaptionText.Clean)), StringComparison.OrdinalIgnoreCase)))
+            throw new HubException("识别服务回显了提示词或热词，已忽略。");
         return text.Trim();
     }
 

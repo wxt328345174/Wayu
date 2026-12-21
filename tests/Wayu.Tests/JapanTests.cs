@@ -1,4 +1,3 @@
-using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 
@@ -7,72 +6,52 @@ namespace Wayu.Tests;
 public partial class VoiceTests
 {
     [Theory]
-    [InlineData("リロード中", "换弹中")]
-    [InlineData("フォローお願い", "帮我掩护")]
-    [InlineData("カバーお願い", "帮我掩护")]
-    [InlineData("激ロー", "大残")]
-    [InlineData("まだ出ないで", "先别出去")]
-    [InlineData("解除フェイク", "假拆")]
-    [InlineData("詰めてる", "正在前压")]
-    [InlineData("詰めている", "正在前压")]
-    [InlineData("裏来てる", "有人绕后")]
-    [InlineData("裏から来てる", "有人绕后")]
-    [InlineData("引いて", "撤退")]
-    [InlineData("Aにローテ", "转点去A")]
-    [InlineData("Bにローテート", "转点去B")]
-    [InlineData("Cにローテ", "转点去C")]
-    public void JapaneseCalloutsUseTheWholePhrase(string line, string target)
+    [InlineData("ジェット", "捷风")]
+    [InlineData("キルジョイ", "奇乐")]
+    [InlineData("スモーク", "烟")]
+    [InlineData("スパイク落ちた", "掉包")]
+    [InlineData("アタッカースポーン", "匪家")]
+    [InlineData("ナイストライ", "可惜")]
+    public void JapaneseDictionaryMatchesWholeTermsOnlyInJapanMode(string line, string target)
     {
-        Assert.Equal((line, target), Assert.Single(TermBook.Japan.Match(line, false, "official", 10)));
-        Assert.Empty(TermBook.HongKong.Match(line, false, "official", 10));
+        var japan = new TranslationPlan(new Options { JapanMode = true });
+        Assert.Equal((line, target), Assert.Single(japan.Terms.Match(line, false)));
+        Assert.Empty(new TranslationPlan().Terms.Match(line, false));
     }
 
     [Theory]
-    [InlineData("ジェットに120入れた、まだ生きてる。", true)]
-    [InlineData("レイズに ８０ 入れた", true)]
-    [InlineData("Jettに35入れた", true)]
-    [InlineData("ジェットにヒール入れた", false)]
-    [InlineData("Aにスモーク入れた", false)]
-    [InlineData("箱に120入れた", false)]
-    [InlineData("クローヴは残り1HP", false)]
-    [InlineData("セージに1200入れた", false)]
-    [InlineData("NotJettに80入れた", false)]
-    public void OnlyAgentDamageReportsUseTheDamageTerm(string text, bool damage)
+    [InlineData("ジェットに120入れた、まだ生きてる。", "捷风")]
+    [InlineData("レイズに ８０ 入れた", "雷兹")]
+    [InlineData("Jettに35入れた", "捷风")]
+    [InlineData("ジェットにヒール入れた", "治疗")]
+    [InlineData("Aにスモーク入れた", "烟")]
+    [InlineData("箱に120入れた", null)]
+    [InlineData("NotJettに80入れた", null)]
+    public void JapaneseDamageReportsGetLiteralTermsWithoutInferredDamage(string text, string? target)
     {
-        var hits = TermBook.Japan.Match(text, false, "official", 10);
-        Assert.Equal(damage, hits.Contains(("入れた", "造成伤害")));
+        var plan = new TranslationPlan(new Options { JapanMode = true });
+        var (prompt, hits) = plan.Compose(text, Source.Voice);
+        if (target == null) Assert.Empty(hits);
+        else Assert.Contains(hits, hit => hit.Target == target);
+        Assert.DoesNotContain(hits, hit => hit.Source == "入れた" || hit.Target == "造成伤害");
+        Assert.EndsWith(text, prompt);
     }
 
     [Fact]
-    public void JapaneseIncomingDefaultsKeepDictationRecognitionAndUserOverridesSeparate()
+    public void JapaneseModelFormatsUseTheSameInstructionAndDictionary()
     {
-        var settings = new Options { JapanMode = true };
-        var plan = new TranslationPlan(settings);
-        const string line = "リロード中、フォローお願い";
-        var domain = plan.Compose(line, Source.Voice, "official", null, false, true);
+        var plan = new TranslationPlan(new Options { JapanMode = true });
+        const string line = "ジェット one HP";
+        var domain = plan.Compose(line, Source.Voice, qwen: true);
+        var plain = plan.Compose(line, Source.Voice);
+        Assert.Equal(plan.Instruction(Source.Voice), domain.Prompt);
         Assert.True(domain.Prompt.All(char.IsAscii));
-        Assert.Contains("ireta", domain.Prompt);
-        Assert.Contains("naide", domain.Prompt);
-        Assert.Equal(["帮我掩护", "换弹中"], domain.Hits.Select(t => t.Target));
-        Assert.DoesNotContain("リロード中", plan.Speech(false, "auto", true).Vocabulary!.Keys);
-        Assert.Empty(plan.Terms.Match("换弹中", true, "official", 8));
-        Assert.Equal(TranslationPlan.JapanesePrompt, TranslationPlan.DefaultPrompt(true, true, false, false));
-        Assert.DoesNotContain("ireta", TranslationPlan.DefaultPrompt(false, false, false, true));
-        foreach (bool mt in new[] { false, true })
-        {
-            var prompt = plan.Compose(line, Source.Voice, "official", null, mt, false).Prompt;
-            Assert.Contains("入れた", prompt);
-            Assert.Contains("～ないで", prompt);
-            Assert.EndsWith(line, prompt);
-        }
-        var cover = TermBook.Defaults.Single(t => t.Id == "ja/cover");
-        settings.PersonalTerms = [cover with { Chinese = "掩护我" }];
-        settings.Rules = new() { VoicePrompt = "Custom voice" };
-        var custom = new TranslationPlan(settings).Compose(line, Source.Voice, "official", null, false, true);
-        Assert.Equal("Custom voice", custom.Prompt);
-        Assert.Contains(("フォローお願い", "掩护我"), custom.Hits);
-        settings.Rules = settings.Rules with { UseTerms = false };
-        Assert.Empty(new TranslationPlan(settings).Compose(line, Source.Voice, "official", null, false, true).Hits);
+        Assert.Equal(new[] { ("ジェット", "捷风"), ("one HP", "一滴") }, domain.Hits);
+        Assert.Equal(domain.Hits, plain.Hits);
+        Assert.Contains("ジェット -> 捷风", plain.Prompt);
+        Assert.EndsWith(domain.Prompt + "\n" + line, plain.Prompt);
+        Assert.NotEqual(domain.Prompt, plan.Instruction(Source.Dictation));
+        Assert.Empty(plan.Compose("等一下", Source.Dictation).Hits);
     }
 
     [Fact]
@@ -108,26 +87,26 @@ public partial class VoiceTests
             if (root.TryGetProperty("data", out _)) return Task.FromResult(Transcript(clips.Dequeue()));
             var text = root.GetProperty("messages")[0].GetProperty("content").GetString()!;
             prompts.Add(text);
-            return Task.FromResult(Translated(text.EndsWith("等一下") ? "待って" : "模拟译文"));
+            return Task.FromResult(Translated(text.EndsWith("等一下") ? "待って！" : "模拟译文。"));
         }));
-        var options = new Options
-        {
-            JapanMode = true, EnglishPrompt = "old prompt", JapanesePrompt = "out",
-            JapanRules = new() { VoicePrompt = "in" }
-        };
+        var options = new Options { JapanMode = true };
         var translator = new LiveSession(options, new("demo", client: http), messages.Add, _ => {}, Assert.Fail, default).Translator;
         await translator.VoiceAsync(Spoken());
         await translator.VoiceAsync(Spoken());
         await translator.VoiceAsync(Spoken());
         await translator.DictateAsync(Spoken(), presses.Begin());
         await translator.DictateAsync(Spoken(), presses.Begin());
-        Assert.Equal(3, prompts.Count);
-        Assert.Contains("ジェット 翻译成 捷风", prompts[0]);
-        Assert.EndsWith("in\nジェット one HP", prompts[0]);
+        var plan = new TranslationPlan(options);
+        Assert.Equal(new[] {
+            plan.Compose("ジェット one HP", Source.Voice).Prompt,
+            plan.Compose("two mid", Source.Voice).Prompt,
+            plan.Compose("等一下", Source.Dictation).Prompt
+        }, prompts);
+        Assert.Contains("ジェット -> 捷风", prompts[0]);
         Assert.DoesNotContain("ジェット", prompts[1]);
-        Assert.EndsWith("in\ntwo mid", prompts[1]);
+        Assert.Equal(plan.Instruction(Source.Dictation) + "\n等一下", prompts[2]);
         Assert.True(messages[2].OriginalOnly);
-        Assert.Equal("参考下面的翻译：\n等一下 翻译成 待って\nout\n等一下", prompts[2]);
+        Assert.Equal(new[] { "模拟译文", "模拟译文", "我来守", "待って", "待って" }, messages.Select(m => m.Translation));
         Assert.Equal(["待って", "待って"], clipboard.Writes);
         Assert.True(messages[^1].JapaneseOutput);
     }
@@ -137,7 +116,10 @@ public partial class VoiceTests
     [InlineData("ﾍﾌﾞﾝに二人", ActionKind.Translate)]
     [InlineData("設置", ActionKind.Translate)]
     [InlineData("解除！", ActionKind.Translate)]
-    [InlineData("敵発見", ActionKind.Translate)]
+    [InlineData("敵発見", ActionKind.ShowOriginal)]
+    [InlineData("下水道", ActionKind.ShowOriginal)]
+    [InlineData("等我 mid スモーク", ActionKind.Translate)]
+    [InlineData("等我 mid 裏", ActionKind.ShowOriginal)]
     [InlineData("watch flank", ActionKind.Translate)]
     [InlineData("去中央看看", ActionKind.ShowOriginal)]
     [InlineData("先别解除警报", ActionKind.ShowOriginal)]
@@ -145,8 +127,10 @@ public partial class VoiceTests
     [InlineData("<|nospeech|>", ActionKind.Ignore)]
     public void JapanRouting(string text, ActionKind expected)
     {
-        Assert.Equal(expected, Language.ClassifyVoiceCaption(text, out _, new(new Options { JapanMode = true })));
-        Assert.Equal(ActionKind.ShowOriginal, Language.ClassifyVoiceCaption("ジェットは A main", out _));
+        var japan = new TranslationPlan(new Options { JapanMode = true });
+        Assert.Equal(expected, Language.ClassifyIncoming(text, Source.Voice, japan, out _, out _, out _));
+        Assert.Equal(ActionKind.ShowOriginal,
+            Language.ClassifyIncoming("ジェットは A main", Source.Voice, null, out _, out _, out _));
     }
 
     [Theory]
@@ -175,56 +159,44 @@ public partial class VoiceTests
     public void UnsafeOrWrongLanguageIsNotJapanese(string value) =>
         Assert.False(TranslationPlan.ValidDictation(value, "等一下", true));
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void PersonalDictionaryRoundTripsAndKeepsModeScope(bool csv)
+    [Fact]
+    public void JapanUsesTheSameNamesForVoiceRecognitionAndBothTranslationDirections()
     {
-        var original = TermBook.Defaults.Single(t => t.English == "heaven");
-        var entry = original with { Chinese = "二楼", HongKong = false, EnAliases = "high,top", JaAliases = "ヘヴン", Hotword = true };
-        GameTerm[] terms = [entry, new("sample","其他","例子","=example","テスト", EnAliases:"\"abc\"")];
-        var restored = TermFiles.Read(TermFiles.Write(terms, csv), csv);
-        Assert.Equal(terms, restored);
-        var settings = JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(new Options { PersonalTerms = restored }))!;
-        Assert.Equal(terms, settings.PersonalTerms);
-        Assert.Contains(("heaven", "高台"), new TranslationPlan(settings).Terms.Match("heaven", false, "official", 8));
-        settings.JapanMode = true;
-        var plan = new TranslationPlan(settings);
-        Assert.Contains(("ヘヴン", "二楼"), plan.Terms.Match("ヘヴンに一人", false, "official", 8));
-        Assert.Contains(("二楼", "ヘブン"), plan.Terms.Match("去二楼", true, "official", 8));
-        Assert.Contains("ヘブン", plan.Speech(false, "en").Vocabulary!.Keys);
-        Assert.Contains("二楼", plan.Speech(true, "en").Vocabulary!.Keys);
-        Assert.True(TermPanel.Conflicts(entry, original with { Id = "other" }));
-        Assert.Empty(new TermBook(true, [entry with { Enabled = false }]).Match("heaven", false, "official", 8));
-        Assert.Throws<InvalidDataException>(() => TermFiles.Read(TermFiles.Write([entry, entry], csv), csv));
+        var japan = new TranslationPlan(new Options { JapanMode = true });
+        var team = japan.Speech(false);
+        Assert.Equal(["ja", "en"], team.Languages!);
+        Assert.Contains("ジェット", team.Vocabulary!);
+        Assert.Contains("Jett", team.Vocabulary!);
+        Assert.DoesNotContain("捷风", team.Vocabulary!);
+        Assert.Contains(("ジェット", "捷风"), japan.Terms.Match("ジェットに一人", false));
+        Assert.Contains(("Jett", "捷风"), japan.Terms.Match("Jett one HP", false));
+
+        var dictate = japan.Speech(true);
+        Assert.Equal(["zh"], dictate.Languages!);
+        Assert.Contains("捷风", dictate.Vocabulary!);
+        Assert.DoesNotContain("ジェット", dictate.Vocabulary!);
+        Assert.Contains(("捷风", "ジェット"), japan.Terms.Match("捷风在中路", true));
+        Assert.Contains(("捷风", "Jett"), new TranslationPlan().Terms.Match("捷风在中路", true));
     }
 
     [Fact]
-    public void OptionalBlocksAndTemplatesAreIndependent()
+    public void LegacyJapanControlsCannotReplacePromptsOrDisableTermsAndSpeechHints()
     {
-        var options = new Options { JapanMode = true, JapanRules = new()
-        {
-            VoicePrompt = "custom", UseTerms = false, UseSpeechContext = false, UseHotwords = false,
-            RecognitionHistory = false, TranslationHistory = false
-        }};
+        var options = JsonSerializer.Deserialize<Options>("""
+            {
+              "JapanMode": true,
+              "JapanesePrompt": "old output",
+              "JapanRules": { "VoicePrompt": "old input", "UseTerms": false, "UseSpeechContext": false, "UseHotwords": false },
+              "Rules": { "VoiceWords": "特別", "VoiceContext": "old hint" },
+              "PersonalTerms": [{ "Chinese": "替代词", "Japanese": "ジェット" }]
+            }
+            """)!;
         var plan = new TranslationPlan(options);
-        Assert.Equal("custom\nジェット", plan.Compose("ジェット", Source.Voice, "official", null, false, false).Prompt);
-        var hints = plan.Speech(false, "en");
-        Assert.Empty(hints.Context!);
-        Assert.Empty(hints.Vocabulary!);
-        Assert.Equal(["ja","en"], hints.Languages!);
-        options.Rules = new() { UseCustomPromptTerms = false, TermTemplate = "words\n{原词}={译词}", HistoryTemplate = "history {上文}",
-            VoiceWords = "特別、特別", VoiceContext = "hint", SpeechHistoryTemplate = "last {上文}" };
-        plan = new(options);
-        hints = plan.Speech(false, "en");
-        Assert.Equal("hint", hints.Context);
-        Assert.Equal("特別", Assert.Single(hints.Vocabulary!).Key);
-        Assert.StartsWith("words\nジェット=捷风\n",
-            plan.Compose("ジェット",Source.Voice,"official",null,false,false).Prompt);
-        Assert.False(TranslationPlan.ValidTemplate("format", "{原词}"));
-        Assert.False(TranslationPlan.ValidTemplate("history", "hello"));
-        Assert.Equal("words\n捷风=ジェット\nout\n捷风", plan.Compose("捷风",Source.Dictation,"official","out",false,false).Prompt);
-        options.Rules = options.Rules with { UseTerms = false, UseCustomPromptTerms = true };
-        Assert.Equal("out\n捷风", new TranslationPlan(options).Compose("捷风",Source.Dictation,"official","out",false,false).Prompt);
+        var expected = new TranslationPlan(new Options { JapanMode = true });
+        Assert.Equal(expected.Compose("ジェット", Source.Voice).Prompt, plan.Compose("ジェット", Source.Voice).Prompt);
+        Assert.Equal(expected.Compose("捷风", Source.Dictation).Prompt, plan.Compose("捷风", Source.Dictation).Prompt);
+        Assert.Equal(expected.Speech(false).Context, plan.Speech(false).Context);
+        Assert.Equal(expected.Speech(false).Vocabulary, plan.Speech(false).Vocabulary);
+        Assert.Contains(("ジェット", "捷风"), plan.Terms.Match("ジェット", false));
     }
 }

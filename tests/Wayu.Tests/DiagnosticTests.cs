@@ -366,11 +366,41 @@ public sealed class DiagnosticTests : IDisposable
         Assert.Equal(7,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=original")));
         Assert.Equal(2,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=cloud")));
         Assert.Equal(2,session.Translator.Stats.Calls);
+        var plan = new TranslationPlan();
         Assert.Equal(new[]
         {
-            Lexicon.Prompt("wait", dedicatedMt: true),
-            Lexicon.Prompt("go B", dedicatedMt: true)
+            plan.Compose("wait", Source.Chat).Prompt,
+            plan.Compose("go B", Source.Chat).Prompt
         }, api.Prompts);
+    }
+
+    [Fact]
+    public async Task LogsLanguageSharesAndTermCountsWithoutPromptOrDictionaryContents()
+    {
+        using var writer = new LogWriter(folder.FullName) { Detailed = true };
+        using var api = new OfflineChatStub();
+        List<Message> displayed = [];
+        var translator = new Translator(api.Services, displayed.Add, Assert.Fail, default)
+            { Log = writer.NewSession() };
+
+        await translator.ChatAsync(new("Team", "PrivatePlayer", "等 Jett"), 1);
+        await translator.ChatAsync(new("Team", "PrivatePlayer", "等 Jett now!"), 2);
+
+        Assert.True(displayed[0].OriginalOnly);
+        Assert.Equal("等 Jett now", displayed[1].Original);
+        string prompt = Assert.Single(api.Prompts);
+        var entries = writer.Recent();
+        Assert.Contains(entries, e => e.Code == "language.decision" && e.Matches("reason=half")
+            && e.Matches("foreign=1") && e.Matches("total=2") && e.Matches("decision=ShowOriginal"));
+        Assert.Contains(entries, e => e.Code == "language.decision" && e.Matches("reason=majority")
+            && e.Matches("foreign=2") && e.Matches("total=3") && e.Matches("decision=Translate"));
+        var request = Assert.Single(entries, e => e.Code == "translation.request");
+        Assert.True(request.Matches("hits=1") && request.Matches($"promptChars={prompt.Length}"));
+        Assert.Contains(entries, e => e.Code == "message.format" && e.Matches("cleaned=True"));
+        Assert.Contains(entries, e => e.Code == "message.ready" && e.Matches("等 Jett now!"));
+        string instruction = new TranslationPlan().Instruction(Source.Chat);
+        Assert.DoesNotContain(entries, e => e.Code == "log.invalid" || e.ToString().Contains(instruction)
+            || e.ToString().Contains("捷风") || e.ToString().Contains("PrivatePlayer"));
     }
 
     [Fact]
@@ -478,6 +508,7 @@ public sealed class DiagnosticTests : IDisposable
             Assert.Contains("asr=2 mt=5 ready=7 ignored=0 failed=2", t.Summary);
             Assert.Contains(writer.Recent(), e => e.Code == "message.ready" &&
                 e.Matches("source=Chat") && e.Matches("route=original") && e.Matches("這裡"));
+            Assert.Equal(2, writer.Recent().Count(e => e.Code == "asr.hints" && e.Matches("input=cable")));
             Assert.DoesNotContain(writer.Recent(), e => e.Level == "DEBUG" || e.Code == "log.invalid");
         }
         string text = File.ReadAllText(Latest);

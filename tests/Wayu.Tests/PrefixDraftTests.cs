@@ -75,11 +75,11 @@ public sealed class PrefixDraftTests
         session.AcceptScan(tracker, 0, [], 600);
         Scan(700, "（" + channel + "）我（角色甲）：wait: mid", hint, true);
         var sent = Assert.Single(displayed);
-        Assert.Equal("wait: mid", sent.Original);
+        Assert.Equal("wait mid", sent.Original);
         Assert.True(sent.FromSelf);
         Assert.Equal(canonical, ChatLine.NormalizeChannel(sent.Channel!));
         Assert.Equal(1, session.ChatRows);
-        Assert.Equal(Lexicon.Prompt("wait: mid", dedicatedMt: true), Assert.Single(api.Prompts));
+        Assert.Equal(new TranslationPlan().Compose("wait: mid", Source.Chat).Prompt, Assert.Single(api.Prompts));
     }
 
     [Fact]
@@ -105,7 +105,7 @@ public sealed class PrefixDraftTests
             Assert.Equal("wait for me", legitimate.Body);
             session.AcceptScan(tracker, rows.Length, parsed, 0);
             Assert.Equal("wait for me", Assert.Single(displayed).Original);
-            Assert.Equal(Lexicon.Prompt("wait for me", dedicatedMt: true), Assert.Single(api.Prompts));
+            Assert.Equal(new TranslationPlan().Compose("wait for me", Source.Chat).Prompt, Assert.Single(api.Prompts));
             Assert.DoesNotContain(log.Recent(), entry => entry.ToString().Contains("DraftSecret") ||
                 entry.ToString().Contains("DraftContinuationSecret"));
         }

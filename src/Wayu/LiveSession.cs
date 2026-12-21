@@ -7,10 +7,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
 {
     public Translator Translator { get; } = new(services, show, warn, stop)
     {
-        EnglishPrompt = settings.OutgoingPrompt,
-        Plan = new(settings),
-        TeamVoiceLanguage = settings.TeamVoiceLanguage,
-        TermStyle = settings.TermStyle
+        Plan = new(settings)
     };
     internal LogScope Log { get => Translator.Log; init => Translator.Log = value; }
     public long OcrMs { get; private set; }
@@ -213,6 +210,11 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     public async Task RunAsync()
     {
         State("loading", "正在加载本地模块");
+        var plan = Translator.Plan;
+        var data = plan.Resources.Data;
+        string resource = $"pack={plan.State} revision={data.Revision} feishu={data.Feishu} japan={plan.Japan} terms={data.Rows.Length}";
+        if (plan.State is "builtin" or "updated") Log.Info("language.loaded", resource);
+        else Log.Warn("language.fallback", resource);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var ct = lifetime.Token;
         using var model = LoadVoice();
