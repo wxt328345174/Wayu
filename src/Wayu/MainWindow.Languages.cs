@@ -126,7 +126,11 @@ public partial class MainWindow
         UseHotwords.IsEnabled = UseContext.IsEnabled = SpeechReferences;
         UseHotwords.IsChecked = SpeechReferences && rules.UseHotwords;
         UseContext.IsChecked = SpeechReferences && rules.UseSpeechContext;
-        JapanLanguage.Text = JapaneseAsrUnavailable ? "当前语音模型未列出日语支持" : "自动（日语和英语混合）";
+        bool silicon = models.Current.Speech.Provider == Providers.SiliconId;
+        TeamLanguageBox.IsEnabled = !silicon;
+        TeamLanguageBox.ToolTip = silicon ? "硅基流动使用自动语种识别，不发送语种提示。" : null;
+        JapanLanguage.Text = silicon ? "自动识别（不指定语种）" :
+            JapaneseAsrUnavailable ? "当前语音模型未列出日语支持" : "自动（日语和英语混合）";
         if (PromptInput.IsReadOnly) SetPromptStatus(true, PromptStatusText());
         string? speechTip = !SpeechReferences ? $"{models.Current.Speech.Model} 不支持识别提示词和热词。" : null;
         UseContext.ToolTip = speechTip ?? (WeightedWords ? $"识别提示词最多发送 {TranslationPlan.MaxWeightedContext} 字。" : null);

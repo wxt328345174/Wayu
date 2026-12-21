@@ -8,7 +8,7 @@
 
 瓦语适用于 **Windows 10（2004 及以上）/ Windows 11 x64**。在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)的 **Assets** 下选一个文件即可。第一次用，推荐安装版。
 
-1. 如果开着旧版，先右击托盘里的瓦语图标，选「退出瓦语」。运行 [Wayu-0.5.3-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.5.3/Wayu-0.5.3-Setup.exe)。请确认文件来自本项目的发布页。当前版本没有代码签名，Windows 可能显示「未知发布者」，可先[核对文件校验值](faq.md#怎么核对下载的文件)。
+1. 如果开着旧版，先右击托盘里的瓦语图标，选「退出瓦语」。运行 [Wayu-0.5.4-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.5.4/Wayu-0.5.4-Setup.exe)。请确认文件来自本项目的发布页。当前版本没有代码签名，Windows 可能显示「未知发布者」，可先[核对文件校验值](faq.md#怎么核对下载的文件)。
 2. 按提示授予管理员权限。安装程序会列出缺少的运行库，点「安装」后从微软下载并校验，再安装。已满足要求的组件会跳过。如果提示需要重启，先保存工作再重启电脑。
 3. 从开始菜单打开「瓦语」。运行时也需要管理员权限。每次启动时，翻译都会先暂停。
 
@@ -18,7 +18,7 @@
 
 ### 用 ZIP 解压运行
 
-已经装好运行库，或者想把程序放在自己的文件夹里，可以选 [Wayu-0.5.3-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.5.3/Wayu-0.5.3-win-x64.zip)。
+已经装好运行库，或者想把程序放在自己的文件夹里，可以选 [Wayu-0.5.4-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.5.4/Wayu-0.5.4-win-x64.zip)。
 
 - 先安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 和 [Visual C++ v14 x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170)。.NET 下载页请找 **Desktop Runtime**，选 **Windows x64**。如果安装版下载运行库时网络中断，也可以用这两个链接手动安装后再试。
 - 右击 ZIP，选「全部解压」，运行文件夹里的 `Wayu.exe`。保留旁边的 DLL、`models` 和 `support` 文件夹。想从桌面打开，可以给程序建个快捷方式。
@@ -29,13 +29,13 @@
 
 **从旧版升级**　保留已保存的厂商、模型和密钥，升级不会自动切换到新版默认组合。显示「已保存」的密钥不用重填。早期版本共用的腾讯云密钥会分别保存到两项服务，迁移失败时先检查 Windows 凭据管理器和设置目录。
 
-**其他接口用户请先确认**　本版支持阿里云百炼、DeepSeek 和腾讯云 TokenHub。此前使用其他厂商、自定义接口或本机免密服务的用户，请先备份设置，升级后改用支持的厂商。原密钥不会转给新厂商。
+**其他接口用户请先确认**　支持阿里云百炼、DeepSeek、腾讯云 TokenHub 和硅基流动中国站。此前使用其他厂商、自定义接口或本机免密服务的用户，请先备份设置，升级后改用支持的厂商。原密钥不会转给新厂商。
 
 1. 新配置默认用 [DeepSeek](#连接-deepseek) 的 `deepseek-flash` 翻译。在「翻译」里填 DeepSeek API 密钥。点「测试翻译」，看看能不能返回中文，再点这张卡片上的「保存」。
 2. 要用语音，在「语音识别」里保留默认的[阿里云百炼（北京）](#连接阿里云百炼)和 `qwen-audio-3.1-asr-flash`，填百炼的业务空间 ID 和 API 密钥，点「测试语音」，确认能识别出测试短句，再点「保存」。测试会发送内置短句音频，港服用英文，日服用日文。测试不会打开麦克风，也不会检查队友声道。
 3. 默认组合需要两家各自的密钥。音频只发给百炼，需要翻译的文字才发给 DeepSeek。也可以把两项改成同一家。测试和实际使用都[可能产生费用](privacy.md#费用怎么看)。
 
-测试只检查当前填写的内容，不会替你保存。想放弃未保存的修改，点对应的「撤销改动」。下拉框按推荐顺序列出模型。翻译模型也可以手动填写，具体能否使用请点「测试翻译」。
+测试只检查当前填写的内容，不会替你保存。想放弃未保存的修改，点对应的「撤销改动」。推荐模型排在列表前面，选中后在框内紧挨模型名显示「推荐」。硅基流动从固定候选选择，其他支持手动填写的翻译模型可点「测试翻译」确认。
 
 换模型后，已保存的[按键翻译提示词](dictation.md#想换个说法)会继续使用。「测试翻译」用固定短句测试译入中文。要检查中译英或中译日，请在对应模式下用按键翻译试一句。
 
@@ -60,15 +60,24 @@
 
 [DeepSeek 语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)显示为「DeepSeek ASR」，只有一个选项，自动判断语种，不接收语种提示或游戏热词。需要这些提示时，可以保留百炼语音识别，只切换翻译服务。
 
+## 连接硅基流动
+
+1. 在[硅基流动中国站](https://cloud.siliconflow.cn/account/ak)创建 API Key。在需要使用的卡片选择「硅基流动」，地址固定为中国站官方接口。
+2. 硅基流动两款语音模型自动判断语种，不发送识别提示词或热词。两款翻译模型都支持瓦语的翻译提示词和匹配到的游戏术语。
+3. 两栏都用硅基流动时，可通过「使用翻译密钥」复制，确认后分别保存。免费模型需满足平台实名认证、账号与模型限流等条件；遇到限流不会切到收费模型。见[价格](https://www.siliconflow.cn/pricing)和[限流说明](https://docs.siliconflow.cn/docs/userguide/faqs/rate-limit-and-upgradation)。
+
 ## 推荐模型列表
 
-| 服务厂商 | 翻译模型（按推荐排序） | 语音识别模型（按推荐排序） |
-| --- | --- | --- |
-| 阿里云百炼（北京） | `qwen-flash`、`qwen3.7-flash`、`qwen3.8-flash`、`qwen-mt-flash` | `qwen-audio-3.1-asr-flash`、`qwen3-asr-flash` |
-| DeepSeek | `deepseek-flash`、`deepseek-v4-pro` | DeepSeek ASR |
-| 腾讯云 TokenHub（广州） | `hy-mt3-pro`、`hy4-flash`、`hy-mt3-lite` | `hy-asr-3.0` |
+「推荐」表示瓦语当前接入方式满足以下条件，与费用无关：语音识别同时支持中、英、日三种语言、自定义识别提示词和热词（无需加权或手选语种）；翻译同时支持自定义翻译提示词和游戏术语注入。未确认的自行填写模型不加标记。
 
-点卡片右上角的「高级设置」查看请求地址。使用 DeepSeek 翻译、`hy4-flash` 或百炼通用 Flash 模型时，瓦语会自动关闭深度思考以降低延迟。`qwen-mt-flash` 使用专用翻译参数，翻译提示词仅支持英文。
+| 服务厂商 | 翻译模型 | 语音识别模型 |
+| --- | --- | --- |
+| 阿里云百炼（北京） | `qwen-flash`（推荐）、`qwen3.7-flash`（推荐）、`qwen3.8-flash`（推荐）、`qwen-mt-flash` | `qwen-audio-3.1-asr-flash`（推荐）、`qwen3-asr-flash`（推荐） |
+| DeepSeek | `deepseek-flash`（推荐）、`deepseek-v4-pro`（推荐） | DeepSeek ASR |
+| 腾讯云 TokenHub（广州） | `hy4-flash`（推荐）、`hy-mt3-pro`、`hy-mt3-lite` | `hy-asr-3.0` |
+| 硅基流动 | `deepseek-ai/DeepSeek-V4.1-Flash`（推荐）、`tencent/Hunyuan-MT-7B`（免费） | `Qwen/Qwen3-ASR-1.7B`、`FunAudioLLM/SenseVoiceSmall`（免费） |
+
+点卡片右上角的「高级设置」查看请求地址。使用 DeepSeek 翻译、`hy4-flash` 或百炼通用 Flash 模型时，瓦语会自动关闭深度思考以降低延迟。硅基流动的 DeepSeek Flash 会请求关闭深度思考；混元免费模型使用简短的定向翻译模板。`qwen-mt-flash` 使用专用翻译参数，翻译提示词仅支持英文。
 
 先核对请求地址，再填密钥。切换回曾保存过的厂商时，瓦语会自动恢复该厂商上次的模型、业务空间和已保存密钥，无需重新填写；但更改地址、业务空间后，原密钥不会发给新接口。不要把密钥写进网址、模型名或提示词。
 

@@ -701,12 +701,18 @@
                                 </ControlTemplate>
                             </ToggleButton.Template>
                         </ToggleButton>
-                        <ContentPresenter Name="Selection" Margin="11,5,30,5" IsHitTestVisible="False" VerticalAlignment="Center" ClipToBounds="True"
-                            Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                            ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
-                        <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="10,2,30,2"
-                                 Style="{x:Null}" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Center"
-                                 MaxLength="200" IsReadOnly="{TemplateBinding IsReadOnly}" Foreground="{StaticResource Ink}"/>
+                        <DockPanel Name="ValueRow" Margin="0,0,30,0" HorizontalAlignment="Left">
+                            <ContentPresenter Name="Suffix" DockPanel.Dock="Right" IsHitTestVisible="False" VerticalAlignment="Center"
+                                              Content="{TemplateBinding Tag}"/>
+                            <Grid>
+                                <ContentPresenter Name="Selection" Margin="11,5,0,5" IsHitTestVisible="False" VerticalAlignment="Center" ClipToBounds="True"
+                                    Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                    ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+                                <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="10,2,0,2"
+                                         Style="{x:Null}" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Center"
+                                         MaxLength="200" IsReadOnly="{TemplateBinding IsReadOnly}" Foreground="{StaticResource Ink}"/>
+                            </Grid>
+                        </DockPanel>
                         <Popup Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False">
                             <Border Name="Choices" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Padding="4" Margin="2,4,2,6"
                                     Width="{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
@@ -718,6 +724,9 @@
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="Tag" Value="{x:Null}">
+                            <Setter TargetName="ValueRow" Property="HorizontalAlignment" Value="Stretch"/>
+                        </Trigger>
                         <Trigger Property="IsEditable" Value="True">
                             <Setter TargetName="Selection" Property="Visibility" Value="Collapsed"/>
                             <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>

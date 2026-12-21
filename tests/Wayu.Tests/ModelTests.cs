@@ -28,7 +28,7 @@ internal sealed class MemoryVault : IModelVault
     }
 }
 
-public class ModelTests
+public partial class ModelTests
 {
     sealed class Handler(Func<HttpRequestMessage, Task<object>> reply, HttpStatusCode status) : HttpMessageHandler
     {
@@ -101,7 +101,7 @@ public class ModelTests
                 {
                     Assert.EndsWith(prompt + "\n" + phrase, content);
                     Assert.Equal(enabled, content.Contains(expected));
-                    if (!enabled) Assert.Equal(prompt + "\n" + phrase, content);
+                    if (!enabled) Assert.Equal((model == Providers.SiliconHunyuan ? TranslationPlan.HunyuanTarget(japan, true) + "\n" : "") + prompt + "\n" + phrase, content);
                 }
                 return Chat(japan ? "ヘブンにいる" : "One heaven");
             });
@@ -137,7 +137,7 @@ public class ModelTests
             else
             {
                 Assert.EndsWith(line, content);
-                Assert.Contains(japan ? "残りHP" : "剩余 HP", content);
+                Assert.Contains(model == Providers.SiliconHunyuan ? "remaining HP" : japan ? "残りHP" : "剩余 HP", content);
                 Assert.All(expected, term => Assert.Contains(term, content));
             }
             Assert.DoesNotContain("{武器}", content);
@@ -228,8 +228,17 @@ public class ModelTests
         // Qwen3 ASR and Bailian translation share the chat/completions URL.
         async Task<object> Reply(HttpRequestMessage req, bool audio)
         {
-            string body = req.Content is MultipartFormDataContent form ?
-                Convert.ToBase64String(await form.Single().ReadAsByteArrayAsync()) : await req.Content!.ReadAsStringAsync();
+            string body;
+            if (req.Content is MultipartFormDataContent form)
+            {
+                var parts = form.ToArray();
+                bool silicon = speech == Providers.SiliconId;
+                Assert.Equal(silicon ? 2 : 1, parts.Length);
+                if (silicon)
+                    Assert.Equal(voice, await parts[1].ReadAsStringAsync());
+                body = Convert.ToBase64String(await parts[0].ReadAsByteArrayAsync());
+            }
+            else body = await req.Content!.ReadAsStringAsync();
             captured.Add((req.RequestUri, body));
             if (!audio) return Chat(replies[step]);
             string text = input[step];
@@ -238,7 +247,8 @@ public class ModelTests
                 Providers.QwenAudioAsr => new { output = new { sentence = new { text } } },
                 Providers.QwenAsr => Chat(text),
                 Providers.HyAsr => new { status = "completed", output = new { text } },
-                Providers.DeepSeekAsr => new { text },
+                Providers.DeepSeekAsr or Providers.SiliconQwenAsr => new { text },
+                Providers.SiliconSenseVoice => new { text = "<|en|><|NEUTRAL|><|Speech|><|withitn|>" + text },
                 _ => throw new InvalidOperationException()
             };
         }
@@ -306,13 +316,16 @@ public class ModelTests
             else
             {
                 Assert.False(root.TryGetProperty("translation_options", out _));
-                Assert.EndsWith(TranslationPlan.DefaultPrompt(japan, dict, model.StartsWith("hy-mt"), false) + "\n" + input[step], line);
+                string prompt = model == Providers.SiliconHunyuan ? TranslationPlan.HunyuanPrompt(japan, dict) :
+                    TranslationPlan.DefaultPrompt(japan, dict, model.StartsWith("hy-mt"), false);
+                Assert.EndsWith(prompt + "\n" + input[step], line);
                 if (step > 0) Assert.Contains(expectedTerm, line);
             }
             bool thinkingFlag = provider == "deepseek" || model == "hy4-flash";
             Assert.Equal(thinkingFlag, root.TryGetProperty("thinking", out var thinking));
             if (thinkingFlag) Assert.Equal("disabled", thinking.GetProperty("type").GetString());
-            Assert.Equal(provider == "bailian" && model != "qwen-mt-flash", root.TryGetProperty("enable_thinking", out var enable));
+            Assert.Equal(provider == "bailian" && model != "qwen-mt-flash" || model == Providers.SiliconDeepSeek,
+                root.TryGetProperty("enable_thinking", out var enable));
             if (enable.ValueKind != JsonValueKind.Undefined) Assert.False(enable.GetBoolean());
         }
         Assert.Equal(outgoing, clipboard.Written);
@@ -320,7 +333,7 @@ public class ModelTests
 
     static void VerifySpeechRequest(string model, string body, byte[] wav, bool japan, bool dictate, bool defaults)
     {
-        if (model == Providers.DeepSeekAsr)
+        if (model is Providers.DeepSeekAsr or Providers.SiliconQwenAsr or Providers.SiliconSenseVoice)
         {
             Assert.Equal(wav, Convert.FromBase64String(body));
             return;
@@ -442,7 +455,9 @@ public class ModelTests
     [Fact]
     public void ProvidersDefaultToDeepSeekFlashAndBailianAudio31()
     {
-        Assert.Equal(["bailian", "deepseek", "tencent"], Providers.All.Select(p => p.Id));
+        Assert.Equal(["bailian", "deepseek", "tencent", Providers.SiliconId], Providers.All.Select(p => p.Id));
+        Assert.Equal([Providers.SiliconDeepSeek, Providers.SiliconHunyuan], Providers.Silicon.Text);
+        Assert.Equal([Providers.SiliconQwenAsr, Providers.SiliconSenseVoice], Providers.Silicon.Audio!);
         Assert.Equal(["deepseek-flash", "deepseek-v4-pro"], Providers.DeepSeek.Text);
         Assert.Equal([Providers.DeepSeekAsr], Providers.DeepSeek.Audio!);
         Assert.Equal(["qwen-flash", "qwen3.7-flash", "qwen3.8-flash", "qwen-mt-flash"], Providers.Bailian.Text);
@@ -1092,7 +1107,8 @@ public class ModelTests
     [Theory]
     [InlineData("openai", "chat", "gpt-5.4-mini", "openai", "wav", "gpt-transcribe")]
     [InlineData("anthropic", "claude", "claude-haiku-5-5", "tencent", "hy", Providers.HyAsr)]
-    [InlineData("silicon", "chat", "demo", "silicon", "wav", "FunAudioLLM/SenseVoiceSmall")]
+    [InlineData(Providers.SiliconId, "chat", Providers.SiliconHunyuan, Providers.SiliconId, Providers.SiliconAsrProtocol, Providers.SiliconSenseVoice)]
+    [InlineData(Providers.SiliconId, "chat", Providers.SiliconDeepSeek, Providers.SiliconId, "wav", Providers.SiliconSenseVoice)]
     [InlineData("compatible", "chat", "demo", "custom", "wav", "demo-asr")]
     public void RemovedProvidersFallBackSafelyToCurrentDefaults(
         string mtProvider, string mtProtocol, string mtModel,
@@ -1124,6 +1140,167 @@ public class ModelTests
         }
         Assert.False(store.Configured(false));
         Assert.False(store.Configured(true));
+    }
+
+
+    [Theory]
+    [InlineData(Providers.SiliconQwenAsr, "Two mid, one B", "Two mid, one B")]
+    [InlineData(Providers.SiliconSenseVoice, "<|ja|><|NEUTRAL|><|Speech|><|withitn|>A main に二人, one low", "A main に二人, one low")]
+    [InlineData(Providers.SiliconSenseVoice, "<|nospeech|><|BGM|><|GBG|><|Speech_Noise|>", "")]
+    public async Task SiliconSpeechSendsOnlyOfficialMultipartAndSanitizesSenseVoice(
+        string model, string reply, string expected)
+    {
+        var endpoint = ModelEndpoint.Resolve(Providers.Silicon.Preset(true) with { Model = model }, true);
+        var wav = VoiceTests.SyntheticClip(true).Wav;
+        using var http = Http(async request =>
+        {
+            Assert.Equal("https://api.siliconflow.cn/v1/audio/transcriptions", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("silicon-test-key", request.Headers.Authorization!.Parameter);
+            Assert.False(request.Headers.Contains("X-DashScope-SSE"));
+            var parts = Assert.IsType<MultipartFormDataContent>(request.Content).ToArray();
+            Assert.Equal(2, parts.Length);
+            Assert.Equal("file", parts[0].Headers.ContentDisposition!.Name!.Trim('"'));
+            Assert.Equal("voice.wav", parts[0].Headers.ContentDisposition!.FileName!.Trim('"'));
+            Assert.Equal("audio/wav", parts[0].Headers.ContentType!.MediaType);
+            Assert.Equal(wav, await parts[0].ReadAsByteArrayAsync());
+            Assert.Equal("model", parts[1].Headers.ContentDisposition!.Name!.Trim('"'));
+            Assert.Equal(model, await parts[1].ReadAsStringAsync());
+            return new { text = reply };
+        });
+        var client = new ModelClient(endpoint, "silicon-test-key", http);
+        Assert.False(client.UsesSpeechHints);
+        Assert.False(client.UsesWeightedHotwords);
+        Assert.Equal(expected, await client.RecognizeAsync(wav, default,
+            new("en", "NEVER SEND CONTEXT", new Dictionary<string, int> { ["NEVER SEND HOTWORD"] = 5 }, ["ja", "en"])));
+    }
+
+
+    [Theory]
+    [InlineData(true, Providers.SiliconSenseVoice)]
+    [InlineData(false, Providers.SiliconHunyuan)]
+    public async Task SiliconFreeTierLimitNeverTriggersPaidFallback(bool voice, string freeId)
+    {
+        int calls = 0;
+        using var http = Http(async req =>
+        {
+            calls++;
+            var text = await req.Content!.ReadAsStringAsync();
+            Assert.Contains(freeId, text);
+            return new { error = "limit" };
+        }, HttpStatusCode.TooManyRequests);
+        var client = new ModelClient(ModelEndpoint.Resolve(Providers.Silicon.Preset(voice) with { Model = freeId }, voice),
+            "silicon-test-key", http);
+        var failure = await Assert.ThrowsAsync<HubException>(() => voice
+            ? client.RecognizeAsync(VoiceTests.SyntheticClip(false).Wav, default)
+            : client.TranslateAsync("Two mid, one B", default));
+        Assert.Equal(429, failure.Status);
+        Assert.Equal(1, calls);
+    }
+
+
+    [Theory]
+    [InlineData(Providers.SiliconQwenAsr, Providers.SiliconDeepSeek)]
+    [InlineData(Providers.SiliconQwenAsr, Providers.SiliconHunyuan)]
+    [InlineData(Providers.SiliconSenseVoice, Providers.SiliconDeepSeek)]
+    [InlineData(Providers.SiliconSenseVoice, Providers.SiliconHunyuan)]
+    public async Task SiliconScriptedReplayKeepsDedupAndOutgoingNegation(string asrId, string mtId)
+    {
+        var speech = ModelEndpoint.Resolve(Providers.Silicon.Preset(true) with { Model = asrId }, true);
+        var text = ModelEndpoint.Resolve(Providers.Silicon.Preset(false) with { Model = mtId }, false);
+        const string directive = "B点两个，打了80，别闪";
+        List<Message> rows = [];
+        foreach (bool japan in new[] { false, true })
+        {
+            rows.Clear();
+            int speechCalls = 0, mtCalls = 0;
+            using var asr = Http(req =>
+            {
+                Assert.Equal(speech.Request, req.RequestUri);
+                speechCalls++;
+                string transcript = speechCalls == 1 ? directive : japan ? "A main に二人, one low" : "Two B, one low";
+                return Task.FromResult<object>(new { text = transcript });
+            });
+            using var mt = Http(async req =>
+            {
+                Assert.Equal(text.Request, req.RequestUri);
+                mtCalls++;
+                using var json = JsonDocument.Parse(await req.Content!.ReadAsByteArrayAsync());
+                string prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!;
+                if (prompt.EndsWith(directive, StringComparison.Ordinal))
+                    return Chat(japan ? "Bに二人、80入れた。フラッシュしないで。" : "Two B, hit for 80. Don't flash.");
+                return Chat(japan ? "A大两个，一个残血" : "中路两个，B点一个");
+            });
+            var settings = new Options { JapanMode = japan, TextEnabled = true };
+            var session = new LiveSession(settings,
+                new(new(text, "mt-test-key", mt), new(speech, "asr-test-key", asr)),
+                rows.Add, _ => {}, Assert.Fail, default);
+            var clipboard = new TestClipboard();
+            using var press = new DictationPresses(clipboard, default);
+            var tracker = new ChatTracker();
+            var line = new ChatLine("队伍", "OfflinePlayer#01", "Two mid, one B");
+            if (settings.ReadsChat)
+            {
+                session.AcceptScan(tracker, 1, [line], 20);
+                session.AcceptScan(tracker, 1, [line], 100);
+                Assert.Equal(1, session.ChatRows);
+                Assert.Equal(0, speechCalls);
+            }
+            else Assert.Equal(0, session.Scans);
+            await session.Translator.DictateAsync(VoiceTests.SyntheticClip(true), press.Begin());
+            await session.Translator.VoiceAsync(VoiceTests.SyntheticClip(false));
+            Assert.Equal(2, speechCalls);
+            Assert.Equal(japan ? 2 : 3, mtCalls);
+            Assert.Equal(japan ? "Bに二人、80入れた。フラッシュしないで。" : "Two B, hit for 80. Don't flash.", clipboard.Written);
+            var dictated = Assert.Single(rows, row => row.Source == Source.Dictation);
+            Assert.Equal(directive, dictated.Original);
+            Assert.Equal(CopyResult.Copied, dictated.Copy);
+            var team = Assert.Single(rows, row => row.Source == Source.Voice);
+            Assert.Equal(japan ? "A大两个，一个残血" : "中路两个，B点一个", team.Translation);
+            Assert.Equal(japan ? 0 : 1, rows.Count(row => row.Source == Source.Chat));
+        }
+    }
+
+    [Fact]
+    public async Task HunyuanInstructionEchoNeverGoesToClipboard()
+    {
+        var endpoint = ModelEndpoint.Resolve(Providers.Silicon.Preset(false) with { Model = Providers.SiliconHunyuan }, false);
+        using var http = Http(_ => Task.FromResult(Chat(TranslationPlan.HunyuanTarget(true, true) + " ジェットはA。")));
+        var client = new ModelClient(endpoint, "silicon-test-key", http);
+        var err = await Assert.ThrowsAsync<HubException>(() => client.TranslateAsync("捷风在A点", default,
+            plan: new(new Options { JapanMode = true }), source: Source.Dictation));
+        Assert.Contains("回显", err.Message);
+    }
+
+    [Fact]
+    public void SiliconOfficialKeyCopiesWithoutSharingSlotsAndSurvivesReopen()
+    {
+        var mt = Endpoint(Providers.SiliconId);
+        var asr = Endpoint(Providers.SiliconId, true);
+        var freeMt = ModelEndpoint.Resolve(mt.Profile with { Model = Providers.SiliconHunyuan }, false);
+        var freeAsr = ModelEndpoint.Resolve(asr.Profile with { Model = Providers.SiliconSenseVoice }, true);
+        var vault = new MemoryVault();
+        string saved = "";
+        var store = new ModelStore(new Options { Services = ModelAccounts.Defaults() }, vault, o => saved = JsonSerializer.Serialize(o));
+        store.Save(mt, "translation-test-key", false);
+        Assert.True(store.CanCopyTranslationKey(asr));
+        Assert.False(store.CanCopyTranslationKey(Endpoint("deepseek", true)));
+        Assert.Empty(store.Read(asr));
+        store.Save(asr, store.CopyTranslationKey(asr), false);
+        store.Save(freeMt, "", false);
+        store.Save(freeAsr, "", false);
+        Assert.NotEqual(store.Current.Translation.Credential, store.Current.Speech.Credential);
+        Assert.Equal(mt.Scope, freeMt.Scope);
+        Assert.Equal(asr.Scope, freeAsr.Scope);
+        Assert.DoesNotContain("translation-test-key", saved);
+        store.Save(Endpoint("deepseek"), "other-test-key", false);
+        var reopened = new ModelStore(JsonSerializer.Deserialize<Options>(saved)!, vault, _ => { });
+        Assert.Equal(Providers.SiliconHunyuan, reopened.Recall(Providers.SiliconId, false).Model);
+        Assert.Equal(Providers.SiliconSenseVoice, reopened.Recall(Providers.SiliconId, true).Model);
+        Assert.Equal("translation-test-key", reopened.Read(freeMt));
+        Assert.Equal("translation-test-key", reopened.Read(freeAsr));
+        Assert.False(reopened.CanCopyTranslationKey(asr));
+        Assert.Throws<HubException>(() => ModelEndpoint.Resolve(mt.Profile with { Address = "https://api.siliconflow.com/v1" }, false));
+        Assert.Throws<HubException>(() => ModelEndpoint.Resolve(asr.Profile with { Model = Providers.SiliconHunyuan }, true));
     }
 
     [Fact]

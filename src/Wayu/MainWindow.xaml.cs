@@ -362,6 +362,11 @@ public partial class MainWindow : Window
         RefreshPauseWarning();
         PageTitle.Text = home ? "翻译工作台" : selected.Content.ToString();
         SettingsPanel.Visibility = selected == NavSettings ? Visibility.Visible : Visibility.Collapsed;
+        if (selected == NavModels && ModelsPanel.Visibility != Visibility.Visible)
+        {
+            TranslationCard.OnPageOpened();
+            SpeechCard.OnPageOpened();
+        }
         ModelsPanel.Visibility = selected == NavModels ? Visibility.Visible : Visibility.Collapsed;
         Logs.Visibility = selected == NavLogs ? Visibility.Visible : Visibility.Collapsed;
         Terms.Visibility = selected == NavTerms ? Visibility.Visible : Visibility.Collapsed;

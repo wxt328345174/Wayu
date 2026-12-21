@@ -134,7 +134,8 @@ internal sealed class ModelClient
         plan ??= new();
         if (toEnglish) source = Source.Dictation;
         bool outgoing = source == Source.Dictation;
-        var (prompt, hits) = plan.Compose(text, source, termStyle, englishPrompt, Lexicon.IsDedicatedMt(Profile.Model), qwenMt);
+        var (prompt, hits) = plan.Compose(text, source, termStyle, englishPrompt, Lexicon.IsDedicatedMt(Profile.Model), qwenMt,
+            Providers.IsSiliconHunyuan(Profile));
         Dictionary<string, object> body;
         if (qwenMt)
         {
@@ -162,13 +163,18 @@ internal sealed class ModelClient
             if (Profile.Provider == "deepseek" ||
                 Profile.Provider == "tencent" && Profile.Model.StartsWith("hy4", StringComparison.OrdinalIgnoreCase))
                 body["thinking"] = new { type = "disabled" };
-            if (Profile.Provider == "bailian" && Profile.Model.Contains("flash", StringComparison.OrdinalIgnoreCase))
+            if (Profile.Provider == "bailian" && Profile.Model.Contains("flash", StringComparison.OrdinalIgnoreCase) ||
+                Profile.Provider == Providers.SiliconId && Profile.Model == Providers.SiliconDeepSeek)
                 body["enable_thinking"] = false;
         }
         using var data = await SendAsync(Target.Request, JsonContent.Create(body), ct).ConfigureAwait(false);
         string? content = ChatText(data.RootElement);
         if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。");
         if (string.IsNullOrWhiteSpace(content) || content.Length > 500) throw new HubException("翻译结果为空或过长。");
+        if (Providers.IsSiliconHunyuan(Profile) &&
+            (content.TrimStart().StartsWith(TranslationPlan.HunyuanTarget(plan.Japan, outgoing), StringComparison.OrdinalIgnoreCase) ||
+                content.Trim().Equals(prompt.Trim(), StringComparison.Ordinal)))
+            throw new HubException("翻译模型回显了提示词，未使用该结果。");
         if (outgoing && !TranslationPlan.ValidDictation(content, text, plan.Japan))
             throw new HubException(plan.Japan ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。");
         return Regex.Replace(content.Trim(), @"\s+", " ");
@@ -196,11 +202,14 @@ internal sealed class ModelClient
 
     HttpContent AudioPayload(byte[] wav, SpeechHints? hints)
     {
-        if (Profile.Protocol == "deepseek-asr")
+        if (Profile.Protocol is "deepseek-asr" or Providers.SiliconAsrProtocol)
         {
             var file = new ByteArrayContent(wav);
             file.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
-            return new MultipartFormDataContent { { file, "file", "voice.wav" } };
+            var form = new MultipartFormDataContent { { file, "file", "voice.wav" } };
+            if (Profile.Protocol == Providers.SiliconAsrProtocol)
+                form.Add(new StringContent(Profile.Model), "model");
+            return form;
         }
         if (Profile.Protocol == "hy")
             return JsonContent.Create(new
@@ -245,6 +254,10 @@ internal sealed class ModelClient
         return JsonContent.Create(new { model = Profile.Model, messages, asr_options = asrOptions });
     }
 
+    // Strip only known SenseVoice metadata; arbitrary angle-bracket text is not metadata.
+    static readonly Regex SenseVoiceTags = new(
+        @"<\|(?:zh|yue|en|ja|ko|nospeech|NEUTRAL|HAPPY|SAD|ANGRY|FEARFUL|DISGUSTED|SURPRISED|EMO_UNKNOWN|Speech|BGM|Applause|Laughter|Cry|Sneeze|Breath|Cough|Sing|Speech_Noise|GBG|Event_UNK|withitn|woitn)\|>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public async Task<string> RecognizeAsync(byte[] wav, CancellationToken ct, SpeechHints? hints = null)
     {
         if (!Voice) throw new InvalidOperationException();
@@ -260,10 +273,16 @@ internal sealed class ModelClient
                 throw new HubException("语音转写未完成，请检查模型权限。");
             text = Field(output, "text");
         }
-        else if (Profile.Protocol == "deepseek-asr") text = Field(root, "text");
+        else if (Profile.Protocol is "deepseek-asr" or Providers.SiliconAsrProtocol) text = Field(root, "text");
         else text = bailianAudio ? BailianAudioText(root) : ChatText(root);
         if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。");
-        return text?.Trim() ?? throw new HubException("未收到转写文本，请检查接口协议。");
+        if (text == null) throw new HubException("未收到转写文本，请检查接口协议。");
+        if (Profile.Provider == Providers.SiliconId && Profile.Model == Providers.SiliconSenseVoice)
+        {
+            text = SenseVoiceTags.Replace(text, "");
+            if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。");
+        }
+        return text.Trim();
     }
 
     public static string Explain(Exception ex) => ex switch

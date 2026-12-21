@@ -51,21 +51,43 @@ internal static partial class Providers
     public const string DeepSeekAsr = "DeepSeek ASR";
     public const string QwenAudioAsr = "qwen-audio-3.1-asr-flash";
     public const string QwenAsr = "qwen3-asr-flash";
+    public const string SiliconQwenAsr = "Qwen/Qwen3-ASR-1.7B";
+    public const string SiliconSenseVoice = "FunAudioLLM/SenseVoiceSmall";
+    public const string SiliconDeepSeek = "deepseek-ai/DeepSeek-V4.1-Flash";
+    public const string SiliconHunyuan = "tencent/Hunyuan-MT-7B";
+    public const string SiliconId = "silicon";
+    public const string SiliconAsrProtocol = "silicon-asr";
     public static readonly Provider Bailian = new("bailian", "阿里云百炼（北京）", "",
         ["qwen-flash", "qwen3.7-flash", "qwen3.8-flash", "qwen-mt-flash"], [QwenAudioAsr, QwenAsr], AudioProtocol: "qwen");
     public static readonly Provider Tencent = new("tencent", "腾讯云 TokenHub（广州）", "https://tokenhub.tencentmaas.com/v1",
         ["hy-mt3-pro", "hy4-flash", "hy-mt3-lite"], [HyAsr], AudioProtocol: "hy");
     public static readonly Provider DeepSeek = new("deepseek", "DeepSeek", "https://api.deepseek.com",
         ["deepseek-flash", "deepseek-v4-pro"], [DeepSeekAsr], AudioProtocol: "deepseek-asr");
-    public static readonly Provider[] All = [Bailian, DeepSeek, Tencent];
+    public static readonly Provider Silicon = new(SiliconId, "硅基流动", "https://api.siliconflow.cn/v1",
+        [SiliconDeepSeek, SiliconHunyuan], [SiliconQwenAsr, SiliconSenseVoice], AudioProtocol: SiliconAsrProtocol);
+    public static readonly Provider[] All = [Bailian, DeepSeek, Tencent, Silicon];
+
+    public static bool IsSiliconHunyuan(ModelProfile profile) => profile.Provider == SiliconId && profile.Model == SiliconHunyuan;
+
+    // Display only. New presets must be checked for prompt and terminology support before being marked.
+    internal static bool IsRecommendedModel(string provider, bool voice, string model) => (provider, voice, model) switch
+    {
+        ("bailian", true, QwenAudioAsr or QwenAsr) => true,
+        // A domain hint or fixed MT template alone doesn't establish support for custom instructions with terms.
+        ("bailian", false, "qwen-flash" or "qwen3.7-flash" or "qwen3.8-flash") => true,
+        ("deepseek", false, "deepseek-flash" or "deepseek-v4-pro") => true,
+        ("tencent", false, "hy4-flash") => true,
+        (SiliconId, false, SiliconDeepSeek) => true,
+        _ => false
+    };
 
     public static Provider? Find(string id, bool voice) => All.FirstOrDefault(p => p.Id == id && (!voice || p.Audio != null));
     public static readonly Dictionary<string, string> Protocols = new()
     {
         ["chat"] = "Chat Completions", ["hy"] = "TokenHub 同步识别", ["qwen"] = "千问 ASR",
-        ["deepseek-asr"] = "DeepSeek ASR"
+        ["deepseek-asr"] = "DeepSeek ASR", [SiliconAsrProtocol] = "硅基流动音频转写"
     };
-    public static bool VoiceProtocol(string protocol) => protocol is "hy" or "qwen" or "deepseek-asr";
+    public static bool VoiceProtocol(string protocol) => protocol is "hy" or "qwen" or "deepseek-asr" or SiliconAsrProtocol;
     public static string BailianBase(string workspace) => workspace.Length == 0 ? "" :
         $"https://{workspace}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 
@@ -109,6 +131,7 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
 
     public bool OfficialTencent => Profile.Provider == "tencent" && Profile.Address == Providers.Tencent.Address;
     public bool OfficialDeepSeek => Profile.Provider == "deepseek" && Profile.Address == Providers.DeepSeek.Address;
+    public bool OfficialSilicon => Profile.Provider == Providers.SiliconId && Profile.Address == Providers.Silicon.Address;
     public bool OfficialBailian => Profile.Provider == "bailian" && Profile.Workspace.Length > 0 &&
         Profile.Address == Providers.BailianBase(Profile.Workspace);
     public bool IsBailianAudioAsr => Profile.Provider == "bailian" && Voice && IsQwenAudioAsr(Profile.Model);
@@ -129,7 +152,7 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
     static readonly Dictionary<string, string> Routes = new()
     {
         ["chat"] = "/chat/completions", ["hy"] = "/tenlai/asrproxy/hy/sentence_recognition", ["qwen"] = "/chat/completions",
-        ["deepseek-asr"] = "/v1/tools/asr"
+        ["deepseek-asr"] = "/v1/tools/asr", [Providers.SiliconAsrProtocol] = "/audio/transcriptions"
     };
 
     [GeneratedRegex(@"\A[a-z0-9][a-z0-9-]{0,61}\z")]
@@ -147,7 +170,7 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
 
     public static ModelEndpoint Resolve(ModelProfile profile, bool voice, bool requireModel = true)
     {
-        var provider = Providers.Find(profile.Provider, voice) ?? throw new HubException("请选择阿里云百炼、DeepSeek 或腾讯云 TokenHub。");
+        var provider = Providers.Find(profile.Provider, voice) ?? throw new HubException("请选择阿里云百炼、DeepSeek、腾讯云 TokenHub 或硅基流动。");
         if (profile.Protocol == null || !Routes.TryGetValue(profile.Protocol, out var route) ||
             Providers.VoiceProtocol(profile.Protocol) != voice ||
             profile.Protocol != (voice ? provider.AudioProtocol : provider.TextProtocol))
@@ -189,6 +212,8 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
         else if (requireModel)
         {
             if (!Providers.ValidModel(model)) throw new HubException("请选择或填写正确的模型名称。");
+            if (provider.Id == Providers.SiliconId && !provider.Models(voice).Contains(model, StringComparer.Ordinal))
+                throw new HubException("请选择硅基流动列表中的模型。");
             if (provider.Id == "tencent" && voice && model != Providers.HyAsr)
                 throw new HubException("腾讯云同步识别目前仅支持 hy-asr-3.0。");
             if (provider.Id == "bailian" && voice && !QwenSync(model))
@@ -202,6 +227,8 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
             throw new HubException("API 地址中重复填写了 /v1。");
         if (profile.Protocol == "deepseek-asr" && root.EndsWith("/v1", StringComparison.Ordinal))
             root = root[..^3];
+        if (provider.Id == Providers.SiliconId && root != Providers.Silicon.Address)
+            throw new HubException("硅基流动仅支持中国站官方 API 地址。");
         var request = new Uri(root + route);
         // Keep Directory in Scope so existing Bailian and Tencent Credential Manager targets stay identical.
         Uri list = provider.Id == "bailian" ? new Uri(uri, "/api/v1/models") : new Uri(root + "/models");

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -1096,8 +1097,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         {
             RenderPanel(card, 760, 260, name, 1.25);
             Assert.Equal(Providers.DeepSeekAsr, card.Model.Text);
-            Assert.Equal(Providers.DeepSeekAsr, card.Model.SelectedItem);
-            Assert.Equal(Providers.DeepSeekAsr, card.Model.SelectionBoxItem);
+            Assert.Equal(Providers.DeepSeekAsr, card.Model.SelectedValue);
+            Assert.Equal(Providers.DeepSeekAsr, Assert.IsType<ModelCard.ModelChoice>(card.Model.SelectionBoxItem).Id);
         }
         try
         {
@@ -1118,6 +1119,286 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         finally { card.Detach(); }
     }, 15);
 
+
+    [Fact]
+    public Task SiliconModelCardsKeepSelectionAndTestAndSaveIndependently() => ui.RunAsync(_ =>
+    {
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var options = new Options { Services = ModelAccounts.Defaults() };
+        var store = new ModelStore(options, new MemoryVault(), _ => { });
+        var mt = new ModelCard();
+        var asr = new ModelCard();
+        mt.Attach(false, store, () => { }, default);
+        asr.Attach(true, store, () => { }, default);
+        int mtCalls = 0, asrCalls = 0;
+        mt.Probe = (client, _) =>
+        {
+            Assert.False(client.Voice);
+            mtCalls++;
+            return Task.FromResult(("中路两个", 1L));
+        };
+        asr.Probe = (client, _) =>
+        {
+            Assert.True(client.Voice);
+            Assert.False(client.UsesSpeechHints);
+            asrCalls++;
+            return Task.FromResult(("Two mid", 1L));
+        };
+        try
+        {
+            mt.Vendor.SelectedItem = Providers.Silicon.Name;
+            asr.Vendor.SelectedItem = Providers.Silicon.Name;
+            Assert.True(mt.Address.IsReadOnly && asr.Address.IsReadOnly);
+            Assert.False(mt.Model.IsEditable || asr.Model.IsEditable);
+            Assert.Equal(Providers.Silicon.Text, mt.Model.Items.Cast<ModelCard.ModelChoice>().Select(x => x.Id));
+            Assert.Equal(Providers.Silicon.Audio!, asr.Model.Items.Cast<ModelCard.ModelChoice>().Select(x => x.Id));
+            Assert.Equal(Providers.SiliconDeepSeek, mt.Model.SelectedValue);
+            Assert.Equal(Providers.SiliconQwenAsr, asr.Model.SelectedValue);
+
+            mt.Model.SelectedValue = Providers.SiliconHunyuan;
+            mt.KeyInput.Password = "silicon-test-mt";
+            Click(mt.Test);
+            Assert.Equal(1, mtCalls);
+            Assert.Equal(0, asrCalls);
+            Assert.Equal("deepseek", store.Current.Translation.Provider);
+            Assert.Equal("bailian", store.Current.Speech.Provider);
+            Click(mt.Save);
+            Assert.Equal(Providers.SiliconHunyuan, store.Current.Translation.Model);
+            Assert.Equal("bailian", store.Current.Speech.Provider);
+
+            asr.Refresh();
+            asr.Model.SelectedValue = Providers.SiliconSenseVoice;
+            Assert.Equal(Visibility.Visible, asr.Copy.Visibility);
+            Click(asr.Copy);
+            Click(asr.Test);
+            Assert.Equal(1, asrCalls);
+            Assert.Equal("bailian", store.Current.Speech.Provider);
+            Click(asr.Save);
+            Assert.Equal(Providers.SiliconSenseVoice, store.Current.Speech.Model);
+            Assert.NotEqual(store.Current.Translation.Credential, store.Current.Speech.Credential);
+
+            asr.Vendor.SelectedItem = Providers.DeepSeek.Name;
+            asr.Vendor.SelectedItem = Providers.Silicon.Name;
+            Assert.Equal(Providers.SiliconSenseVoice, asr.Model.SelectedValue);
+            Assert.Equal(Visibility.Visible, asr.Stored.Visibility);
+        }
+        finally { mt.Detach(); asr.Detach(); }
+    }, 15);
+
+    static IEnumerable<T> VisualChildrenOf<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var node = VisualTreeHelper.GetChild(root, i);
+            if (node is T match) yield return match;
+            foreach (var descendant in VisualChildrenOf<T>(node)) yield return descendant;
+        }
+    }
+
+    static void AssertPlainModelField(ModelCard card, string id)
+    {
+        Assert.Equal(id, card.Model.Text);
+        card.UpdateLayout();
+        var field = Assert.IsType<StackPanel>(card.Model.Parent);
+        Assert.Equal(field.ActualWidth, card.Model.ActualWidth, 3);
+        bool recommended = card.Model.Items.Cast<ModelCard.ModelChoice>().Any(c => c.Id == id && c.Recommended);
+        Assert.Equal(recommended ? 1 : 0, VisibleRecommendations(card.Model));
+        if (!recommended) Assert.Null(card.Model.Tag);
+        if (recommended)
+        {
+            var badge = Assert.IsType<Border>(card.Model.Tag);
+            var x = badge.TranslatePoint(new Point(), card.Model).X;
+            Assert.True(x > 10 && x + badge.ActualWidth <= card.Model.ActualWidth - 29);
+            var measured = new TextBlock { Text = id, FontFamily = card.Model.FontFamily, FontSize = card.Model.FontSize };
+            measured.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Assert.True(x <= measured.DesiredSize.Width + 26, $"Badge too far from {id}: {x}");
+            var text = Assert.IsAssignableFrom<FrameworkElement>(card.Model.Template.FindName(
+                card.Model.IsEditable ? "PART_EditableTextBox" : "Selection", card.Model));
+            Assert.InRange(x - text.TranslatePoint(new Point(text.ActualWidth, 0), card.Model).X, 5, 7);
+        }
+        if (card.Model.IsEditable)
+        {
+            var edit = Assert.IsType<TextBox>(card.Model.Template.FindName("PART_EditableTextBox", card.Model));
+            Assert.Equal(id, edit.Text);
+        }
+        else
+        {
+            var selection = Assert.IsType<ContentPresenter>(card.Model.Template.FindName("Selection", card.Model));
+            Assert.Null(selection.ContentTemplate);
+            selection.ApplyTemplate();
+            Assert.Equal(id, Assert.Single(VisualChildrenOf<TextBlock>(selection)).Text);
+        }
+    }
+
+    [Fact]
+    public Task ModelRecommendationRendersOnlyForSupportedPresetsInTheOpenPopup() => ui.RunAsync(_ =>
+    {
+        var expected = new Dictionary<(string Vendor, bool Voice), string[]>
+        {
+            [("bailian", false)] = ["qwen-flash", "qwen3.7-flash", "qwen3.8-flash"],
+            [("deepseek", false)] = ["deepseek-flash", "deepseek-v4-pro"],
+            [("tencent", false)] = ["hy4-flash"],
+            [("silicon", false)] = ["deepseek-ai/DeepSeek-V4.1-Flash"],
+            [("bailian", true)] = ["qwen-audio-3.1-asr-flash", "qwen3-asr-flash"],
+            [("deepseek", true)] = [], [("tencent", true)] = [], [("silicon", true)] = []
+        };
+        var store = new ModelStore(new Options { Services = ModelAccounts.Defaults() }, new MemoryVault(), _ => { });
+        var counts = new List<int>();
+        int unmarked = 0;
+        foreach (bool voice in new[] { false, true })
+        {
+            int marked = 0;
+            var card = new ModelCard();
+            card.Attach(voice, store, () => { }, default);
+            try
+            {
+                // Attach the real combo and popup to an invisible native test host. No desktop interaction.
+                using var host = new HwndSource(new HwndSourceParameters("WayuModelChoicesTest", 540, 360)
+                {
+                    WindowStyle = unchecked((int)0x80000000), // WS_POPUP without WS_VISIBLE
+                    ExtendedWindowStyle = 0x08000080 // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                });
+                host.RootVisual = card;
+                RenderPanel(card, 540, 360, $"ModelPicker-{voice}", 1.25);
+                var popup = Assert.IsType<Popup>(card.Model.Template.FindName("PART_Popup", card.Model));
+                var popupBody = Assert.IsType<Border>(popup.Child);
+                popupBody.Opacity = 0;
+                popupBody.IsHitTestVisible = false;
+                void SetOpen(bool open)
+                {
+                    card.Model.IsDropDownOpen = open;
+                    card.Dispatcher.Invoke(DispatcherPriority.ContextIdle, () => { });
+                    card.UpdateLayout();
+                    popupBody.UpdateLayout();
+                    Assert.Equal(open, card.Model.IsDropDownOpen);
+                    Assert.Equal(open, popup.IsOpen);
+                }
+                foreach (var vendor in Providers.All)
+                {
+                    card.Vendor.SelectedItem = vendor.Name;
+                    var choices = card.Model.Items.Cast<ModelCard.ModelChoice>().ToArray();
+                    var first = expected[(vendor.Id, voice)];
+                    Assert.Equal(first.Concat(vendor.Models(voice).Except(first)), choices.Select(x => x.Id));
+                    Assert.Equal(expected[(vendor.Id, voice)], choices.Where(x => x.Recommended).Select(x => x.Id));
+                    Assert.DoesNotContain("推荐", card.ModelNote.Text);
+                    if (vendor.Id == "silicon") Assert.Contains("免费", card.ModelNote.Text);
+                    SetOpen(true);
+                    string initial = card.Model.Text;
+                    AssertPlainModelField(card, initial);
+                    foreach (var choice in choices)
+                    {
+                        var visibility = choice.Recommended ? Visibility.Visible : Visibility.Collapsed;
+                        var item = Assert.IsType<ComboBoxItem>(card.Model.ItemContainerGenerator.ContainerFromItem(choice));
+                        var template = Assert.IsType<DataTemplate>(item.ContentTemplate);
+                        var actualRow = Assert.Single(VisualChildrenOf<ContentPresenter>(item), x => x.ContentTemplate == template);
+                        Assert.Equal(visibility, Assert.IsType<Border>(template.FindName("ItemRecommendation", actualRow)).Visibility);
+                        // Subject the actual item's template to a narrower width, including long IDs.
+                        var row = new ContentPresenter { ContentTemplate = template, Content = choice };
+                        RenderPanel(row, 136, 30, $"ModelChoice-{vendor.Id}-{voice}-{Array.IndexOf(choices, choice)}", 1.25);
+                        var label = Assert.IsType<TextBlock>(template.FindName("ItemId", row));
+                        var badge = Assert.IsType<Border>(template.FindName("ItemRecommendation", row));
+                        Assert.Equal(choice.Id, label.Text);
+                        Assert.Equal(choice.Id, Assert.IsType<DockPanel>(VisualTreeHelper.GetParent(label)).ToolTip);
+                        Assert.Equal(TextTrimming.CharacterEllipsis, label.TextTrimming);
+                        Assert.Equal(visibility, badge.Visibility);
+                        if (choice.Recommended)
+                        {
+                            marked++;
+                            Assert.Equal("推荐", Assert.IsType<TextBlock>(badge.Child).Text);
+                            Assert.True(badge.ActualWidth > 0 && label.ActualWidth > 0);
+                            Assert.True(badge.TranslatePoint(new Point(badge.ActualWidth, 0), row).X <= 136);
+                        }
+                        else unmarked++;
+
+                        item.IsSelected = true;
+                        AssertPlainModelField(card, choice.Id);
+                        Assert.Equal(visibility, Assert.IsType<Border>(template.FindName("ItemRecommendation", actualRow)).Visibility);
+                        Assert.Equal(choice.Id, card.Model.ToolTip);
+                        SetOpen(false);
+                        AssertPlainModelField(card, choice.Id);
+                        SetOpen(true);
+                        AssertPlainModelField(card, choice.Id);
+                    }
+                    var unchanged = card.Model.Text;
+                    card.Model.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, host, Environment.TickCount, Key.Escape)
+                    { RoutedEvent = Keyboard.KeyDownEvent });
+                    Assert.False(card.Model.IsDropDownOpen);
+                    Assert.False(popup.IsOpen);
+                    AssertPlainModelField(card, unchanged);
+                }
+            }
+            finally { card.Detach(); }
+            counts.Add(marked);
+        }
+        Assert.Equal(new[] { 7, 2 }, counts);
+        Assert.Equal(8, unmarked);
+        Assert.False(Providers.IsRecommendedModel("deepseek", false, "qwen-flash"));
+        Assert.False(Providers.IsRecommendedModel("bailian", true, "qwen-flash"));
+        Assert.False(Providers.IsRecommendedModel("silicon", true, Providers.SiliconHunyuan));
+    }, 20);
+
+    [Fact]
+    public Task ModelRecommendationFollowsEditableDraftSaveUndoAndReloadWithoutTouchingCredentialScope() => ui.RunAsync(_ =>
+    {
+        static void Click(Button btn) => btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        const string custom = "deepseek-v4-pro-custom";
+        var vault = new MemoryVault();
+        string? json = null;
+        var options = new Options { Services = ModelAccounts.Defaults() };
+        var store = new ModelStore(options, vault, saved => json = JsonSerializer.Serialize(saved));
+        var card = new ModelCard();
+        card.Attach(false, store, () => { }, default);
+        try
+        {
+            RenderPanel(card, 540, 360, "ModelPickerEditable", 1.25);
+            AssertPlainModelField(card, "deepseek-flash");
+            card.KeyInput.Password = "test-card-key";
+            Click(card.Save);
+            var first = ModelEndpoint.Resolve(store.Current.Translation, false);
+            var credential = first.Profile.Credential;
+            Assert.NotEqual(Guid.Empty, credential);
+
+            card.Model.Text = custom;
+            Assert.True(card.Changed);
+            AssertPlainModelField(card, custom);
+            Assert.DoesNotContain(card.Model.Items.Cast<ModelCard.ModelChoice>(), x => x.Id == custom);
+            Assert.Equal("deepseek-flash", store.Current.Translation.Model);
+            Click(card.Undo);
+            AssertPlainModelField(card, "deepseek-flash");
+
+            card.Vendor.SelectedItem = Providers.Tencent.Name;
+            card.Model.Text = "deepseek-v4-pro";
+            AssertPlainModelField(card, "deepseek-v4-pro");
+            card.Vendor.SelectedItem = Providers.DeepSeek.Name;
+            card.Model.SelectedValue = "deepseek-v4-pro";
+            AssertPlainModelField(card, "deepseek-v4-pro");
+            Click(card.Save);
+            var after = ModelEndpoint.Resolve(store.Current.Translation, false);
+            Assert.Equal("deepseek-v4-pro", after.Profile.Model);
+            Assert.Equal(first.Scope, after.Scope);
+            Assert.Equal(credential, after.Profile.Credential);
+            Assert.Equal(first.Target(credential), Assert.Single(vault.Values).Key);
+            Assert.DoesNotContain("推荐", json);
+
+            card.Model.Text = custom;
+            Click(card.Save);
+            var restored = new ModelStore(JsonSerializer.Deserialize<Options>(json!)!, vault, _ => { });
+            var reopened = new ModelCard();
+            reopened.Attach(false, restored, () => { }, default);
+            try
+            {
+                RenderPanel(reopened, 540, 360, "ModelPickerEditableReload", 1.25);
+                AssertPlainModelField(reopened, custom);
+                Assert.Equal(Visibility.Visible, reopened.Stored.Visibility);
+                Assert.Equal(credential, restored.Current.Translation.Credential);
+                Assert.Equal(first.Scope, ModelEndpoint.Resolve(restored.Current.Translation, false).Scope);
+                Assert.DoesNotContain("推荐", json);
+            }
+            finally { reopened.Detach(); }
+        }
+        finally { card.Detach(); }
+    }, 15);
+
     static void CheckCloudPanels(LogWriter writer)
     {
         static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1134,8 +1415,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             return Task.FromResult((service.Voice ? "Hello, welcome to the team." : "中路两个，B 点一个", 321L));
         };
         window.NavModels.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-        Assert.Equal(["阿里云百炼（北京）", "DeepSeek", "腾讯云 TokenHub（广州）"], mt.Vendor.Items.Cast<string>());
-        Assert.Equal(["阿里云百炼（北京）", "DeepSeek", "腾讯云 TokenHub（广州）"], asr.Vendor.Items.Cast<string>());
+        Assert.Equal(["阿里云百炼（北京）", "DeepSeek", "腾讯云 TokenHub（广州）", "硅基流动"], mt.Vendor.Items.Cast<string>());
+        Assert.Equal(["阿里云百炼（北京）", "DeepSeek", "腾讯云 TokenHub（广州）", "硅基流动"], asr.Vendor.Items.Cast<string>());
         Assert.Equal("deepseek-flash", mt.Model.Text);
         Assert.Equal(Providers.QwenAudioAsr, asr.Model.Text);
         Assert.Null(window.FindName("RuleNote"));
@@ -1174,7 +1455,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Equal(new[] { false, true }, calls);
         Assert.Contains("Hello", asr.Result.Text);
         Click(mt.Test);
-        mt.Model.SelectedItem = "qwen-flash";
+        mt.Model.SelectedValue = "qwen-flash";
         Assert.Equal(Visibility.Collapsed, mt.Result.Visibility);
         Assert.Equal(Visibility.Visible, asr.Result.Visibility);
         Click(mt.Save);

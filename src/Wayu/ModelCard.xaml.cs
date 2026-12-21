@@ -7,6 +7,11 @@ namespace Wayu;
 
 public partial class ModelCard : UserControl
 {
+    internal sealed record ModelChoice(string Id, bool Recommended)
+    {
+        public override string ToString() => Id;
+    }
+
     ModelStore store = null!;
     Action saved = null!;
     LogScope log;
@@ -81,6 +86,21 @@ public partial class ModelCard : UserControl
 
     internal void Reset() => LoadProfile(Current);
 
+    internal void OnPageOpened()
+    {
+        // An empty default can coexist with a remembered workspace. Preview it as a draft only.
+        if (!Changed && Current.IsUnconfiguredBailian)
+        {
+            var remembered = store.Recall(Current.Provider, voice);
+            if (remembered.Credential != Guid.Empty && store.HasSavedKey(ModelEndpoint.Resolve(remembered, voice)))
+            {
+                LoadProfile(remembered);
+                return;
+            }
+        }
+        Refresh();
+    }
+
     void LoadProfile(ModelProfile profile)
     {
         loading = true;
@@ -90,26 +110,33 @@ public partial class ModelCard : UserControl
         Workspace.Text = profile.Workspace;
         Protocol.SelectedIndex = Array.IndexOf(protocols, profile.Protocol);
         Protocol.IsEnabled = false;
-        Address.IsReadOnly = Selected.Id == "bailian";
+        bool silicon = Selected.Id == Providers.SiliconId;
+        Address.IsReadOnly = Selected.Id == "bailian" || silicon;
         AddressLabel.Text = "API 地址";
         Address.ToolTip = Selected.Id == "bailian" ? "根据业务空间 ID 自动填写" : $"官方基址：{Selected.Address}";
-        Model.IsEditable = profile.Protocol != "deepseek-asr";
+        Model.IsEditable = profile.Protocol != "deepseek-asr" && !silicon;
+        ModelNote.Visibility = Show(silicon);
+        ModelNote.Text = !silicon ? "" : voice ? "SenseVoiceSmall 免费。语种自动识别，不发送识别提示词或热词。" :
+            "Hunyuan-MT-7B 免费。免费项限流时不会自动切换到收费模型。";
         Tenant.Visibility = Show(Selected.Id == "bailian");
         TenantLabel.Text = "业务空间 ID";
         Advanced.Visibility = Show(Selected.Id == "bailian" || profile.Address != Selected.Address);
         ClearDraftKey();
-        SetModels(Selected.Models(voice), profile.Model);
+        SetModels(profile.Model);
         loading = false;
         Refresh();
     }
 
-    void SetModels(string[] items, string text)
+    void SetModels(string text)
     {
         ModelText.RemoveValueChanged(Model, ModelChanged);
-        Model.ItemsSource = items;
-        // With text search off, setting Text alone leaves the read-only selection box blank.
+        var vendor = Selected;
+        Model.ItemsSource = vendor.Models(voice)
+            .Select(id => new ModelChoice(id, Providers.IsRecommendedModel(vendor.Id, voice, id)))
+            .OrderByDescending(choice => choice.Recommended).ToArray();
+        // Both the selected value and the edit text remain the raw ID, never the presentation label.
+        Model.SelectedValue = text;
         if (Model.IsEditable) Model.Text = text;
-        else Model.SelectedItem = text;
         ModelText.AddValueChanged(Model, ModelChanged);
     }
 
@@ -139,7 +166,6 @@ public partial class ModelCard : UserControl
         Cancel();
         ClearDraftKey();
         if (sender == Workspace && Selected.Id == "bailian") Address.Text = Providers.BailianBase(Workspace.Text.Trim());
-        SetModels(Selected.Models(voice), Model.Text);
         loading = false;
         Refresh();
     }
@@ -155,7 +181,6 @@ public partial class ModelCard : UserControl
     {
         if (loading || store == null) return;
         Cancel();
-        SetModels(Selected.Models(voice), Model.Text);
         Refresh();
     }
 
@@ -170,6 +195,8 @@ public partial class ModelCard : UserControl
 
     internal void Refresh()
     {
+        Model.Tag = Providers.IsRecommendedModel(Selected.Id, voice, Model.Text.Trim())
+            ? Resources["SelectedRecommendation"] : null;
         if (copyFrom != null && copyFrom != store.Current.Translation.Credential)
         {
             copyFrom = null;

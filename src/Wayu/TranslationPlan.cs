@@ -86,6 +86,11 @@ internal sealed class TranslationPlan
         return dedicated ? Lexicon.DefaultChinesePrompt : Lexicon.LlmChinesePrompt;
     }
 
+    // Use a short, explicit template for the dedicated SiliconFlow MT model.
+    internal static string HunyuanTarget(bool japan, bool outgoing) =>
+        $"Translate the following VALORANT callout into {(!outgoing ? "Simplified Chinese" : japan ? "Japanese" : "English")}. Output only the translation.";
+    internal static string HunyuanPrompt(bool japan, bool outgoing) =>
+        HunyuanTarget(japan, outgoing) + " Preserve locations, player counts, numbers and negation. Keep damage dealt distinct from remaining HP.";
     internal static string DefaultTermTemplate(bool dedicated) =>
         dedicated ? "参考下面的翻译：\n{原词} 翻译成 {译词}" : "参考术语：\n{原词} -> {译词}";
 
@@ -123,7 +128,7 @@ internal sealed class TranslationPlan
     }
 
     internal (string Prompt, IReadOnlyList<(string Source, string Target)> Hits) Compose(string text, Source source,
-        string style, string? outgoingPrompt, bool dedicated, bool qwen)
+        string style, string? outgoingPrompt, bool dedicated, bool qwen, bool hunyuan = false)
     {
         bool outgoing = source == Source.Dictation;
         string? custom = source switch
@@ -131,7 +136,8 @@ internal sealed class TranslationPlan
             Source.Dictation => outgoingPrompt, Source.Chat => Rules.ChatPrompt, _ => Rules.VoicePrompt
         };
         var hits = Rules.UseTerms ? Terms.Match(text, outgoing, style, outgoing ? MaxOutgoingTerms : MaxIncomingTerms) : [];
-        string instruction = custom ?? DefaultPrompt(Japan, outgoing, dedicated, qwen);
+        string instruction = hunyuan ? custom == null ? HunyuanPrompt(Japan, outgoing) : HunyuanTarget(Japan, outgoing) + "\n" + custom :
+            custom ?? DefaultPrompt(Japan, outgoing, dedicated, qwen);
         if (!outgoing && custom == null)
         {
             if (style == Lexicon.TermStyleEnglish)
@@ -222,6 +228,7 @@ internal static class PromptCatalog
             "voiceWords" or "voiceContext" => settings.JapanMode ? "ja" : settings.TeamVoiceLanguage,
             "dictationWords" or "dictationContext" => "speech",
             _ when model.Provider == "bailian" && Lexicon.IsQwenMt(model.Model) => "qwen",
+            _ when Providers.IsSiliconHunyuan(model) => "silicon-mt",
             _ when Lexicon.IsDedicatedMt(model.Model) => "mt",
             _ => "llm"
         };
@@ -237,6 +244,7 @@ internal static class PromptCatalog
             "format" => TranslationPlan.DefaultTermTemplate(Lexicon.IsDedicatedMt(mt.Model)),
             "voiceWords" or "dictationWords" => TranslationPlan.DefaultWords(jp, lang),
             "voiceContext" or "dictationContext" => TranslationPlan.DefaultContext(jp, lang),
+            _ when Providers.IsSiliconHunyuan(mt) => TranslationPlan.HunyuanPrompt(jp, slot == "out"),
             _ => TranslationPlan.DefaultPrompt(jp, slot == "out", Lexicon.IsDedicatedMt(mt.Model),
                 mt.Provider == "bailian" && Lexicon.IsQwenMt(mt.Model))
         };

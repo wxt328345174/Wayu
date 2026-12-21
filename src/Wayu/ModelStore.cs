@@ -179,6 +179,7 @@ internal sealed class ModelStore
     static bool SameKeyOrigin(ModelEndpoint source, ModelEndpoint destination) =>
         source.OfficialTencent && destination.OfficialTencent ||
         source.OfficialDeepSeek && destination.OfficialDeepSeek ||
+        source.OfficialSilicon && destination.OfficialSilicon ||
         source.OfficialBailian && destination.OfficialBailian && source.Profile.Workspace == destination.Profile.Workspace;
 
     public bool CanCopyTranslationKey(ModelEndpoint? destination)
