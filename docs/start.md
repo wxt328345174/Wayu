@@ -8,19 +8,19 @@
 
 瓦语适用于 **Windows 10（2004 及以上）/ Windows 11 x64**。在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)的 **Assets** 下选一个文件即可。第一次用，推荐安装版。
 
-1. 如果开着旧版，先右击托盘里的瓦语图标，选「退出瓦语」。运行 [Wayu-0.6.1-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.6.1/Wayu-0.6.1-Setup.exe)。请确认文件来自本项目的发布页。当前版本没有代码签名，Windows 可能显示「未知发布者」，可先[核对文件校验值](faq.md#怎么核对下载的文件)。
+1. 如果开着旧版，先右击托盘里的瓦语图标，选「退出瓦语」。运行 [Wayu-0.6.2-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.6.2/Wayu-0.6.2-Setup.exe)。请确认文件来自本项目的发布页。当前版本没有代码签名，Windows 可能显示「未知发布者」，可先[核对文件校验值](faq.md#怎么核对下载的文件)。
 2. 按提示授予管理员权限。安装程序会列出缺少的运行库，点「安装」后从微软下载并校验，再安装。已满足要求的组件会跳过。如果提示需要重启，先保存工作再重启电脑。
 3. 从开始菜单打开「瓦语」。运行时也需要管理员权限。每次启动时，翻译都会先暂停。
 
 同一时间只能打开一个版本。换版本后请核对瓦语显示的版本号。同一 Windows 账户下，安装版和 ZIP 版共用设置和密钥。
 
-**语言包更新**　顶部显示当前使用的语言包。打开「检查更新」，点击「检查语言包更新」，发现新包后点「仅更新语言包」。0.6.1 内置 r1，可直接更新到 r3，无需安装中间版本。翻译进行中会沿用原包，暂停再开始即可使用新包。
+**语言包更新**　顶部显示当前使用的语言包。打开「检查更新」，点击「检查语言包更新」，发现新包后点「仅更新语言包」。0.6.2 已内置 r8，无需另装同版或更早的语言包。翻译进行中会沿用原包，暂停再开始即可使用新包。
 
 **后续更新**　从 0.5.2 起，两种版本都可以在瓦语顶部点「检查更新」。发现新版后，保存编辑中的内容，点「立即更新」。重启后翻译保持暂停。[如何手动更新、备份或回退](faq.md#怎么更新或回退)
 
 ### 用 ZIP 解压运行
 
-已经装好运行库，或者想把程序放在自己的文件夹里，可以选 [Wayu-0.6.1-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.6.1/Wayu-0.6.1-win-x64.zip)。
+已经装好运行库，或者想把程序放在自己的文件夹里，可以选 [Wayu-0.6.2-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.6.2/Wayu-0.6.2-win-x64.zip)。
 
 - 先安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 和 [Visual C++ v14 x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170)。.NET 下载页请找 **Desktop Runtime**，选 **Windows x64**。如果安装版下载运行库时网络中断，也可以用这两个链接手动安装后再试。
 - 右击 ZIP，选「全部解压」，运行文件夹里的 `Wayu.exe`。保留旁边的 DLL、`models` 和 `support` 文件夹。想从桌面打开，可以给程序建个快捷方式。

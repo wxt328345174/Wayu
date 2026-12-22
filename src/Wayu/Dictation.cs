@@ -15,12 +15,16 @@ internal interface IReplyClipboard
 internal sealed class DictationPresses(IReplyClipboard clipboard, CancellationToken session) : IDisposable
 {
     CancellationTokenSource? pending;
+    DictationRequest? current;
+    int number;
 
-    public DictationRequest Begin()
+    public DictationRequest Begin(int press = 0)
     {
+        if (current is { Current: true }) current.Supersede();
         CancelPending();
         pending = CancellationTokenSource.CreateLinkedTokenSource(session);
-        return new(clipboard, pending.Token);
+        number = press > 0 ? press : number + 1;
+        return current = new(clipboard, pending.Token, number);
     }
 
     void CancelPending()
@@ -28,15 +32,21 @@ internal sealed class DictationPresses(IReplyClipboard clipboard, CancellationTo
         pending?.Cancel();
         pending?.Dispose();
         pending = null;
+        current = null;
     }
 
     public void Dispose() => CancelPending();
 }
 
 // A new key-down or pausing the session cancels even a request already in flight.
-internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationToken token)
+internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationToken token, int press = 0)
 {
     readonly uint sequence = clipboard.Sequence;
+    volatile bool superseded;
+    internal int Press => press;
+    internal string CancelReason => superseded ? "new_press" : "pause";
+    internal void Supersede() => superseded = true;
+    internal int CopyAttempts { get; private set; }
     public CancellationToken Token => token;
     public bool Current => !token.IsCancellationRequested;
     public void CheckCurrent()
@@ -49,6 +59,7 @@ internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationTo
         for (int attempt = 0; ; attempt++)
         {
             CheckCurrent();
+            CopyAttempts++;
             var result = clipboard.TryWrite(english, sequence, CheckCurrent);
             if (result != CopyResult.Busy || attempt == 4) return result;
             await Task.Delay(40, token);

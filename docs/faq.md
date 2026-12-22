@@ -4,7 +4,7 @@
 
 ## 下载哪个文件？
 
-在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)找到 **Assets**。第一次用选 `Wayu-0.6.1-Setup.exe`，装好后从开始菜单打开「瓦语」。用 ZIP 时，选 `Wayu-0.6.1-win-x64.zip` 并完整解压。**Source code** 里没有可直接运行的程序。
+在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)找到 **Assets**。第一次用选 `Wayu-0.6.2-Setup.exe`，装好后从开始菜单打开「瓦语」。用 ZIP 时，选 `Wayu-0.6.2-win-x64.zip` 并完整解压。**Source code** 里没有可直接运行的程序。
 
 ## 无法启动，或提示模型加载失败
 
@@ -96,8 +96,8 @@
 在下载文件夹中打开 PowerShell，运行对应的命令，把输出的 **Hash** 和发布页上同名文件的 SHA-256 逐位对照。两者不同请勿运行。
 
 ```powershell
-Get-FileHash -LiteralPath .\Wayu-0.6.1-Setup.exe
-Get-FileHash -LiteralPath .\Wayu-0.6.1-win-x64.zip
+Get-FileHash -LiteralPath .\Wayu-0.6.2-Setup.exe
+Get-FileHash -LiteralPath .\Wayu-0.6.2-win-x64.zip
 ```
 
 ## 怎么卸载

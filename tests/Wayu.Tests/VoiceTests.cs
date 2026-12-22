@@ -62,7 +62,9 @@ public partial class VoiceTests
         Assert.Equal(100, clips[0].Start);
         Assert.Equal(292, clips[0].LastSound);
         Assert.Equal(252, clips[0].DurationMs);
+        Assert.Equal(new SegmentBoundary(SegmentEnd.Silence, 0, 60, 420), clips[0].Boundary);
         Assert.Equal(80, clips[1].DurationMs);
+        Assert.Equal(SegmentEnd.Released, clips[1].Boundary.End);
     }
 
     [Fact]
@@ -243,6 +245,7 @@ public partial class VoiceTests
         var clip = Assert.Single(clips);
         Assert.Equal(700, clip.Start);
         Assert.Equal(384, clip.DurationMs);
+        Assert.Equal(320, clip.Boundary.PreRollMs);
         Assert.Equal(1084, clip.LastSound);
         Assert.Equal(45, BitConverter.ToInt16(clip.Wav, 44));
         Assert.Equal(2100, BitConverter.ToInt16(clip.Wav, 44 + 320 * 32));
@@ -258,6 +261,8 @@ public partial class VoiceTests
         gate.Feed(Sound(100), 7200);
         gate.Gate(false);
         Assert.Equal(new[] { 5984, 416, 100 }, clips.Select(c => c.DurationMs));
+        Assert.Equal(new[] { SegmentEnd.Limit, SegmentEnd.NoPackets, SegmentEnd.Released },
+            clips.Select(c => c.Boundary.End));
         Assert.Equal(7100, clips[^1].Start);
     }
 
@@ -329,8 +334,13 @@ public partial class VoiceTests
     {
         List<Clip> clips = [];
         var gate = new Utterances(new Marker(), clips.Add);
-        gate.Gate(true); gate.Feed(Sound(96), 196); gate.CheckPause(498); gate.Gate(false);
+        gate.Gate(true);
+        gate.Feed(Sound(96), 196);
+        gate.CheckPause(196 + Utterances.PauseMs - 1);
+        Assert.Empty(clips);
+        gate.CheckPause(196 + Utterances.PauseMs);
         var clip = Assert.Single(clips);
+        Assert.Equal(SegmentEnd.NoPackets, clip.Boundary.End);
         Assert.Equal(96, clip.DurationMs);
         Assert.Equal(196, clip.LastSound);
     }

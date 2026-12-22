@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 
 namespace Wayu;
 
+internal enum TranslationFormat { Inline, System, QwenMt }
+
 internal sealed class TranslationPlan
 {
     internal bool Japan { get; }
@@ -29,11 +31,12 @@ internal sealed class TranslationPlan
         Resources.Data.Prompts[(source == Source.Dictation ? 2 : 0) + (Japan ? 1 : 0)];
 
     internal (string Prompt, IReadOnlyList<(string Source, string Target)> Hits)
-        Compose(string text, Source source, bool qwen = false)
+        Compose(string text, Source source, TranslationFormat format = TranslationFormat.Inline)
     {
         var hits = Terms.Match(text, source == Source.Dictation);
         string instruction = Instruction(source);
-        if (qwen) return (instruction, hits);
+        if (format == TranslationFormat.QwenMt) return (instruction, hits);
+        if (format == TranslationFormat.System && hits.Count == 0) return (instruction, hits);
         var prompt = new StringBuilder();
         if (hits.Count > 0)
         {
@@ -41,7 +44,9 @@ internal sealed class TranslationPlan
             foreach (var (from, to) in hits)
                 prompt.Append(from).Append(" -> ").Append(to).Append('\n');
         }
-        return (prompt.Append(instruction).Append('\n').Append(text).ToString(), hits);
+        prompt.Append(instruction);
+        if (format == TranslationFormat.Inline) prompt.Append('\n').Append(text);
+        return (prompt.ToString(), hits);
     }
 
     internal static bool ValidDictation(string result, string original, bool japan,

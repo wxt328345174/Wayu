@@ -14,6 +14,11 @@ Assert-WayuPackage -Folder $app -Zip $zip
 foreach ($dir in $art,$app) {
     if ((Get-Item -LiteralPath $dir).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected link.' }
 }
+if (Test-Path -LiteralPath (Join-Path $root 'public') -PathType Container) {
+    . "$PSScriptRoot\PublicGuard.ps1"
+    Assert-WayuReleaseLanguage -Source $root
+    Assert-WayuEmbeddedLanguage ([IO.File]::ReadAllBytes((Join-Path $app 'Wayu.dll'))) $root
+}
 $cache = if ($env:WAYU_SETUP_CACHE) { [IO.Path]::GetFullPath($env:WAYU_SETUP_CACHE) } else { Join-Path $art 'setup-cache' }
 [void][IO.Directory]::CreateDirectory($cache)
 if ((Get-Item -LiteralPath $cache).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected cache link.' }

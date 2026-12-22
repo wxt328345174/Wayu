@@ -13,6 +13,84 @@ public sealed class ChatAlignmentTests
     }
 
     [Fact]
+    public void TailReportsTheFinalDecisionWithoutCommittingTheScan()
+    {
+        var tracker = new ChatTracker();
+        var a = L("甲"); var b = L("乙"); var c = L("丙"); var d = L("hello");
+        var excluded = L("hidden", "PrivateSpeaker", "广播");
+        Step(tracker, 4, d, a, b, c, d);
+        void Check(string expected, params ChatLine[] rows)
+        {
+            var plan = tracker.Evaluate(rows, null);
+            Assert.Equal(expected, plan.Tail);
+            Assert.Equal(expected == "new", plan.EmitTail);
+            Assert.Equal(4, tracker.Count);
+        }
+        Check("empty", excluded);
+        Check("exact", d);
+        Check("fuzzy", L("hell0"));
+        Check("aligned", b, c, d);
+        Check("shared", a);
+        Check("shared", L("hell0"), a);
+        Check("exact", b, c, d, c);
+        Check("fuzzy", b, c, d, L("hell0"));
+        Check("trailing", b, c, L("新句"), excluded, excluded);
+        Check("new", d, a);
+        Check("new", b, c, d, d with { Channel = "全体" });
+    }
+
+    [Fact]
+    public void RevisionsReportTheCommittedKeysOnlyForDispatchedChanges()
+    {
+        var tracker = new ChatTracker();
+        var anchor = L("甲");
+        var weak = L("hell0") with { Evidence = new([.99f, .99f, .99f, .99f, .45f], [], false) { SpeakerSample = 1 } };
+        var all = weak with { Channel = "全体", Evidence = weak.Evidence! with { ExplicitChannel = true } };
+        var mine = all with { ColorSelf = true };
+        var clear = mine with { Body = "hello", Evidence = new([.99f, .99f, .99f, .99f, .99f], []) { SpeakerSample = 2 } };
+        Step(tracker, 2, weak, anchor, weak);
+        var author = tracker.AttachAuthor(weak);
+        Assert.Equal(SpeakerEvidence.Unknown, author.InitialIdentity);
+        Assert.False(author.ExplicitChannel);
+        var changes = new List<(ChatMatchKey Old, ChatMatchKey Best)>();
+        void Commit(ChatLine line)
+        {
+            var plan = tracker.Evaluate([anchor, line], null);
+            Assert.Empty(tracker.Commit(in plan, out _, onRevision: (old, best) => changes.Add((old, best))));
+        }
+        Commit(all);
+        Commit(mine);
+        Commit(clear);
+        Commit(clear);
+        Assert.Equal(3, changes.Count);
+        Assert.All(changes, pair =>
+        {
+            Assert.Same(author, pair.Old.Author);
+            Assert.Same(author, pair.Best.Author);
+        });
+        Assert.Equal(("队伍", "全体"), (changes[0].Old.Channel, changes[0].Best.Channel));
+        Assert.False(changes[1].Old.FromSelf);
+        Assert.True(changes[1].Best.FromSelf);
+        Assert.Null(changes[2].Old.Alternate);
+        Assert.Equal("HELLO", changes[2].Best.Alternate);
+        Assert.Equal(2, tracker.Count);
+    }
+
+    [Fact]
+    public void ConfidenceUpgradesAndUndispatchedHistoryDoNotReportCorrections()
+    {
+        var tracker = new ChatTracker();
+        var history = L("甲");
+        var weak = L("wait") with { Evidence = new([.99f, .99f, .45f, .99f], []) { SpeakerSample = 1 } };
+        var clear = weak with { Evidence = new([.99f, .99f, .99f, .99f], []) { SpeakerSample = 2 } };
+        Step(tracker, 2, weak, history, weak);
+        tracker.AttachAuthor(weak);
+        var plan = tracker.Evaluate([history with { ColorSelf = true }, clear], null);
+        Assert.Equal(2, plan.Revisions?.Count);
+        Assert.Empty(tracker.Commit(in plan, out _, onRevision: (_, _) => Assert.Fail()));
+    }
+
+    [Fact]
     public void JointlyObservedOldSingletonIsHeldUntilHistoryRecovers()
     {
         var tracker = new ChatTracker();
@@ -201,7 +279,9 @@ public sealed class ChatAlignmentTests
         Step(tracker, 3, third, third);
         var self = L("hello", "我"); var otherSelf = L("hell0", "我", "全体");
         Step(tracker, 4, self, self);
-        Step(tracker, 4, null, otherSelf);
+        Step(tracker, 5, otherSelf, otherSelf);
+        Step(tracker, 5, null, self, otherSelf);
+        Step(tracker, 5, null, otherSelf with { Channel = "所有玩家" });
     }
 
     [Theory]

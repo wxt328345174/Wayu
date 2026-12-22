@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using SkiaSharp;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -6,6 +7,141 @@ namespace Wayu.Tests;
 
 public sealed class ChatTailRecoveryTests(ITestOutputHelper output)
 {
+    // Moving crops model a chat box that scrolls up as new lines arrive. The
+    // separate paint ID lets a failed and a readable OCR sample share strokes.
+    readonly record struct Crop(string Text, int Paint, ChatHeader Header = ChatHeader.All);
+    static readonly Crop First = new("(所有玩家) Alpha: ready", 1);
+    static readonly Crop Lost = new("", 2);
+    static readonly Crop Short = new("(所有玩家) Bravo: hi", 2);
+    static readonly Crop Next = new("(所有玩家) Charlie: hold", 3);
+
+    sealed class VisualFrames : IDisposable
+    {
+        internal readonly ChatTracker Tracker = new();
+        internal readonly List<Message> Captions = [];
+        internal readonly OfflineChatStub Api = new();
+        readonly LiveSession session;
+        LiveSession.PendingChat? pending;
+        long sample;
+
+        internal VisualFrames() => session = new(new(), Api.Services, Captions.Add, _ => { }, Assert.Fail, default);
+
+        internal void Scan(long now, params Crop[] crops)
+        {
+            using var image = new SKBitmap(200, 160, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            image.Erase(SKColors.Black);
+            var rows = new OcrRow[crops.Length];
+            for (int i = 0; i < crops.Length; i++)
+            {
+                var crop = crops[i];
+                int top = 155 - (crops.Length - i) * 26;
+                var rect = new SKRectI(6, top, 150, top + 20);
+                for (int y = 3; y < 16; y++)
+                for (int x = 3; x < rect.Width - 3; x++)
+                {
+                    if ((x + y + (x > 121 ? crop.Paint : 0)) % 5 > 1) continue;
+                    image.SetPixel(x + rect.Left, y + top, x < 106 ? SKColors.Red : SKColors.White);
+                }
+                rows[i] = new(crop.Text, rect, new(crop.Header), Enumerable.Repeat(.98f, crop.Text.Length).ToArray(), ++sample);
+            }
+            session.TrackFrame(image, now);
+            var scan = new OcrScan(rows, rows.Length, 0, rows.Length, 0, rows.Count(r => r.Text.Length == 0));
+            session.ProcessChatScan(Tracker, ref pending, scan, ChatParser.Parse(rows), now, true, image);
+        }
+
+        internal void Start()
+        {
+            Scan(0, First);
+            Scan(220, First);
+            Assert.Equal("ready", Assert.Single(Captions).Original);
+        }
+
+        public void Dispose() => Api.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedTailNeedsBothTheSameStrokesAndItsConfirmedPredecessor(bool unreadableAnchor)
+    {
+        using var frames = new VisualFrames();
+        frames.Start();
+        var anchor = unreadableAnchor ? First with { Text = "" } : First;
+        frames.Scan(440, anchor, Lost);
+        frames.Scan(2000, anchor, Lost);
+        Assert.Single(frames.Api.Prompts);
+        frames.Scan(7600, anchor, Short, Next);
+        Assert.Equal(new[] { "ready", "hi" }, frames.Captions.Select(c => c.Original));
+        Assert.Equal(440, frames.Captions[1].At);
+        Assert.Equal(2, frames.Tracker.Count);
+        frames.Scan(7820, anchor, Short, Next);
+        frames.Scan(8040, First, Short, Next);
+        frames.Scan(8260, Short);
+        Assert.Equal(new[] { "ready", "hi", "hold" }, frames.Captions.Select(c => c.Original));
+        Assert.Equal(3, frames.Captions.Select(c => c.Id).Distinct().Count());
+        Assert.Equal(3, frames.Tracker.Count);
+        Assert.Equal(3, frames.Api.Prompts.Count);
+    }
+
+    [Theory]
+    [InlineData("without-failure")]
+    [InlineData("different-text")]
+    [InlineData("different-anchor")]
+    [InlineData("conflicting-label")]
+    [InlineData("same-outline")]
+    [InlineData("no-anchor")]
+    [InlineData("notice")]
+    [InlineData("draft")]
+    [InlineData("different-color")]
+    [InlineData("expired")]
+    [InlineData("black")]
+    [InlineData("ambiguous")]
+    public void UnprovenMiddleRowsStaySilent(string scenario)
+    {
+        using var frames = new VisualFrames();
+        frames.Start();
+        var lost = scenario switch
+        {
+            "different-text" => Lost with { Paint = 4 },
+            "notice" => Lost with { Header = ChatHeader.Broadcast },
+            "draft" => Lost with { Text = "队伍: typing" },
+            "different-color" => Lost with { Header = ChatHeader.Team },
+            _ => Lost
+        };
+        if (scenario == "no-anchor") frames.Scan(440, lost);
+        else if (scenario != "without-failure") frames.Scan(440, First, lost);
+        if (scenario == "black") frames.Scan(660);
+        if (scenario == "expired") frames.Scan(9000, First, lost);
+        long when = scenario == "expired" ? 10441 : 1100;
+        Crop[] rows = scenario switch
+        {
+            "ambiguous" => [First, Short, new("(所有玩家) Third: wait", 2), Next],
+            "different-anchor" => [First with { Paint = 4 }, Short, Next],
+            "conflicting-label" => [First, Short with { Text = "(队伍) Bravo: hi" }, Next],
+            "same-outline" => [First, Short, Next with { Paint = 2 }],
+            _ => [First, Short, Next]
+        };
+        frames.Scan(when, rows);
+        frames.Scan(when + 220, rows);
+        Assert.Equal(new[] { "ready", "hold" }, frames.Captions.Select(c => c.Original));
+        Assert.Equal(2, frames.Api.Prompts.Count);
+    }
+
+    [Fact]
+    public void SuccessfulNextReadOfJustTheMissingLineUsesNormalConfirmation()
+    {
+        using var frames = new VisualFrames();
+        frames.Start();
+        frames.Scan(440, First, Lost);
+        frames.Scan(660, First, Short);
+        Assert.Single(frames.Api.Prompts);
+        frames.Scan(880, First, Short);
+        frames.Scan(1100, First, Short, Next);
+        frames.Scan(1320, First, Short, Next);
+        Assert.Equal(new[] { "ready", "hi", "hold" }, frames.Captions.Select(c => c.Original));
+        Assert.Equal(3, frames.Api.Prompts.Count);
+    }
+
     static ChatLine L(string text) => new("Team", "Fixture", text);
 
     sealed class ChatFrames

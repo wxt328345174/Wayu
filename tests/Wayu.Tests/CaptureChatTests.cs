@@ -171,12 +171,15 @@ public class CaptureChatTests(ITestOutputHelper output)
             try { await session.RunAsync(); } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             await WaitForSubtitle(subtitles, 2);
             var scans = log.Recent().Where(e => e.Code == "ocr.scan").ToArray();
+            int registrations = log.Recent().Where(e => e.Code == "ocr.scan" ||
+                e.Code == "ocr.confirm" && !e.Matches("confirm=repeat")).Sum(e => Value(e, "registered"));
             output.WriteLine($"sample polls={visits} delivered frames=4 readback bytes={4 * box.Width * box.Height * 4}; " +
-                $"OCR scans={session.Scans}; registrations={scans.Sum(e => Value(e, "registered"))}; " +
+                $"OCR scans={session.Scans}; registrations={registrations}; " +
                 $"mock MT={handler.Prompts.Count}; subtitles={subtitles.Count}; audio ticks={audioPolls}");
             Assert.Equal((7, 1, 1), (visits, opens, closes));
             Assert.Equal(4, session.Scans);
-            Assert.Equal(2, scans.Sum(e => Value(e, "registered")));
+            Assert.Equal(session.Scans, scans.Length);
+            Assert.Equal(2, registrations);
             Assert.Equal(2, session.ChatRows);
             Assert.True(audioPolls > 8);
             Assert.Empty(warnings);
@@ -242,7 +245,10 @@ public class CaptureChatTests(ITestOutputHelper output)
             var scans = log.Recent().Where(e => e.Code == "ocr.scan").ToArray();
             Assert.Equal(4, session.Scans);
             Assert.Contains(scans, e => e.Matches("align=pending"));
-            Assert.Contains(scans, e => e.Matches("align=latest") && e.Matches("trigger=timer"));
+            Assert.Equal(session.Scans, scans.Length);
+            Assert.Single(log.Recent(), e => e.Code == "ocr.confirm" && e.Matches("confirm=idle") && e.Matches("scan=2"));
+            Assert.Contains(log.Recent(), e => e.Code == "ocr.discard" && e.Matches("reason=replaced") && e.Matches("scan=1"));
+            Assert.Contains(log.Recent(), e => e.Code == "ocr.discard" && e.Matches("reason=unconfirmed") && e.Matches("scan=3"));
             Assert.DoesNotContain(log.Recent(), e => e.Code == "log.invalid");
             Assert.Equal(1, session.ChatRows);
             Assert.Equal("ready", Language.Fingerprint(Assert.Single(subtitles).Original).ToLowerInvariant());
@@ -290,10 +296,13 @@ public class CaptureChatTests(ITestOutputHelper output)
             await WaitForSubtitle(subtitles, 1);
             var scans = log.Recent().Where(e => e.Code == "ocr.scan").ToArray();
             Assert.Equal(1, session.Scans);
-            Assert.Equal(2, scans.Length);
-            Assert.True(scans[0].Matches("align=pending"));
-            Assert.True(scans[1].Matches("align=latest"));
-            Assert.True(scans[1].Matches("trigger=timer"));
+            Assert.True(Assert.Single(scans).Matches("align=pending"));
+            var confirmation = Assert.Single(log.Recent(), e => e.Code == "ocr.confirm");
+            Assert.True(confirmation.Matches("confirm=idle") && confirmation.Matches("scan=1"));
+            Assert.True(confirmation.Matches("new=1") && confirmation.Matches("registered=1"));
+            Assert.True(Value(confirmation, "ageMs") >= 180);
+            Assert.DoesNotContain("inferred=", confirmation.Fields);
+            Assert.DoesNotContain("trigger=", confirmation.Fields);
             Assert.Equal(1, session.ChatRows);
             Assert.Equal("GOMID", Language.Fingerprint(Assert.Single(subtitles).Original));
             Assert.Single(handler.Prompts);

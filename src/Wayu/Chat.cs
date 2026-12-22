@@ -13,10 +13,21 @@ internal enum SpeakerEvidence { Unknown, Color, Nickname, Label, ConflictingTag 
 internal sealed class ChatAuthor(string name)
 {
     internal volatile string Name = name;
+    internal SpeakerEvidence InitialIdentity { get; init; }
+    internal bool? ExplicitChannel { get; init; }
+    internal sealed record Route(string Channel, bool TeamColor);
+    internal volatile Route? CurrentRoute;
+
+    // One optional correction for this occurrence. Publish the original and translation
+    // together so preview, overlay and history always read the same pair.
+    internal volatile Message? Revision;
+    internal long Id, At;
+    internal bool Started, Delivered;
+    internal ChatLine? Improved;
 }
 
 internal readonly record struct ChatMatchKey(string Channel, string Speaker, string Body, SpeakerEvidence Evidence,
-    string Shape, ChatAuthor? Author = null)
+    string Shape, ChatLine? Reading, ChatAuthor? Author = null, string? Alternate = null)
 {
     internal bool FromSelf => Evidence is SpeakerEvidence.Color or SpeakerEvidence.Nickname or SpeakerEvidence.Label;
     internal bool Confirmed => Evidence is SpeakerEvidence.Nickname or SpeakerEvidence.Label;
@@ -38,6 +49,9 @@ public record ChatLine(string Channel, string Speaker, string Body)
 
     internal bool ColorSelf { get; init; }
     internal bool ColorTeam { get; init; }
+    internal bool ColorAll { get; init; }
+    internal string? ChannelCandidate { get; init; }
+    internal ChatEvidence? Evidence { get; init; }
     internal ChatAuthor? Author { get; init; }
     internal string? DisplayBody { get; init; }
 
@@ -61,7 +75,7 @@ public record ChatLine(string Channel, string Speaker, string Body)
         return mine[(a + 1)..] != (role < 0 ? seen[(b + 1)..] : seen[(b + 1)..role]);
     }
     internal ChatMatchKey MatchKeyFor(string? nickname) => new(NormalizeChannel(Channel),
-        Language.Fingerprint(Speaker), ChatTracker.NormalizeBody(Body), Identify(nickname), ChatTracker.ShapeBody(Body));
+        Language.Fingerprint(Speaker), ChatTracker.NormalizeBody(Body), Identify(nickname), ChatTracker.ShapeBody(Body), this);
 
     internal bool MatchesNickname(string? nickname)
     {
@@ -86,6 +100,8 @@ public record ChatLine(string Channel, string Speaker, string Body)
 }
 public record Message(long Id, long At, Source Source, string Speaker, string Original, string Translation, long? SoundEnd = null)
 {
+    internal long ReadyAt { get; init; }
+    internal string? CaptureTrace { get; init; }
     internal ChatAuthor? Author { get; init; }
     public string Speaker { get => Author?.Name ?? field; init; } = Speaker;
     public string Chinese => Source == Source.Dictation ? Original : Translation;
@@ -95,8 +111,8 @@ public record Message(long Id, long At, Source Source, string Speaker, string Or
         Source.Chat => ChatParser.IsSelfLabel(Speaker),
         _ => false
     };
-    internal string? Channel { get; init; }
-    internal bool TeamColor { get; init; }
+    internal string? Channel { get => Author?.CurrentRoute?.Channel ?? field; init; }
+    internal bool TeamColor { get => Author?.CurrentRoute?.TeamColor ?? field; init; }
     internal bool JapaneseOutput { get; init; }
     internal CopyResult? Copy { get; init; }
     internal bool OriginalOnly { get; init; }
@@ -120,7 +136,7 @@ public sealed class Timeline(int capacity = Timeline.DefaultCapacity)
     internal void Clear() => rows.Clear();
     internal bool Contains(long id) => rows.Exists(m => m.Id == id);
     internal Caption[] Recent(int count) => rows.TakeLast(count)
-        .Select(m => new Caption(m, m.Id == rows[^1].Id)).ToArray();
+        .Select(m => new Caption(m.Author?.Revision ?? m, m.Id == rows[^1].Id)).ToArray();
     public Caption[] Add(Message message, int? visible = null)
     {
         rows.RemoveAll(m => m.Id == message.Id);
@@ -262,6 +278,61 @@ public static partial class ChatParser
 
     internal static bool IsExcluded(string channel) => ChatLine.NormalizeChannel(channel) is "广播" or "系统" or "群组";
 
+    static string? SpellingHint(string channel)
+    {
+        if (channel.Length == 2)
+            return channel switch
+            {
+                "全休" or "全本" or "金体" or "金體" => "全体",
+                "队五" or "隊五" or "队仵" or "隊仵" => "队伍",
+                _ => null
+            };
+        if (channel.Length is < 3 or > 5 || channel is "所有玩家" or "全体玩家" or "全體玩家") return null;
+        return OneEdit(channel, "所有玩家") || OneEdit(channel, "全体玩家") || OneEdit(channel, "全體玩家")
+            ? "全体" : null;
+    }
+
+    // A leading word from a clipped player name must not become a candidate
+    // just because it is colored. Require both delimiters around the label.
+    static string? ChannelCandidate(string text, Group label, ChatInk ink, ref string channel)
+    {
+        int end = label.Index + label.Length;
+        if (ink.BodyOnly || end >= text.Length || (text[0], text[end]) is not
+            (('(', ')') or ('[', ']') or ('【', '】') or ('〈', '〉') or ('<', '>'))) return null;
+        string? hint = SpellingHint(channel);
+        // Red narrows a player line to all chat. Blue can also mean a teammate
+        // speaking in all chat, so never use blue alone to decide the channel.
+        if (ink.Header != ChatHeader.All) return hint;
+        if (hint != "全体") return null;
+        if (channel.Length == 4)
+        {
+            string? clear = channel switch
+            {
+                "所有玩冢" or "所有玩冡" or "所右玩家" => "所有玩家",
+                "全体玩冢" or "全休玩家" or "金体玩家" => "全体玩家",
+                "全體玩冢" or "金體玩家" => "全體玩家",
+                _ => null
+            };
+            if (clear != null) { channel = clear; return null; }
+        }
+        return hint;
+    }
+
+    static bool OneEdit(ReadOnlySpan<char> text, ReadOnlySpan<char> label)
+    {
+        int i = 0;
+        while (i < Math.Min(text.Length, label.Length) && text[i] == label[i]) i++;
+        if (i == Math.Min(text.Length, label.Length)) return text.Length != label.Length;
+        return text[(i + (text.Length >= label.Length ? 1 : 0))..]
+            .SequenceEqual(label[(i + (label.Length >= text.Length ? 1 : 0))..]);
+    }
+
+    static bool IsPrompt(string prefix)
+    {
+        string channel = ChatLine.NormalizeChannel(prefix);
+        return channel is "队伍" or "全体" or "群组" or "密语" || SpellingHint(channel) != null;
+    }
+
     public static List<ChatLine> Parse(IEnumerable<string> raw) => Parse(raw.Select(text => new OcrRow(text)));
 
     internal static List<ChatLine> Parse(IEnumerable<OcrRow> raw)
@@ -296,15 +367,13 @@ public static partial class ChatParser
             }
 
             int promptColon = text.IndexOf(':');
-            if (promptColon > 0 && ChatLine.NormalizeChannel(text[..promptColon]) is
-                "队伍" or "全体" or "群组" or "密语")
+            if (promptColon > 0 && IsPrompt(text[..promptColon]))
             {
                 canWrap = false;
                 preceding = line;
                 continue;
             }
-            if (!line.Ink.BodyOnly && ChatLine.NormalizeChannel(text) is
-                "队伍" or "全体" or "群组" or "密语")
+            if (!line.Ink.BodyOnly && IsPrompt(text))
             {
                 canWrap = false;
                 preceding = line;
@@ -320,9 +389,9 @@ public static partial class ChatParser
                 preceding = line;
                 continue;
             }
-            // Recover a missing label only from reliable header+speaker ink, never
-            // replace a parsed channel (including unknown, group or private).
-            if (channel.Length == 0 && !line.Ink.BodyOnly && !"[(【〈<".Contains(text[0]))
+            // Ink alone can supply a missing label but never replace one.
+            bool hasChannel = channel.Length > 0;
+            if (!hasChannel && !line.Ink.BodyOnly && !"[(【〈<".Contains(text[0]))
                 channel = line.Ink.Header switch
                 {
                     ChatHeader.Team => "队伍",
@@ -333,11 +402,16 @@ public static partial class ChatParser
             if (channel.Length > 0 && colon is > 0 and <= 45)
             {
                 string normalizedBody = content[(colon + 1)..].Trim();
-                int bodyOffset = (match.Success ? match.Groups["content"].Index : 0) + colon + 1;
+                int contentStart = match.Success ? match.Groups["content"].Index : 0;
+                int bodyOffset = contentStart + colon + 1;
                 string? displayBody = rawText == text ? null : RawSuffix(rawText, text.AsSpan(0, bodyOffset), normalizedBody);
+                var candidate = hasChannel ? ChannelCandidate(text, match.Groups["channel"], line.Ink, ref channel) : null;
                 var parsed = new ChatLine(channel, content[..colon].Trim(), normalizedBody)
                 {
                     ColorSelf = line.Ink.Self, ColorTeam = line.Ink.Header == ChatHeader.Team,
+                    ColorAll = line.Ink.Header == ChatHeader.All, ChannelCandidate = candidate,
+                    Evidence = ChatEvidence.Parse(line, text, contentStart, contentStart + colon,
+                        contentStart + content.Length, hasChannel),
                     DisplayBody = displayBody == normalizedBody ? null : displayBody
                 };
                 rows.Add(parsed);
@@ -355,6 +429,7 @@ public static partial class ChatParser
                 rows[^1] = previous with
                 {
                     Body = (previous.Body + " " + text).Trim(),
+                    Evidence = previous.Evidence?.Append(line, text),
                     DisplayBody = previous.DisplayBody != null || rawText != text ?
                         ((previous.DisplayBody ?? previous.Body) + " " + rawText).Trim() : null
                 };

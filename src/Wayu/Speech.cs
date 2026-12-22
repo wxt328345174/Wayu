@@ -8,6 +8,18 @@ namespace Wayu;
 public sealed record Clip(long Start, long LastSound, byte[] Wav)
 {
     public int DurationMs => (Wav.Length - 44) / 32;
+    internal int Press { get; init; }
+    internal int Segment { get; init; }
+    internal string TraceIds => (Segment > 0 ? $" segment={Segment}" : "") + (Press > 0 ? $" press={Press}" : "");
+    internal SegmentBoundary Boundary { get; init; }
+
+    // Call from the dispatch worker, never from a capture callback.
+    internal void LogSegment(LogScope log)
+    {
+        if (Segment <= 0 || log.Writer == null) return;
+        string route = Press > 0 ? "source=Dictation input=microphone" : "source=Voice input=cable";
+        log.Info("audio.segment", $"{route}{TraceIds} audioMs={DurationMs} {Boundary.Fields}");
+    }
 
     internal static byte[] EncodeWave(ReadOnlySpan<short> samples)
     {
@@ -85,7 +97,8 @@ internal sealed class SileroModel : IDisposable
 }
 
 // Mono 16 kHz signed PCM. Only an authorized source can feed this buffer.
-internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, bool onRelease = false)
+internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, bool onRelease = false,
+    SegmentCounter? counter = null, int press = 0)
 {
     internal const int Frame = 512; // 32 ms
     internal const int MaxPressMs = 15000;
@@ -95,18 +108,20 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
     // Ten frames of pre-roll plus the first positive frame while confirming the second.
     readonly short[] history = new short[11 * Frame];
     readonly short[] speech = new short[onRelease ? MaxPressMs * 16 : MaxSamples];
-    int buffered, stored, length, silent;
+    int buffered, stored, length, silent, preRoll;
     bool candidate;
     long start, last, received;
     public bool Open { get; private set; }
     public bool HasSpeech => length > 0;
     public int VoicedFrames { get; private set; }
+    internal bool Detailed;
+    internal AudioLevels Levels, Window;
 
     public void Gate(bool on)
     {
         if (on == Open) return;
         Open = on;
-        if (!on) Finish();
+        if (!on) Finish(SegmentEnd.Released);
     }
 
     public void Discard()
@@ -132,14 +147,15 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
 
     public void CheckPause(long now)
     {
-        if (!onRelease && Open && now - received >= PauseMs && (length + stored + buffered > 0)) Finish();
+        if (!onRelease && Open && now - received >= PauseMs && (length + stored + buffered > 0))
+            Finish(SegmentEnd.NoPackets);
     }
 
-    void Finish()
+    void Finish(SegmentEnd reason)
     {
         // Pad only the model input. Never send padding or samples after key-up.
         if (buffered > 0) ProcessFrame(received);
-        Flush();
+        Flush(reason);
     }
 
     void ProcessFrame(long end)
@@ -147,7 +163,15 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
         int n = buffered;
         buffered = 0;
         frame.AsSpan(n).Clear();
-        bool voiced = detector.Probability(frame) >= .5f;
+        float probability = detector.Probability(frame);
+        bool voiced = probability >= .5f;
+        if (Detailed)
+        {
+            var metrics = FrameLevels.Measure(frame.AsSpan(0, n), probability);
+            bool rejected = length == 0 && candidate && !voiced;
+            Levels.Observe(in metrics, voiced, rejected);
+            if (!onRelease) Window.Observe(in metrics, voiced, rejected);
+        }
         if (voiced) VoicedFrames++;
         if (length == 0)
         {
@@ -164,6 +188,7 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
                 return;
             }
             start = end - (stored + n) / 16;
+            preRoll = Math.Max(0, stored - Frame);
             history.AsSpan(0, stored).CopyTo(speech);
             length = stored;
         }
@@ -172,13 +197,19 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
         if (voiced) { silent = 0; last = end; }
         else silent += n;
         // A dictation is one bounded press, including pauses between clauses.
-        if (!onRelease && (silent >= PauseMs * 16 || length >= MaxSamples)) Flush();
+        if (!onRelease && (silent >= PauseMs * 16 || length >= MaxSamples))
+            Flush(silent >= PauseMs * 16 ? SegmentEnd.Silence : SegmentEnd.Limit);
     }
 
-    void Flush()
+    void Flush(SegmentEnd reason)
     {
-        int count = length - Math.Max(0, silent - 60 * 16);
-        if (count > 0) emit(new(start, last, Clip.EncodeWave(speech.AsSpan(0, count))));
+        int trimmed = Math.Max(0, silent - 60 * 16);
+        int count = length - trimmed;
+        if (count > 0) emit(new(start, last, Clip.EncodeWave(speech.AsSpan(0, count)))
+        {
+            Press = press, Segment = counter?.Next() ?? 0,
+            Boundary = new(reason, preRoll / 16, (silent - trimmed) / 16, trimmed / 16)
+        });
         Reset();
     }
 
@@ -187,8 +218,13 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
         speech.AsSpan(0, length).Clear();
         Array.Clear(history);
         Array.Clear(frame);
+        if (Detailed)
+        {
+            Levels.EndRun(length == 0 && candidate);
+            Window.EndRun(false);
+        }
         candidate = false;
-        length = silent = buffered = stored = 0;
+        length = silent = buffered = stored = preRoll = 0;
         detector.Reset();
     }
 }

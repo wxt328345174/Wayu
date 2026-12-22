@@ -14,9 +14,10 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     public int Scans { get; private set; }
     public int ChatRows { get; private set; }
     readonly long started = Environment.TickCount64;
-    int frames, stale, rendered, outside, duplicates;
+    int frames, stale, rendered, outside, duplicates, noFrame, unchanged, captureErrors, ocrErrors, stopped;
     bool black;
-    int segments;
+    readonly ChatTailRecovery recovery = new();
+    int segments, cableSegments, micSegments;
     public int VoiceSegments => Volatile.Read(ref segments);
     long nextScanLog, nextCaptureError, nextBlackLog, nextOcrError;
     (int Lines, int Parsed, int Eligible) lastScan;
@@ -42,20 +43,21 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
             nextBlackLog = now + 5000;
         }
         else if (!blank && black) Log.Info("capture.recovered", $"frame={frames}");
+        if (blank) recovery.Reset();
         black = blank;
     }
 
     internal Action<ChatAuthor>? ChatAuthorChanged { get; init; }
-    internal sealed record PendingChat(ChatTracker.ScanPlan Plan, int Lines, int Eligible, IReadOnlyList<ChatLine> Rows,
-        int Candidates, int Reused, int Colored, int Inferred, int Rejected, long At);
+    internal sealed record PendingChat(ChatTracker.ScanPlan Plan, int Eligible, int Scan, long At);
 
     void LogScan(int lines, IReadOnlyList<ChatLine> rows, long now, ChatTracker.Alignment match, int added,
-        int? candidates, bool changed, int reused, int colored, int? inferred, int? rejected, bool updateLastScan)
+        int? candidates, bool changed, int reused, int colored, int? inferred, int? rejected, string tail, OcrReview review)
     {
         int eligible = 0, broadcast = 0, system = 0, party = 0;
+        ChatEvidence? tailEvidence = null;
         foreach (var row in rows)
         {
-            if (row.Eligible) eligible++;
+            if (row.Eligible) { eligible++; tailEvidence = row.Evidence; }
             switch (ChatLine.NormalizeChannel(row.Channel))
             {
                 case "广播": broadcast++; break;
@@ -65,17 +67,21 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         }
         var snapshot = (lines, rows.Count, eligible);
         // Report changes immediately and periodically summarize identical OCR snapshots.
-        bool report = Scans == 1 || added != 0 || snapshot != lastScan || now >= nextScanLog;
+        bool report = Scans == 1 || added != 0 || snapshot != lastScan || now >= nextScanLog ||
+            review is OcrReview.Body or OcrReview.Author;
         if (report || Log.Detailed)
         {
             string fields = $"scan={Scans} ms={OcrMs} lines={lines} parsed={rows.Count} eligible={eligible} suppressed={eligible - added} new={added}" +
                 $" align={match.Kind} matched={match.Matched} retained={match.Retained} history={match.History} recent={match.Recent} registered={match.Registered} broadcast={broadcast} system={system} party={party} invalid={rows.Count - eligible - broadcast - system - party}";
             if (candidates is int boxes)
                 fields += $" frame={frames} trigger={(changed ? "change" : "timer")} boxes={boxes} rejected={rejected ?? (Math.Min(LocalOcr.MaxLines, boxes) - lines)} reused={reused} colored={colored} inferred={inferred ?? (Math.Min(LocalOcr.MaxLines, boxes) - reused - colored)}";
+            fields += $" tail={tail}";
+            if (Log.Detailed) fields += LogScope.Confidence(tailEvidence);
+            if (review != OcrReview.None) fields += $" review={review}";
             if (report)
             {
                 Log.Info("ocr.scan", fields);
-                if (updateLastScan) lastScan = snapshot;
+                lastScan = snapshot;
                 nextScanLog = now + 5000;
             }
             else Log.Debug("ocr.scan", fields);
@@ -92,6 +98,11 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         }
     }
 
+    void ReviseBody(ChatAuthor author, ChatLine reading) =>
+        _ = Translator.CorrectChatAsync(author, reading, Scans, ChatAuthorChanged);
+
+    void LogRevision(ChatMatchKey old, ChatMatchKey next) => Log.ChatCorrected(Scans, old, next);
+
     internal void AcceptScan(ChatTracker tracker, int lines, IReadOnlyList<ChatLine> rows, long now,
         int? candidates = null, bool changed = true, int reused = 0, int colored = 0,
         int? inferred = null, int? rejected = null)
@@ -102,66 +113,89 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
 
     void AcceptScan(ChatTracker tracker, in ChatTracker.ScanPlan plan, int lines, IReadOnlyList<ChatLine> rows, long now,
         int? candidates = null, bool changed = true, int reused = 0, int colored = 0,
-        int? inferred = null, int? rejected = null)
+        int? inferred = null, int? rejected = null, OcrReview review = OcrReview.None, PendingChat? repeated = null)
     {
         Scans++;
-        var fresh = tracker.Commit(in plan, out var match, ChatAuthorChanged);
-        LogScan(lines, rows, now, match, fresh.Length, candidates, changed, reused, colored, inferred, rejected, updateLastScan: true);
-        DispatchRows(tracker, fresh, now);
+        var fresh = tracker.Commit(in plan, out var match, ChatAuthorChanged, ReviseBody, LogRevision);
+        LogScan(lines, rows, now, match, fresh.Length, candidates, changed, reused, colored, inferred, rejected, plan.Tail, review);
+        if (repeated != null && fresh.Length != 0) LogConfirmation(repeated, plan, match, now, "repeat");
+        DispatchRows(tracker, fresh, repeated?.At ?? now);
     }
 
-    void HoldPendingScan(int lines, IReadOnlyList<ChatLine> rows, long now, ChatTracker.Alignment preview,
-        int candidates, bool changed, int reused, int colored, int inferred, int rejected)
+    // A confirmation may not have a new image. Only real OCR samples own frame, timing and inference counts.
+    void LogConfirmation(PendingChat candidate, in ChatTracker.ScanPlan plan, ChatTracker.Alignment match, long now, string kind)
     {
-        Scans++;
-        LogScan(lines, rows, now, preview, 0, candidates, changed, reused, colored, inferred, rejected, updateLastScan: false);
+        if (Log.Writer == null) return;
+        var original = candidate.Plan.Keys[^1];
+        var chosen = plan.Pending[plan.Accepted - 1];
+        string fields = $"scan={Scans} pendingScan={candidate.Scan} confirm={kind} ageMs={now - candidate.At}";
+        // On a repeat the confirming scan already reports the registration.
+        if (kind != "repeat") fields += $" new=1 registered={match.Registered} retained={match.Retained}";
+        if (kind == "append") fields += $" confirmedBy={Scans + 1}";
+        if (original.Body != chosen.Body) fields += " change=body";
+        else if (original.Channel != chosen.Channel) fields += " change=channel";
+        else if (original.FromSelf != chosen.FromSelf || original.Speaker != chosen.Speaker) fields += " change=identity";
+        Log.Info("ocr.confirm", fields);
     }
 
-    void CommitPending(ChatTracker tracker, ref PendingChat? pending, long now)
+    void CommitPending(ChatTracker tracker, ref PendingChat? pending, long now, bool appended = false)
     {
         if (pending is not { } candidate) return;
         pending = null;
-        var fresh = tracker.Commit(candidate.Plan, out var match, ChatAuthorChanged);
-        LogScan(candidate.Lines, candidate.Rows, now, match, fresh.Length,
-            candidate.Candidates, changed: false, candidate.Reused, candidate.Colored,
-            candidate.Inferred, candidate.Rejected, updateLastScan: true);
+        var fresh = tracker.Commit(candidate.Plan, out var match, ChatAuthorChanged, ReviseBody, LogRevision);
+        LogConfirmation(candidate, candidate.Plan, match, now, appended ? "append" : "idle");
         DispatchRows(tracker, fresh, candidate.At);
     }
 
     internal void ProcessChatScan(ChatTracker tracker, ref PendingChat? pending, OcrScan scan,
-        IReadOnlyList<ChatLine> rows, long now, bool changed)
+        IReadOnlyList<ChatLine> rows, long now, bool changed, SkiaSharp.SKBitmap? image = null)
     {
         int lines = scan.Rows.Count(row => row.Text.Length != 0);
         int eligible = 0;
         foreach (var row in rows)
             if (row.Eligible) eligible++;
         var plan = tracker.Evaluate(rows, settings.ChatNickname, pending?.Plan.Keys);
+        if (image != null && !black)
+        {
+            // A visually verified former tail goes through the same append confirmation
+            // and history check as a normally decoded pending row.
+            var recovered = recovery.Observe(tracker, plan, pending != null, scan, rows, image,
+                settings.ChatNickname, now, Scans + 1);
+            pending ??= recovered;
+        }
+        else recovery.Reset();
         bool sameTail = false;
         if (plan.EmitTail && pending is { } previous)
         {
-            var previousKey = ChatTracker.PendingIdentity(previous.Plan.Keys, plan.Keys);
+            var previousKey = tracker.PendingReading(previous.Plan.Keys, plan.Keys, settings.ChatNickname);
             sameTail = ChatTracker.SameCandidate(previousKey, plan.Keys[^1]);
+            bool appended = ContainsPreviousTail(in plan, previousKey);
+            if (appended && previousKey.Body != plan.Keys[^1].Body) sameTail = false;
             // Only a new row before the new tail can confirm the previous frame.
             // A matching row in an aligned history fragment is not evidence of an append.
-            if (sameTail ? eligible > previous.Eligible : ContainsPreviousTail(in plan, previousKey))
+            if (sameTail ? eligible > previous.Eligible : appended)
             {
                 // Carry the stronger identity into the original occurrence before dispatch.
                 previous.Plan.Pending[previous.Plan.Accepted - 1] = previousKey;
-                CommitPending(tracker, ref pending, now);
+                if (previousKey.Reading != null) previous.Plan.Players[^1] = previousKey.Reading;
+                CommitPending(tracker, ref pending, now, appended: true);
                 // Re-evaluate against the updated history before holding or committing this scan.
                 plan = tracker.Evaluate(rows, settings.ChatNickname);
             }
         }
+        if (!sameTail && pending != null && Log.Detailed)
+            Log.Debug("ocr.discard", $"scan={pending.Scan} ageMs={now - pending.At} reason={(plan.EmitTail ? "replaced" : "unconfirmed")}");
         if (plan.EmitTail && !sameTail)
         {
-            pending = new(plan, lines, eligible, rows, scan.Candidates, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected, now);
-            HoldPendingScan(lines, rows, now, tracker.PreviewPending(in plan),
-                scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
+            pending = new(plan, eligible, ++Scans, now);
+            LogScan(lines, rows, now, tracker.PreviewPending(in plan), 0,
+                scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected, plan.Tail, scan.Review);
             return;
         }
+        var repeated = sameTail ? pending : null;
         pending = null;
         AcceptScan(tracker, in plan, lines, rows, now,
-            scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected);
+            scan.Candidates, changed, scan.Reused, scan.Filtered, scan.Inferred, scan.Rejected, scan.Review, repeated);
     }
 
     static bool ContainsPreviousTail(in ChatTracker.ScanPlan plan, ChatMatchKey previous)
@@ -171,19 +205,46 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         return false;
     }
 
-    internal void CaptionRendered(Message message, int slot, bool overlay, bool duplicate = false)
+    internal void CaptionRendered(Message message, int slot, bool overlay, bool duplicate = false,
+        bool previewVisible = false, bool inHistory = false)
     {
         if (slot < 0) outside++;
         else if (duplicate) duplicates++;
         else rendered++;
-        Log.Info("caption.render", $"msg={message.Id} source={message.Source} slot={slot} latencyMs={Environment.TickCount64 - (message.SoundEnd ?? message.At)} overlay={overlay} duplicate={duplicate} self={message.FromSelf}");
+        if (Log.Writer == null) return;
+        long now = Environment.TickCount64;
+        long latency = Math.Max(0, now - (message.SoundEnd ?? message.At));
+        string extra = message.Source == Source.Chat ? $" channel={LogScope.Channel(message.Channel)}" +
+            $" allLabel={message.Channel != null && ChatLine.NormalizeChannel(message.Channel) == "全体"}" : "";
+        var stats = Translator.Diagnostics![message.Source];
+        if (slot < 0)
+        {
+            stats.Outside++;
+            extra += $" reason={(message.Source == Source.Dictation ? "history_open" : inHistory ? "history" : "evicted")}";
+        }
+        else if (!duplicate)
+        {
+            stats.Rendered++;
+            stats.Latency.Add(latency);
+        }
+        if (message.ReadyAt > 0)
+        {
+            long dispatch = Math.Max(0, now - message.ReadyAt);
+            if (!duplicate) stats.Dispatch.Add(dispatch);
+            extra += $" dispatchMs={dispatch}";
+        }
+        Log.Info("caption.render", $"msg={message.Id} source={message.Source} slot={slot} latencyMs={latency} overlay={overlay} duplicate={duplicate} self={message.FromSelf} previewVisible={previewVisible}{extra}{message.CaptureTrace}");
     }
 
     internal void LogStop()
     {
+        if (Interlocked.Exchange(ref stopped, 1) != 0 || Log.Writer == null) return;
         var metrics = Translator.Stats;
         Log.Info("session.stop", $"scans={Scans} chat={ChatRows} voice={VoiceSegments} requests={metrics.Calls} audioMs={metrics.AudioMs} dropped={metrics.Dropped}" +
-            $" durationMs={Environment.TickCount64 - started} frames={frames} stale={stale} rendered={rendered} outside={outside} duplicates={duplicates} {Translator.Summary}");
+            $" durationMs={Environment.TickCount64 - started} frames={frames} stale={stale} rendered={rendered} outside={outside} duplicates={duplicates} {Translator.Summary}" +
+            $" cableSegments={cableSegments} micSegments={micSegments} noFrame={noFrame} unchanged={unchanged} captureErrors={captureErrors} ocrErrors={ocrErrors} {Translator.ModelSummary}");
+        Translator.Diagnostics!.Finish(Log, () => Log.Info("session.complete",
+            $"durationMs={Environment.TickCount64 - started} {Translator.Summary} {Translator.ModelSummary}"));
     }
 
     internal bool ReadsChat => settings.ReadsChat;
@@ -201,10 +262,31 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
 
     internal async Task TranslateReplyAsync(Clip clip, DictationRequest request)
     {
-        if (!request.Current) return;
+        if (!request.Current) { Translator.CancelSegment(clip, request); return; }
         ReplyPhaseChanged?.Invoke(request, ReplyPhase.Translating);
         try { await Translator.DictateAsync(clip, request); }
         finally { ReplyPhaseChanged?.Invoke(request, ReplyPhase.Idle); }
+    }
+
+    internal Task SubmitSegment(Clip clip, DictationRequest? request, CancellationToken ct)
+    {
+        Interlocked.Increment(ref segments);
+        if (request == null) Interlocked.Increment(ref cableSegments);
+        else Interlocked.Increment(ref micSegments);
+        var work = Translator.Diagnostics?.Track();
+        // Always let the scheduled worker observe cancellation, even before a
+        // message ID exists. No formatting or log writes on the WASAPI thread.
+        return Task.Run(async () =>
+        {
+            using (work)
+            {
+                clip.LogSegment(Log);
+                if (ct.IsCancellationRequested || request is { Current: false })
+                    Translator.CancelSegment(clip, request);
+                else if (request == null) await Translator.VoiceAsync(clip);
+                else await TranslateReplyAsync(clip, request);
+            }
+        });
     }
 
     public async Task RunAsync()
@@ -223,12 +305,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         var tasks = new List<Task>();
         if (model != null)
         {
-            void Submit(Clip clip, DictationRequest? request)
-            {
-                if (ct.IsCancellationRequested) return;
-                Interlocked.Increment(ref segments);
-                _ = Task.Run(() => request == null ? Translator.VoiceAsync(clip) : TranslateReplyAsync(clip, request), ct);
-            }
+            void Submit(Clip clip, DictationRequest? request) => _ = SubmitSegment(clip, request, ct);
             if (ocr == null) State("listening", ReadsCable ? "语音翻译中" : "等待按键");
             AudioLane Lane(bool microphone) => new(microphone, settings, model.CreateDetector(),
                 Submit, warn, Log, ReplyClipboard,
@@ -274,11 +351,14 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         ICaptureFeed? feed = null;
         var changes = new FrameChanges();
         var tracker = new ChatTracker();
-        long lastRead = 0;
+        long lastRead = 0, reportAt = started + 5000;
         PendingChat? pending = null;
 
         void CloseCapture()
         {
+            recovery.Reset();
+            if (pending != null && Log.Detailed)
+                Log.Debug("ocr.discard", $"scan={pending.Scan} reason={(ct.IsCancellationRequested ? "canceled" : "reset")}");
             pending = null;
             var old = feed;
             feed = null;
@@ -323,9 +403,11 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                         lastRead = 0;
                     }
 
+                    recovery.Expire(now);
                     using var image = feed.Read();
                     if (image == null)
                     {
+                        noFrame++;
                         // DXGI goes quiet on an unchanged display; confirm a pending tail
                         // after one polling cycle without needing another frame or OCR scan.
                         if (pending != null && now - pending.At >= 180)
@@ -339,11 +421,16 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                     if (changed || now - lastRead > 1800)
                     {
                         lastRead = now;
+                        string stage = "recognize";
                         try
                         {
                             var timer = Stopwatch.StartNew();
                             var scan = ocr.ReadDetailed(image, ct);
+                            stage = "parse";
                             var rows = ChatParser.Parse(scan.Rows);
+                            stage = "review";
+                            (scan, rows) = ocr.RefineTail(scan, rows, settings.ChatNickname, ct);
+                            stage = "align";
                             OcrMs = timer.ElapsedMilliseconds;
                             ct.ThrowIfCancellationRequested();
                             if (FindScreen(settings.ChatDisplay) != screen)
@@ -355,32 +442,36 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                             }
                             else
                             {
-                                ProcessChatScan(tracker, ref pending, scan, rows, now, changed);
+                                ProcessChatScan(tracker, ref pending, scan, rows, now, changed, image);
                             }
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                         catch (Exception ex)
                         {
+                            recovery.Reset();
+                            ocrErrors++;
                             if (now >= nextOcrError)
                             {
-                                Log.Error("ocr.failed", ex);
+                                Log.Error("ocr.failed", ex, $"stage={stage} frame={frames} ocrErrors={ocrErrors}");
                                 nextOcrError = now + 5000;
                                 warn("文字识别失败，请检查聊天区域。");
                             }
                         }
                     }
-                    else if (pending != null && now - pending.At >= 180)
+                    else
                     {
-                        CommitPending(tracker, ref pending, now);
+                        unchanged++;
+                        if (pending != null && now - pending.At >= 180) CommitPending(tracker, ref pending, now);
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
                     CloseCapture();
+                    captureErrors++;
                     if (now >= nextCaptureError)
                     {
-                        Log.Error("capture.failed", ex);
+                        Log.Error("capture.failed", ex, $"frame={frames} captureErrors={captureErrors}");
                         nextCaptureError = now + 5000;
                     }
                     State("retry", ReadsVoice ? "Windows 图形采集不可用，正在重试 · 语音运行中" :
@@ -389,6 +480,12 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                 }
                 finally
                 {
+                    if (Log.Detailed && now >= reportAt)
+                    {
+                        Log.Debug("capture.stats", $"frames={frames} noFrame={noFrame} unchanged={unchanged} scans={Scans}" +
+                            $" stale={stale} captureErrors={captureErrors} ocrErrors={ocrErrors}");
+                        reportAt = now + 5000;
+                    }
                     if (!ct.IsCancellationRequested)
                         await Task.Delay((int)Math.Max(20, interval - (Environment.TickCount64 - now)), ct);
                 }

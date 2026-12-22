@@ -20,6 +20,8 @@ internal sealed class SideButtonState(int key)
     {
         internal volatile Permit State = Permit.Capture;
         internal volatile int LastPump = started;
+        // A polling check can detect an expired pump before the window wakes up.
+        internal string InvalidReason = "expired";
 
         // A stalled window can have an unread button-up. Fail closed instead
         // of continuing to capture until the normal 15-second utterance limit.
@@ -43,11 +45,15 @@ internal sealed class SideButtonState(int key)
     public void Pump(int now)
     {
         if (current is not { } press) return;
-        if (press.Check(now) == Permit.Invalid) Cancel();
+        if (press.Check(now) == Permit.Invalid) Cancel("expired");
         else press.LastPump = now;
     }
 
-    public void Cancel() => End(Permit.Invalid);
+    public void Cancel(string reason = "canceled")
+    {
+        if (current is { } press) press.InvalidReason = reason;
+        End(Permit.Invalid);
+    }
     void End(Permit reason)
     {
         if (current is { } press) press.State = reason;
@@ -123,13 +129,13 @@ internal sealed class SideButtonListener : IDisposable
 
     nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == DeviceChange && wParam == Removed) Button.Cancel();
+        if (message == DeviceChange && wParam == Removed) Button.Cancel("removed");
         if (message != Input) return 0;
         uint size = PacketSize;
         if (GetRawInputData(lParam, ReadInput, out var packet, ref size, HeaderSize) != PacketSize ||
             packet.Header.Type != 0)
         {
-            Button.Cancel();
+            Button.Cancel("read_failed");
             return 0;
         }
         ushort flags = packet.Mouse.ButtonFlags;
@@ -137,7 +143,10 @@ internal sealed class SideButtonListener : IDisposable
         int time = GetMessageTime();
         int now = Environment.TickCount;
         if (unchecked(time - started) < 0 || unchecked(now - time) > SideButtonState.MaxLagMs)
-            Button.Cancel();
+        {
+            Button.Cancel("stale");
+            log.Debug("hotkey.rejected", "source=Dictation via=stale");
+        }
         else Button.Update(flags, now);
         pump.IsEnabled = Button.Current != null;
         return 0; // Leave handled false for normal window processing.

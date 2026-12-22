@@ -271,8 +271,13 @@ public sealed class CaptionBoard : Border
             var line = new Grid();
             line.ColumnDefinitions.Add(new() { Width = new(4 * labelSize + 12) });
             line.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-            string label = m.FromSelf ? "我" : all ? "全体玩家" : "队伍";
-            var brush = m.FromSelf ? Self : all && !m.TeamColor ? All : Team;
+            var (label, brush) = (m.FromSelf, all) switch
+            {
+                (true, true) => ("我·全体", Self),
+                (true, false) => ("我", Self),
+                (false, true) => ("全体玩家", m.TeamColor ? Team : All),
+                _ => ("队伍", Team)
+            };
             var who = Text(label, labelSize, brush);
             who.FontWeight = FontWeights.SemiBold;
             who.Margin = new(0, (fontSize - labelSize) * 0.75, 0, 0);

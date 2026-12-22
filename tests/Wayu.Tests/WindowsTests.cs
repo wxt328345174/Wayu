@@ -494,6 +494,10 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 Assert.Equal(1, window.Preview.Opacity);
                 Assert.Equal(1, overlay.Board.Opacity);
                 CheckPersistentCaptions(window, overlay);
+                Assert.Contains(writer.Recent(), e => e.Code == "caption.refresh" && e.Matches("msg=1") &&
+                    e.Matches("slot=0") && e.Matches("self=True") && e.Matches("channel=all") && e.Matches("overlay=True"));
+                Assert.Contains(writer.Recent(), e => e.Code == "caption.refresh" && e.Matches("msg=1") &&
+                    e.Matches("slot=0") && e.Matches("self=False") && e.Matches("channel=team"));
                 Press(Options.DefaultHistoryKey);
                 CheckVisibleCaptions(window, overlay, 5);
                 Press(0);
@@ -1413,7 +1417,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         var log = writer.NewSession();
         log.Info("session.start", "text=True voice=False cloud=True");
         log.Info("ocr.scan", "scan=1 ms=103 lines=3 parsed=2 eligible=2 suppressed=1 new=1 align=latest matched=0 retained=2 history=0 recent=0 registered=2 broadcast=0 system=0 invalid=0");
-        log.Info("message.ready", "msg=1 source=Chat scan=1 route=cloud queueMs=0 totalMs=1");
+        log.Info("message.ready", "msg=1 source=Chat scan=1 route=cloud queueMs=0 totalMs=1",
+            LogEntry.FormatContent("sample phrase", "示例译文"));
         log.Info("caption.render", "msg=1 source=Chat slot=0 latencyMs=116 overlay=True");
         log.Error("message.failed", new HubException("private response", 429), "msg=10 source=Chat scan=5 stage=translation totalMs=123");
         panel.Refresh();
@@ -1426,6 +1431,13 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Contains($"run={writer.Run} session=2 event=message.ready", copy);
         Assert.True(copy.IndexOf("message.ready", StringComparison.Ordinal) < copy.IndexOf("caption.render", StringComparison.Ordinal));
         Assert.DoesNotContain("msg=10", copy);
+        Assert.True(panel.MetadataOnly.IsChecked);
+        Assert.DoesNotContain("sample phrase", copy);
+        Assert.DoesNotContain("示例译文", copy);
+        panel.MetadataOnly.IsChecked = false;
+        Assert.Contains("sample phrase", panel.CopyText());
+        Assert.Contains("示例译文", panel.CopyText());
+        panel.MetadataOnly.IsChecked = true;
         panel.Issues.IsChecked = true;
         panel.Issues.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
         Assert.Empty(panel.Events.Items);
@@ -1445,6 +1457,46 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.StartsWith("log.marker", ((LogEntry)panel.Events.Items[0]).Code);
         Assert.Contains("event=log.marker number=1", panel.CopyText());
     }
+
+    [Fact]
+    public Task ExportSelectorsOnlyOfferOrderedMarkersFromOneSession() => ui.RunAsync(_ =>
+    {
+        var folder = Directory.CreateTempSubdirectory("WayuTests-");
+        try
+        {
+            using var writer = new LogWriter(folder.FullName);
+            var panel = new LogPanel();
+            panel.Attach(writer, _ => { }, Assert.Fail);
+            writer.NewSession();
+            writer.Mark();
+            writer.NewSession();
+            writer.Mark();
+            panel.Export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(Visibility.Visible, panel.RangeHint.Visibility);
+            Assert.False(panel.SaveRange.IsEnabled);
+            panel.Mark.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(panel.SaveRange.IsEnabled);
+            Assert.Equal(2, Assert.IsType<LogMarker>(panel.FromMarker.SelectedItem).Number);
+            Assert.Equal(3, Assert.IsType<LogMarker>(panel.ToMarker.SelectedItem).Number);
+            writer.NewSession();
+            writer.Mark();
+            panel.Mark.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(4, Assert.IsType<LogMarker>(panel.FromMarker.SelectedItem).Number);
+            panel.FromMarker.SelectedIndex = 0;
+            Assert.Equal(3, Assert.Single(panel.ToMarker.Items.Cast<LogMarker>()).Number);
+            panel.Refresh();
+            RenderPanel(panel, 704, 380, "LogRange");
+            Assert.True(panel.Events.ActualHeight >= 120);
+            Assert.True(panel.FromMarker.ActualWidth >= 170 && panel.ToMarker.ActualWidth >= 170);
+            panel.Export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(Visibility.Collapsed, panel.RangePanel.Visibility);
+        }
+        finally
+        {
+            foreach (var file in folder.GetFiles()) file.Delete();
+            folder.Delete();
+        }
+    }, 10);
 
     static void CheckRecordingPlacement(MainWindow window, Overlay overlay, ReplyPhase phase)
     {
@@ -2021,7 +2073,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         for (int id = 2; id <= 10; id++)
             window.DisplayMessage(new(id, id, id % 2 == 0 || id % 3 == 0 ? Source.Chat : Source.Voice,
                 id % 3 == 0 ? "我" : "队友", "wait", $"等一下 {id}")
-                { Channel = id == 4 ? "全體" : "队伍" });
+                { Channel = id is 3 or 4 ? "全體" : "队伍" });
         overlay.UpdateLayout();
         Count(3);
         overlay.Top = SystemParameters.WorkArea.Bottom - overlay.ActualHeight - 40;
@@ -2049,8 +2101,9 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         {
             var history = CaptionLines(shown);
             Assert.Equal(8, history.Length);
-            Assert.Equal(new[] { "我", "全体玩家", "队伍" }, history.Take(3)
+            Assert.Equal(new[] { "我·全体", "全体玩家", "队伍", "我" }, history.Take(4)
                 .Select(row => Assert.Single(row.Children.OfType<TextBlock>()).Text));
+            Assert.Equal(Color.FromRgb(0xEA,0xEE,0xB2), Ink(Assert.Single(history[0].Children.OfType<TextBlock>())));
             Assert.Equal(Color.FromRgb(0xF0,0x5C,0x57), Ink(Assert.Single(history[1].Children.OfType<TextBlock>())));
             Assert.All(history.Take(7), row => Assert.Single(((StackPanel)row.Children[^1]).Children));
         }
@@ -2341,9 +2394,10 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         var previewText = Assert.IsType<DockPanel>(window.Preview.Child);
         var background = overlay.Board.Background;
         overlay.Lock(false);
-        var author = new ChatAuthor("Player");
+        var author = new ChatAuthor("Player") { Id = 1, CurrentRoute = new("所有玩家", false) };
         var first = new Message(1, 10, Source.Chat, "Player", "wait", "等等") { Channel = "所有玩家", Author = author };
         Assert.Equal(0, window.DisplayMessage(first));
+        author.Revision = first with { Original = "wall", Translation = "冰墙" };
         foreach (var name in new[] { "我", "Player" })
         {
             author.Name = name;
@@ -2351,8 +2405,21 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             foreach (var panel in new[] { text, previewText })
             {
                 var line = Assert.Single(CaptionLines(panel));
-                Assert.Equal(name == "我" ? "我" : "全体玩家", Assert.Single(line.Children.OfType<TextBlock>()).Text);
+                var label = Assert.Single(line.Children.OfType<TextBlock>());
+                Assert.Equal(name == "我" ? "我·全体" : "全体玩家", label.Text);
+                Assert.Equal(name == "我" ? Color.FromRgb(0xEA,0xEE,0xB2) : Color.FromRgb(0xF0,0x5C,0x57), Ink(label));
+                var pair = Assert.IsType<StackPanel>(line.Children[^1]);
+                Assert.Equal(new[] { "冰墙", "wall" }, pair.Children.OfType<TextBlock>().Select(t => t.Text));
             }
+        }
+        author.CurrentRoute = new("队伍", true);
+        window.RefreshChatAuthor(author);
+        foreach (var panel in new[] { text, previewText })
+        {
+            var line = Assert.Single(CaptionLines(panel));
+            var label = Assert.Single(line.Children.OfType<TextBlock>());
+            Assert.Equal("队伍", label.Text);
+            Assert.Equal(Color.FromRgb(0x9A,0xC6,0xDA), Ink(label));
         }
         first = first with { Author = null };
         overlay.UpdateLayout();
@@ -2477,25 +2544,28 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             var others = new Message(1, 1, Source.Chat, "Other", "???", "???")
                 { Channel = channel, OriginalOnly = true };
             var self = new Message(2, 2, Source.Chat, "我", "???", "???")
-                { Channel = channel, OriginalOnly = true };
+                { Channel = channel, TeamColor = true, OriginalOnly = true };
             var teammate = new Message(3, 3, Source.Chat, "Third", "wait", "等等")
                 { Channel = "队伍" };
             foreach (double font in new[] { 15d, 24d })
             {
                 Layout([new(others, false), new(self, false), new(teammate, true)], font);
                 var layout = CaptionLines(content);
-                Assert.Equal(new[] { "全体玩家", "我", "队伍" }, layout.Select(line => Label(line).Text));
+                Assert.Equal(new[] { "全体玩家", "我·全体", "队伍" }, layout.Select(line => Label(line).Text));
                 Assert.Equal(new[] { Color.FromRgb(0xF0,0x5C,0x57), Color.FromRgb(0xEA,0xEE,0xB2),
                     Color.FromRgb(0x9A,0xC6,0xDA) }, layout.Select(line => Ink(Label(line))));
                 Assert.Single(Body(layout[0]));
                 Assert.Single(Body(layout[1]));
                 Assert.All(layout.SelectMany(Body), text => Assert.Equal(Colors.White, Ink(text)));
-                var front = Label(layout[0]);
-                var width = new TextBlock { Text = front.Text, FontFamily = front.FontFamily, FontWeight = front.FontWeight,
-                    FontSize = front.FontSize };
-                width.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                Assert.True(width.DesiredSize.Width <= front.ActualWidth + 1);
-                Assert.True(front.ActualWidth <= Body(layout[0])[0].TranslatePoint(new Point(), layout[0]).X);
+                foreach (var line in layout.Take(2))
+                {
+                    var front = Label(line);
+                    var width = new TextBlock { Text = front.Text, FontFamily = front.FontFamily, FontWeight = front.FontWeight,
+                        FontSize = front.FontSize, Language = front.Language };
+                    width.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    Assert.True(width.DesiredSize.Width <= front.ActualWidth + 1);
+                    Assert.True(front.ActualWidth <= Body(line)[0].TranslatePoint(new Point(), line).X);
+                }
             }
         }
         var allyAll = new Message(1, 1, Source.Chat, "菲德", "G", "G")

@@ -42,7 +42,7 @@ public partial class VoiceTests
     {
         var plan = new TranslationPlan(new Options { JapanMode = true });
         const string line = "ジェット one HP";
-        var domain = plan.Compose(line, Source.Voice, qwen: true);
+        var domain = plan.Compose(line, Source.Voice, TranslationFormat.QwenMt);
         var plain = plan.Compose(line, Source.Voice);
         Assert.Equal(plan.Instruction(Source.Voice), domain.Prompt);
         Assert.True(domain.Prompt.All(char.IsAscii));

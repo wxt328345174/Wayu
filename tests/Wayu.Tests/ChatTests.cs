@@ -184,7 +184,7 @@ public class ChatTests
     }
 
     [Fact]
-    public async Task ColoredSelfDeduplicatesAcrossChannelsWhileTranslationIsPending()
+    public async Task ColoredSelfDeduplicatesWithinOneChannelWhileTranslationIsPending()
     {
         using var handler = new DeferredChat();
         using var http = new HttpClient(handler);
@@ -201,13 +201,13 @@ public class ChatTests
         try
         {
             var corrected = Assert.Single(ChatParser.Parse(new OcrRow[] {
-                new("(全體) 找: " + body, Ink: new(ChatHeader.Team, Self: true))
+                new("(隊伍) 找: " + body, Ink: new(ChatHeader.Team, Self: true))
             }));
             Assert.Equal("找", corrected.Speaker);
-            Assert.Equal("全體", corrected.Channel);
+            Assert.Equal("隊伍", corrected.Channel);
             Assert.True(corrected.IsSelf(null));
             Scan(10, new OcrRow("", Ink: new(ChatHeader.Broadcast)));
-            Scan(20, new OcrRow("(全體) 找: " + body, Ink: new(ChatHeader.Team, Self: true)));
+            Scan(20, new OcrRow("(隊伍) 找: " + body, Ink: new(ChatHeader.Team, Self: true)));
             Scan(30, new OcrRow("(队伍) 我: " + body, Ink: new(ChatHeader.Team)));
             Assert.Equal(1, session.ChatRows);
             Assert.Equal(1, session.Translator.Stats.Calls);
@@ -219,6 +219,88 @@ public class ChatTests
             Assert.Equal("队伍", displayed.Channel);
         }
         finally { handler.Complete.TrySetResult(); }
+    }
+
+    [Theory]
+    [InlineData("队伍", "我", "全體", "我")]
+    [InlineData("所有玩家", "Nova#A", "隊伍", "我（角色甲）")]
+    [InlineData("隊伍", "我", "全体玩家", "找")]
+    public async Task RapidSelfRepostAcrossChannelsSharesOnlyTheInFlightTranslation(
+        string firstChannel, string firstSpeaker, string nextChannel, string nextSpeaker)
+    {
+        using var handler = new DeferredChat();
+        using var http = new HttpClient(handler);
+        var ready = new TaskCompletionSource<Message[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeline = new Timeline();
+        void Display(Message message)
+        {
+            lock (timeline)
+            {
+                var visible = timeline.Add(message);
+                if (visible.Length == 2) ready.TrySetResult(visible.Select(row => row.Message).ToArray());
+            }
+        }
+        var session = new LiveSession(new() { ChatNickname = "Nova#A" }, new("test", client: http),
+            Display, _ => { }, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        LiveSession.PendingChat? pending = null;
+        void Scan(long at, params OcrRow[] rows) => session.ProcessChatScan(tracker, ref pending,
+            new(rows, rows.Length, 0, rows.Length, 0, 0), ChatParser.Parse(rows), at, changed: true);
+        var first = new OcrRow($"({firstChannel}) {firstSpeaker}: older");
+        var next = new OcrRow($"({nextChannel}) {nextSpeaker}: older",
+            Ink: nextSpeaker == "找" ? new(ChatHeader.Team, Self: true) : default);
+        Scan(10, first);
+        Assert.Equal(0, session.ChatRows);
+        try
+        {
+            Scan(230, first, next);
+            Assert.Equal(1, session.ChatRows);
+            await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Scan(450, first, next);
+            Scan(670, first, next);
+            Scan(890, next);
+            Assert.Equal(2, session.ChatRows);
+            Assert.Equal(2, tracker.Count);
+            Assert.Equal(1, session.Translator.Stats.Calls);
+        }
+        finally { handler.Complete.TrySetResult(); }
+        var messages = await ready.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(new[] { firstChannel, nextChannel }, messages.Select(m => m.Channel));
+        Assert.Equal(new long[] { 10, 230 }, messages.Select(m => m.At));
+        Assert.NotEqual(messages[0].Id, messages[1].Id);
+        Assert.NotSame(messages[0].Author, messages[1].Author);
+        Assert.All(messages, m =>
+        {
+            Assert.True(m.FromSelf);
+            Assert.Equal("older", m.Original);
+            Assert.Equal(OfflineChatStub.Translation, m.Translation);
+        });
+    }
+
+    [Fact]
+    public void InitialCrossChannelSelfHistoryRegistersBothRowsButOnlyDisplaysTheTail()
+    {
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        var session = new LiveSession(new(), api.Services, shown.Add, _ => { }, Assert.Fail, default);
+        var tracker = new ChatTracker();
+        LiveSession.PendingChat? pending = null;
+        void Scan(params OcrRow[] rows) => session.ProcessChatScan(tracker, ref pending,
+            new(rows, rows.Length, 0, rows.Length, 0, 0), ChatParser.Parse(rows), session.Scans * 220L, true);
+        var team = new OcrRow("(隊伍) 我: 收到");
+        var all = new OcrRow("(所有玩家) 我: 收到");
+        Scan(team, all);
+        Assert.Empty(shown);
+        Scan(team, all);
+        Scan(team);
+        Scan(team, all);
+        Assert.Equal(2, tracker.Count);
+        var tail = Assert.Single(shown);
+        Assert.True(tail.FromSelf);
+        Assert.Equal("所有玩家", tail.Channel);
+        Assert.True(tail.OriginalOnly);
+        Assert.Empty(api.Prompts);
     }
 
     [Fact]
@@ -343,9 +425,10 @@ public class ChatTests
         session.AcceptScan(tracker, 2, ChatParser.Parse([chinese, mine]), 20);
         session.AcceptScan(tracker, 2, ChatParser.Parse([chinese, mine]), 30);
 
-        Assert.Equal(nickname == "Nova" ? new[] { true, true } : new[] { false, true, true }, messages.Select(m => m.FromSelf));
-        Assert.Equal(nickname == "Nova" ? new long[] { 10, 10 } : new long[] { 10, 10, 10 }, messages.Select(m => m.At));
-        Assert.Equal(nickname == "Nova" ? new[] { "wait", "对面在绕后" } : new[] { "wait", "wait", "对面在绕后" }, messages.Select(m => m.Original));
+        Assert.Equal(new[] { nickname == "Nova", true, true }, messages.Select(m => m.FromSelf));
+        Assert.Equal(new[] { "密語", "隊伍", "隊伍" }, messages.Select(m => m.Channel));
+        Assert.Equal(new long[] { 10, 10, 10 }, messages.Select(m => m.At));
+        Assert.Equal(new[] { "wait", "wait", "对面在绕后" }, messages.Select(m => m.Original));
         Assert.Equal(1, session.Translator.Stats.Calls);
     }
 
@@ -388,9 +471,12 @@ public class ChatTests
         Assert.NotEqual("我", first.Speaker);
         Assert.Single(api.Prompts);
         Scan(660, "(队伍) 我 （角色甲）: wait", "(队伍) Sage: go B", "(廣播) note");
-        Scan(880, "(全體) Ｎｏｖａ#AB12（角色甲）: wait"); // Previously stored as the neighbor, not the tail.
-        Scan(1100, "(隊伍) Sage: go B");
+        Scan(770, "(隊伍) Ｎｏｖａ#AB12（角色甲）: wait");
         Assert.Equal(new[] {"wait","go B"}, messages.Select(m => m.Original));
+        Scan(880, "(全體) Ｎｏｖａ#AB12（角色甲）: wait");
+        Scan(1100, "(隊伍) Sage: go B");
+        Assert.Equal(new[] {"wait","go B","wait"}, messages.Select(m => m.Original));
+        Assert.Equal(new[] {true,false,true}, messages.Select(m => m.FromSelf));
         Assert.Equal(2, api.Prompts.Count);
     }
 
@@ -424,6 +510,7 @@ public class ChatTests
         void Scan(long at, params string[] raw) => session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw), at);
         Scan(0, "(密語) NOVA: Nova, wait");
         Assert.Single(messages);
+        Scan(100, "(密语) 我: Nova, wait");
         Scan(220, "(隊伍) 我: Nova, wait");
         Scan(330, "(全體玩家) Nova（角色甲）: Nova, wait");
         Scan(440, "(队伍) Other: Nova, wait");
@@ -431,9 +518,9 @@ public class ChatTests
         Scan(550, "(所有玩家) Other: Nova, wait");
         Scan(600, "(全體) Other: Nova, wait");
         Scan(660, "(All) Other: Nova, wait");
-        Assert.Equal(new[] {true,false,false,false,false}, messages.Select(m => m.FromSelf));
-        Assert.Equal(new[] {"密語","队伍","隊伍","所有玩家","ALL"}, messages.Select(m => m.Channel));
-        Assert.Equal(new long[] {0,440,490,550,660}, messages.Select(m => m.At));
+        Assert.Equal(new[] {true,true,true,false,false,false,false}, messages.Select(m => m.FromSelf));
+        Assert.Equal(new[] {"密語","隊伍","全體玩家","队伍","隊伍","所有玩家","ALL"}, messages.Select(m => m.Channel));
+        Assert.Equal(new long[] {0,220,330,440,490,550,660}, messages.Select(m => m.At));
         var prompt = Assert.Single(api.Prompts);
         Assert.Equal(new TranslationPlan().Compose("Nova, wait", Source.Chat).Prompt, prompt);
         Assert.EndsWith("\nNova, wait", prompt);
@@ -468,10 +555,12 @@ public class ChatTests
 
     sealed class DeferredChat : HttpMessageHandler
     {
+        internal int Calls;
         internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Complete { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            Interlocked.Increment(ref Calls);
             if ((await request.Content!.ReadAsStringAsync(token)).Contains("older",StringComparison.Ordinal))
             {
                 Started.TrySetResult();

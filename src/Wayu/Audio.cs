@@ -513,6 +513,13 @@ internal sealed class MicrophoneKeys(Options config, Func<int, bool> held, SideB
 {
     bool armed, first = true, polling;
     SideButtonState.Press? press;
+    long endedAt;
+    string? via;
+    internal int Number { get; private set; }
+    internal long PressedAt { get; private set; }
+    internal string EndFields => $" heldMs={(endedAt == 0 ? Environment.TickCount64 : endedAt) - PressedAt}" +
+        (via == null ? "" : $" via={via}");
+
     public Source? Next()
     {
         if (!config.DictationEnabled) return null;
@@ -529,7 +536,11 @@ internal sealed class MicrophoneKeys(Options config, Func<int, bool> held, SideB
         armed = false;
         press = raw;
         polling = polled;
-        log.Info("hotkey.down", $"source=Dictation raw={!polled}");
+        PressedAt = Environment.TickCount64;
+        endedAt = 0;
+        via = null;
+        Number++;
+        log.Info("hotkey.down", $"source=Dictation raw={!polled} press={Number}");
         return Source.Dictation;
     }
 
@@ -538,13 +549,23 @@ internal sealed class MicrophoneKeys(Options config, Func<int, bool> held, SideB
         if (press != null)
         {
             var state = press.Check(Environment.TickCount);
-            if (state != Permit.Capture) return state;
+            if (state != Permit.Capture) return End(state, state == Permit.Released ? "raw" : press.InvalidReason);
         }
         // Once Windows reports a held key, a release wins even if its matching
         // window message is still queued. Never switch to a newer raw press.
         if (held(config.DictationKey)) polling = true;
-        else if (polling || press == null) return Permit.Released;
+        else if (polling || press == null) return End(Permit.Released, "poll");
         return Permit.Capture;
+    }
+
+    Permit End(Permit state, string origin)
+    {
+        if (via == null)
+        {
+            endedAt = Environment.TickCount64;
+            via = origin;
+        }
+        return state;
     }
 }
 
@@ -565,28 +586,44 @@ internal sealed class VoiceGate
     bool closed;
     Permit? endReason;
     long receivedSamples, silentSamples;
-    int packets, segments, gaps, discarded;
+    int packets, segments, gaps, discarded, discardedOnGap, rejectedSegment;
+    readonly long started;
+    bool firstGap;
+    long firstPacketMs;
     static readonly short[] Silence = new short[Utterances.Frame];
 
-    public VoiceGate(IVoiceDetector detector, Action<Clip> emit, Func<Permit> permission, bool onRelease = false)
+    public VoiceGate(IVoiceDetector detector, Action<Clip> emit, Func<Permit> permission, bool onRelease = false,
+        SegmentCounter? counter = null, int press = 0, long? pressedAt = null, bool detailed = false)
     {
         this.permission = permission;
         this.onRelease = onRelease;
+        started = pressedAt ?? opened;
         phrases = new(detector, clip =>
         {
-            if (permission() is not (Permit.Capture or Permit.Released)) { discarded++; return; }
+            if (permission() is not (Permit.Capture or Permit.Released))
+            {
+                rejectedSegment = clip.Segment;
+                discarded++;
+                return;
+            }
             segments++;
             emit(clip);
-        }, onRelease);
+        }, onRelease, counter, press) { Detailed = detailed };
     }
 
     // Snapshot counters under the gate lock. Format and log only on the polling worker.
-    public VoiceStats Stats
+    public VoiceStats Stats => Snapshot.Stats;
+    internal int Gaps => Volatile.Read(ref gaps);
+    internal AudioSnapshot Snapshot => ReadStats(false);
+    internal AudioSnapshot ReadStats(bool finishWindow)
     {
-        get
+        lock (sync)
         {
-            lock (sync) return new(packets, receivedSamples / 16, silentSamples / 16,
-                phrases.VoicedFrames, segments, gaps, discarded, endReason);
+            var snapshot = new AudioSnapshot(new(packets, receivedSamples / 16, silentSamples / 16,
+                phrases.VoicedFrames, segments, gaps, discarded, endReason), firstGap, firstPacketMs, phrases.Levels,
+                discardedOnGap, rejectedSegment, phrases.Window);
+            if (finishWindow) phrases.Window = default;
+            return snapshot;
         }
     }
 
@@ -596,10 +633,16 @@ internal sealed class VoiceGate
         phrases.Discard();
     }
 
-    public bool Poll()
+    public bool Poll(bool? detailed = null)
     {
         lock (sync)
         {
+            if (detailed is bool enabled && enabled != phrases.Detailed)
+            {
+                phrases.Levels.EndRun(false);
+                phrases.Window = default;
+                phrases.Detailed = enabled;
+            }
             if (!Allowed()) return false;
             phrases.CheckPause(Environment.TickCount64);
             return true;
@@ -634,7 +677,7 @@ internal sealed class VoiceGate
         lock (sync)
         {
             if (!Allowed()) return;
-            packets++;
+            if (++packets == 1) firstPacketMs = Environment.TickCount64 - started;
             receivedSamples += data.Length / 2;
             if (onRelease && receivedSamples > Utterances.MaxPressMs * 16)
             {
@@ -644,8 +687,10 @@ internal sealed class VoiceGate
             if ((flags & AudioClientBufferFlags.DataDiscontinuity) != 0)
             {
                 gaps++;
+                if (packets == 1) firstGap = true;
                 // Some devices flag their first packet. A later gap invalidates the whole reply.
                 if (onRelease && packets > 1) { Close(Permit.Gap); return; }
+                if (phrases.HasSpeech) discardedOnGap++;
                 DropBuffer();
                 phrases.Gate(true);
             }
@@ -680,6 +725,8 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
     Func<SideButtonListener?>? listen = null, Action<DictationRequest, ReplyPhase>? phaseChanged = null)
 {
     string Input => microphone ? "microphone" : "cable";
+    readonly SegmentCounter counter = new();
+    string audioStage = "endpoint";
 
     internal static string EndReason(Permit? state) => state switch
     {
@@ -702,16 +749,18 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         {
             var input = keys == null ? Source.Voice : keys.Next();
             if (input == null) { await Task.Delay(10, ct); continue; }
+            string trace = $"input={Input} source={input}" + (keys == null ? "" : $" press={keys.Number}");
+            audioStage = "endpoint";
             try
             {
-                var request = presses?.Begin();
+                var request = presses?.Begin(keys!.Number);
                 bool submitted = false;
                 void Submit(Clip clip)
                 {
                     submitted = true;
                     emit(clip, request);
                 }
-                try { await RecordAsync(ct, keys, request, Submit); }
+                try { await RecordAsync(ct, keys, request, Submit, trace); }
                 finally
                 {
                     // Do not collapse an existing header between consecutive recordings.
@@ -722,18 +771,17 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
             {
-                log.Error("audio.failed", ex, $"input={Input} source={input}");
+                log.Error("audio.failed", ex, $"{trace} audioStage={audioStage}{keys?.EndFields}");
                 warn(microphone ? "麦克风不可用，请检查设备和录音权限。" : "队友声道不可用，请检查 VB-CABLE 和录音权限。");
                 await Task.Delay(3000, ct);
             }
         }
     }
 
-    async Task RecordAsync(CancellationToken ct, MicrophoneKeys? keys, DictationRequest? request, Action<Clip> submit)
+    async Task RecordAsync(CancellationToken ct, MicrophoneKeys? keys, DictationRequest? request, Action<Clip> submit,
+        string trace)
     {
         bool stopped = false;
-        var source = request == null ? Source.Voice : Source.Dictation;
-        string trace = $"input={Input} source={source}";
         Permit Permission() => Volatile.Read(ref stopped) || ct.IsCancellationRequested
             ? Permit.Invalid : keys?.Check() ?? Permit.Capture;
 
@@ -741,7 +789,8 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         {
             var state = Permission();
             if (state == Permit.Capture) return true;
-            log.Info("audio.skipped", $"{trace} reason={EndReason(state)}");
+            string reason = ct.IsCancellationRequested ? "canceled" : EndReason(state);
+            log.Info("audio.skipped", $"{trace} reason={reason} audioStage={audioStage}{keys?.EndFields}");
             return false;
         }
 
@@ -754,26 +803,35 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
             AudioChoice.IsCable(endpoint.DeviceFriendlyName) == microphone) throw new InvalidOperationException();
 
         // Only open the selected endpoint in shared mode.
+        audioStage = "build";
         long started = Environment.TickCount64;
         await using var recorder = await new WasapiRecorderBuilder().WithDevice(endpoint).WithSharedMode().WithBufferLength(30)
             .WithFormat(new WaveFormat(16000, 16, 1)).BuildAsync();
         if (recorder.WaveFormat is not { SampleRate: 16000, BitsPerSample: 16, Channels: 1 })
             throw new NotSupportedException();
         if (!CanStart()) return;
-        var gate = new VoiceGate(detector, submit, Permission, onRelease: request != null);
+        var gate = new VoiceGate(detector, submit, Permission, request != null, counter, request?.Press ?? 0,
+            keys?.PressedAt, log.Detailed);
+        var reports = new AudioReports(log, trace, microphone);
         recorder.RecordingStopped += (_, _) => Volatile.Write(ref stopped, true);
         recorder.DataAvailable += gate.Samples;
         try
         {
+            audioStage = "start";
             recorder.StartRecording();
+            audioStage = "capture";
             log.Info("audio.open", $"{trace} ms={Environment.TickCount64 - started}");
             if (request != null) phaseChanged?.Invoke(request, ReplyPhase.Recording);
-            long nextReport = Environment.TickCount64 + 5000;
-            while (gate.Poll())
+            long nextReport = log.Detailed ? Environment.TickCount64 + 5000 : 0;
+            while (gate.Poll(log.Detailed))
             {
-                if (log.Detailed && Environment.TickCount64 >= nextReport)
+                reports.Poll(gate);
+                if (!log.Detailed) nextReport = 0;
+                else if (nextReport == 0) nextReport = Environment.TickCount64 + 5000;
+                else if (Environment.TickCount64 >= nextReport)
                 {
-                    log.Debug("audio.stats", $"{trace} {gate.Stats.Fields}");
+                    var detail = gate.ReadStats(finishWindow: !microphone);
+                    log.Debug("audio.stats", $"{trace} {detail.Fields(true, !microphone)}{keys?.EndFields}");
                     nextReport = Environment.TickCount64 + 5000;
                 }
                 await Task.Delay(microphone ? 10 : 40, ct);
@@ -784,11 +842,12 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         {
             gate.Discard();
             recorder.DataAvailable -= gate.Samples;
-            var stats = gate.Stats;
+            var snapshot = gate.Snapshot;
+            var stats = snapshot.Stats;
             string reason = ct.IsCancellationRequested ? "canceled" : Volatile.Read(ref stopped) ? "device" :
                 EndReason(stats.End);
             try { if (recorder.CaptureState == CaptureState.Capturing) recorder.StopRecording(); }
-            finally { log.Info("audio.close", $"{trace} reason={reason} {stats.Fields}"); }
+            finally { reports.Close(snapshot, reason, keys?.EndFields); }
             if (request is { Current: true } && stats.Segments == 0)
                 warn(stats.End switch
                 {

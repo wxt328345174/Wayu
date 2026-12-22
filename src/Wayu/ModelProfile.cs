@@ -112,10 +112,10 @@ internal static partial class Providers
 
     public static void ValidateKey(string key)
     {
-        if (key.Length == 0) throw new HubException("请填写此服务的 API 密钥。");
+        if (key.Length == 0) throw new HubException("请填写此服务的 API 密钥。", reason: "missing_key");
         if (key.Length > 1200 || key.Any(c => c is < '!' or > '~') ||
             key.StartsWith("AKID", StringComparison.Ordinal) || IsAllocationKeyId(key))
-            throw new HubException("请填写完整 API 密钥，不能使用 Key ID 或云账号凭据。");
+            throw new HubException("请填写完整 API 密钥，不能使用 Key ID 或云账号凭据。", reason: "invalid_credential");
     }
 }
 
@@ -146,7 +146,7 @@ internal sealed partial record ModelEndpoint(bool Voice, ModelProfile Profile, U
         if (Providers.ContainsKey(Profile.Model, key) || Providers.ContainsKey(Profile.Workspace, key) ||
             key.Length >= 8 && (Request.AbsolutePath.Contains(key, StringComparison.Ordinal) ||
                 Directory?.AbsolutePath.Contains(key, StringComparison.Ordinal) == true))
-            throw new HubException("请只在密钥栏中填写 API 密钥。");
+            throw new HubException("请只在密钥栏中填写 API 密钥。", reason: "invalid_credential");
     }
 
     static readonly Dictionary<string, string> Routes = new()

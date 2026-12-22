@@ -6,9 +6,10 @@ using System.Text.RegularExpressions;
 
 namespace Wayu;
 
-public sealed class HubException(string message, int? status = null) : Exception(message)
+public sealed class HubException(string message, int? status = null, string? reason = null) : Exception(message)
 {
     public int? Status { get; } = status;
+    internal string? Reason { get; } = reason;
 }
 
 // Optional language and context hints passed only on protocols that support them.
@@ -16,7 +17,7 @@ internal sealed record SpeechHints(string? Language = null, string? Context = nu
     IReadOnlyList<string>? Vocabulary = null, string[]? Languages = null);
 
 // A session owns this immutable pair. The speech client is absent in text-only sessions.
-public sealed class ModelServices
+public sealed partial class ModelServices
 {
     internal ModelClient Translation { get; }
     internal ModelClient? Speech { get; }
@@ -33,7 +34,7 @@ public sealed class ModelServices
             new(ModelEndpoint.Resolve(Providers.Tencent.Preset(true), true), key, client)) { }
 }
 
-internal sealed class ModelClient
+internal sealed partial class ModelClient
 {
     readonly ModelEndpoint? endpoint;
     readonly string key;
@@ -68,11 +69,10 @@ internal sealed class ModelClient
     ModelProfile Profile => Target.Profile;
     public bool Voice => voice;
     public bool Configured => endpoint != null && key.Length != 0;
-    internal string DiagnosticModel => endpoint == null ? "none" :
-        Providers.Find(Profile.Provider, voice)?.Models(voice).Contains(Profile.Model) == true
-            ? Profile.Model.Replace(' ', '_') : "custom";
+    internal string DiagnosticModel => SafeModel(endpoint?.Profile, voice);
 
-    async Task<JsonDocument> SendAsync(Uri uri, HttpContent? payload, CancellationToken ct, bool disableDashScopeSse = false)
+    async Task<JsonDocument> SendAsync(Uri uri, HttpContent? payload, CancellationToken ct,
+        ModelRequest? diagnostics, bool disableDashScopeSse = false)
     {
         var active = Target;
         using var request = new HttpRequestMessage(payload == null ? HttpMethod.Get : HttpMethod.Post, uri)
@@ -83,7 +83,28 @@ internal sealed class ModelClient
         active.ValidateCredential(key);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         var transport = client ?? Shared;
-        using var response = await transport.SendAsync(request, ct).ConfigureAwait(false);
+        HttpResponseMessage response;
+        diagnostics?.Start(voice);
+        try { response = await transport.SendAsync(request, ct).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            diagnostics?.Failed(ex, ct);
+            throw;
+        }
+        using var received = response;
+        long elapsed = diagnostics?.ElapsedMs ?? 0;
+        ModelUsage usage = default;
+        try
+        {
+            var data = await ReadResponseAsync(received, payload != null, ct).ConfigureAwait(false);
+            if (diagnostics != null) usage = ModelUsage.Read(data.RootElement);
+            return data;
+        }
+        finally { diagnostics?.Received((int)received.StatusCode, elapsed, usage); }
+    }
+
+    static async Task<JsonDocument> ReadResponseAsync(HttpResponseMessage response, bool hasPayload, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         int code = (int)response.StatusCode;
         if (!response.IsSuccessStatusCode)
@@ -94,15 +115,19 @@ internal sealed class ModelClient
                 404 => "找不到接口或模型，请核对 API 地址和模型名称。",
                 429 => "请求限流或额度不足。",
                 _ => $"服务请求未成功（{code}）。"
-            }, code);
+            }, code, "http_error");
         var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-        if (payload != null && bytes.Length > 256 * 1024) throw new HubException("服务返回的数据过大。");
-        var data = JsonDocument.Parse(bytes);
-        if (data.RootElement.ValueKind != JsonValueKind.Object ||
+        if (hasPayload && bytes.Length > 256 * 1024)
+            throw new HubException("服务返回的数据过大。", reason: "response_too_large");
+        JsonDocument data;
+        try { data = JsonDocument.Parse(bytes); }
+        catch (JsonException) { throw new HubException("返回数据异常，请检查接口协议和模型配置。", reason: "invalid_json"); }
+        bool invalidRoot = data.RootElement.ValueKind != JsonValueKind.Object;
+        if (invalidRoot ||
             data.RootElement.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
         {
             data.Dispose();
-            throw new HubException("请求未完成，请检查接口与模型权限。");
+            throw new HubException("请求未完成，请检查接口与模型权限。", reason: invalidRoot ? "invalid_response" : "provider_error");
         }
         return data;
     }
@@ -134,20 +159,34 @@ internal sealed class ModelClient
                 (calls.ValueKind != JsonValueKind.Array || calls.GetArrayLength() > 0) ||
             message.TryGetProperty("function_call", out var function) && function.ValueKind != JsonValueKind.Null ||
             !string.IsNullOrEmpty(Field(message, "refusal")))
-            throw new HubException("模型未返回完整的文本。");
+            throw new HubException("模型未返回完整的文本。", reason: "incomplete");
         return Field(message, "content");
     }
 
+    // Keep single-message MT templates and unknown endpoints on their existing wire format.
+    TranslationFormat TranslationRequestFormat() => (Profile.Provider, Profile.Model) switch
+    {
+        ("bailian", var model) when model.StartsWith("qwen-mt", StringComparison.OrdinalIgnoreCase) => TranslationFormat.QwenMt,
+        ("deepseek", "deepseek-flash" or "deepseek-v4-pro") when Target.OfficialDeepSeek => TranslationFormat.System,
+        ("tencent", "hy4-flash") when Target.OfficialTencent => TranslationFormat.System,
+        ("bailian", "qwen-flash" or "qwen3.7-flash" or "qwen3.8-flash") or
+        (Providers.SiliconId, Providers.SiliconDeepSeek) => TranslationFormat.System,
+        _ => TranslationFormat.Inline
+    };
+
     public async Task<string> TranslateAsync(string text, CancellationToken ct, bool toEnglish = false,
-        TranslationPlan? plan = null, Source source = Source.Voice, Action<int, int, bool>? prepared = null)
+        TranslationPlan? plan = null, Source source = Source.Voice, Action<int, int, bool>? prepared = null,
+        ModelRequest? diagnostics = null)
     {
         if (Voice) throw new InvalidOperationException();
-        bool qwenMt = Profile.Provider == "bailian" && Profile.Model.StartsWith("qwen-mt", StringComparison.OrdinalIgnoreCase);
+        var format = TranslationRequestFormat();
         plan ??= new();
         if (toEnglish) source = Source.Dictation;
         bool outgoing = source == Source.Dictation;
-        var (prompt, hits) = plan.Compose(text, source, qwenMt);
-        prepared?.Invoke(hits.Count, prompt.Length, qwenMt);
+        var (prompt, hits) = plan.Compose(text, source, format);
+        bool separate = format == TranslationFormat.System;
+        bool qwenMt = format == TranslationFormat.QwenMt;
+        prepared?.Invoke(hits.Count, prompt.Length + (separate ? text.Length : 0), qwenMt);
         Dictionary<string, object> body;
         if (qwenMt)
         {
@@ -170,7 +209,10 @@ internal sealed class ModelClient
         {
             body = new Dictionary<string, object>
             {
-                ["model"] = Profile.Model, ["messages"] = new[] { new { role = "user", content = prompt } }
+                ["model"] = Profile.Model,
+                ["messages"] = separate
+                    ? new[] { new { role = "system", content = prompt }, new { role = "user", content = text } }
+                    : new[] { new { role = "user", content = prompt } }
             };
             if (Profile.Provider == "deepseek" ||
                 Profile.Provider == "tencent" && Profile.Model.StartsWith("hy4", StringComparison.OrdinalIgnoreCase))
@@ -179,16 +221,19 @@ internal sealed class ModelClient
                 Profile.Provider == Providers.SiliconId && Profile.Model == Providers.SiliconDeepSeek)
                 body["enable_thinking"] = false;
         }
-        using var data = await SendAsync(Target.Request, JsonContent.Create(body), ct).ConfigureAwait(false);
-        string? content = ChatText(data.RootElement);
-        if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。");
+        using var data = await SendAsync(Target.Request, JsonContent.Create(body), ct, diagnostics).ConfigureAwait(false);
+        string? content = ResponseText(data.RootElement);
+        if (EchoesKey(content)) throw new HubException("服务返回了敏感信息，已忽略。", reason: "sensitive_echo");
         if (content != null && (EchoesInstruction(content, plan.Instruction(source)) ||
             content.TrimStart().StartsWith("Suggested terms", StringComparison.OrdinalIgnoreCase)))
-            throw new HubException("翻译模型回显了提示词，未使用该结果。");
-        if (string.IsNullOrWhiteSpace(content) || content.Length > 500) throw new HubException("翻译结果为空或过长。");
+            throw new HubException("翻译模型回显了提示词，未使用该结果。", reason: "instruction_echo");
+        if (string.IsNullOrWhiteSpace(content) || content.Length > 500)
+            throw new HubException("翻译结果为空或过长。", reason: content == null ? "missing_text" :
+                string.IsNullOrWhiteSpace(content) ? "empty" : "too_long");
         if (outgoing && (!TranslationPlan.ValidDictation(content, text, plan.Japan, hits) ||
                          !TranslationPlan.ValidDictation(CaptionText.Format(content), text, plan.Japan, hits)))
-            throw new HubException(plan.Japan ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。");
+            throw new HubException(plan.Japan ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。",
+                reason: "invalid_translation");
         return Regex.Replace(content.Trim(), @"\s+", " ");
     }
 
@@ -244,7 +289,7 @@ internal sealed class ModelClient
                 else if (!string.IsNullOrWhiteSpace(hints.Language))
                     parameters["language_hints"] = new[] { hints.Language };
                 if (hints.Vocabulary is { Count: > 0 })
-                    parameters["vocabulary"] = hints.Vocabulary.ToDictionary(word => word, _ => 4);
+                    parameters["vocabulary"] = hints.Vocabulary.ToDictionary(word => word, word => word == "遐思" ? 5 : 4);
             }
             input.Add(new { role = "user", content = new[] { audio } });
             return JsonContent.Create(new { model = Profile.Model, input = new { messages = input }, parameters });
@@ -270,34 +315,46 @@ internal sealed class ModelClient
     static readonly Regex SenseVoiceTags = new(
         @"<\|(?:zh|yue|en|ja|ko|nospeech|NEUTRAL|HAPPY|SAD|ANGRY|FEARFUL|DISGUSTED|SURPRISED|EMO_UNKNOWN|Speech|BGM|Applause|Laughter|Cry|Sneeze|Breath|Cough|Sing|Speech_Noise|GBG|Event_UNK|withitn|woitn)\|>",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    public async Task<string> RecognizeAsync(byte[] wav, CancellationToken ct, SpeechHints? hints = null)
+    string? ResponseText(JsonElement root)
+    {
+        try
+        {
+            if (!Voice) return ChatText(root);
+            if (Profile.Protocol == "hy")
+            {
+                static bool Completed(JsonElement obj) =>
+                    !obj.TryGetProperty("status", out var status) || status.ValueEquals("completed");
+                if (!root.TryGetProperty("output", out var output) || !Completed(root) || !Completed(output))
+                    throw new HubException("语音转写未完成，请检查模型权限。", reason: "incomplete");
+                return Field(output, "text");
+            }
+            if (Profile.Protocol is "deepseek-asr" or Providers.SiliconAsrProtocol) return Field(root, "text");
+            return Target.IsBailianAudioAsr ? BailianAudioText(root) : ChatText(root);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or IndexOutOfRangeException)
+        {
+            throw new HubException("返回数据异常，请检查接口协议和模型配置。", reason: "invalid_response");
+        }
+    }
+
+    public async Task<string> RecognizeAsync(byte[] wav, CancellationToken ct, SpeechHints? hints = null,
+        ModelRequest? diagnostics = null)
     {
         if (!Voice) throw new InvalidOperationException();
-        bool bailianAudio = Target.IsBailianAudioAsr;
-        using var data = await SendAsync(Target.EffectiveRequest, AudioPayload(wav, hints), ct, disableDashScopeSse: bailianAudio).ConfigureAwait(false);
-        var root = data.RootElement;
-        string? text;
-        if (Profile.Protocol == "hy")
-        {
-            static bool Completed(JsonElement obj) =>
-                !obj.TryGetProperty("status", out var status) || status.ValueEquals("completed");
-            if (!root.TryGetProperty("output", out var output) || !Completed(root) || !Completed(output))
-                throw new HubException("语音转写未完成，请检查模型权限。");
-            text = Field(output, "text");
-        }
-        else if (Profile.Protocol is "deepseek-asr" or Providers.SiliconAsrProtocol) text = Field(root, "text");
-        else text = bailianAudio ? BailianAudioText(root) : ChatText(root);
-        if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。");
-        if (text == null) throw new HubException("未收到转写文本，请检查接口协议。");
+        using var data = await SendAsync(Target.EffectiveRequest, AudioPayload(wav, hints), ct, diagnostics,
+            disableDashScopeSse: Target.IsBailianAudioAsr).ConfigureAwait(false);
+        string? text = ResponseText(data.RootElement);
+        if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。", reason: "sensitive_echo");
+        if (text == null) throw new HubException("未收到转写文本，请检查接口协议。", reason: "missing_text");
         if (Profile.Provider == Providers.SiliconId && Profile.Model == Providers.SiliconSenseVoice)
         {
             text = SenseVoiceTags.Replace(text, "");
-            if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。");
+            if (EchoesKey(text)) throw new HubException("服务返回了敏感信息，已忽略。", reason: "sensitive_echo");
         }
         if (UsesSpeechHints && (EchoesInstruction(text, hints?.Context) ||
             hints?.Vocabulary is { Count: >= 8 } words && text.Length >= 16 &&
             CaptionText.MatchKey(text).Contains(string.Join(" ", words.Take(8).Select(CaptionText.MatchKey)), StringComparison.OrdinalIgnoreCase)))
-            throw new HubException("识别服务回显了提示词或热词，已忽略。");
+            throw new HubException("识别服务回显了提示词或热词，已忽略。", reason: "instruction_echo");
         return text.Trim();
     }
 

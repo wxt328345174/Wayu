@@ -3,6 +3,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $root
 try {
+    # The public source snapshot builds independently from the reviewed TSV.
+    $maintainer = Test-Path -LiteralPath (Join-Path $root 'public') -PathType Container
+    if ($maintainer) {
+        . "$PSScriptRoot\PublicGuard.ps1"
+        Assert-WayuReleaseLanguage -Source $root
+    }
     & "$PSScriptRoot\Get-Models.ps1"
     dotnet restore Wayu.slnx --locked-mode
     if ($LASTEXITCODE) { throw 'Package restore failed.' }
@@ -21,6 +27,9 @@ try {
     dotnet publish src\Wayu\Wayu.csproj --no-build --no-restore -c Release --self-contained false -p:CopyOutputSymbolsToPublishDirectory=false -o $staging
     if ($LASTEXITCODE) { throw 'Publish failed.' }
     & "$PSScriptRoot\Assert-WayuManifest.ps1" -Path "$staging\Wayu.exe" -ExpectedVersion $version
+    if ($maintainer) {
+        Assert-WayuEmbeddedLanguage ([IO.File]::ReadAllBytes((Join-Path $staging 'Wayu.dll'))) $root
+    }
     foreach ($name in 'Wayu.exe','Wayu.dll') {
         $file = Get-Item -LiteralPath (Join-Path $staging $name)
         if ($file.VersionInfo.FileVersion -cne "$version.0" -or $file.VersionInfo.ProductVersion.Split('+')[0] -cne $version) {

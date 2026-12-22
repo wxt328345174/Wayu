@@ -29,7 +29,7 @@ public sealed class DiagnosticTests : IDisposable
         }
         Assert.Equal("leave this alone", File.ReadAllText(other));
         var files = folder.GetFiles("wayu*.log");
-        Assert.Equal(5, files.Length);
+        Assert.Equal(6, files.Length);
         Assert.All(files, f => Assert.InRange(f.Length, 1, 360));
         Assert.Contains("number=79", File.ReadAllText(Latest));
         Assert.DoesNotContain(files, f => File.ReadAllText(f.FullName).Contains("number=0\n"));
@@ -183,7 +183,7 @@ public sealed class DiagnosticTests : IDisposable
     {
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         var log = writer.NewSession();
-        log.Info("app.start", $"version={App.DisplayVersion} osBuild=26100");
+        log.Info("app.start", $"version={App.DisplayVersion} osBuild=26100 build={App.BuildId}");
         log.Info("session.loaded", "ocr=True vad=False ms=92");
         log.Info("capture.geometry", "screen=2560x1440 calibrated=0x0 chat=16,1104,633,324");
         log.Info("calibration.applied", "screen=1280x720 box=8,552,316,162");
@@ -234,7 +234,94 @@ public sealed class DiagnosticTests : IDisposable
         var events = writer.Recent().Where(e => e.Session == log.Session).ToArray();
         Assert.Equal(new[] { "hotkey.blocked", "hotkey.down" }, events.Select(e => e.Code));
         Assert.Equal(new[] { "source=Dictation reason=held",
-            "source=Dictation raw=True" }, events.Select(e => e.Fields));
+            "source=Dictation raw=True press=1" }, events.Select(e => e.Fields));
+    }
+
+    [Fact]
+    public void SameTextOnTwoChannelsHasTwoConfirmationsAndOneTranslation()
+    {
+        using var writer = new LogWriter(folder.FullName) { Detailed = true };
+        using var api = new OfflineChatStub();
+        var session = new LiveSession(new() { ChatNickname = "PrivatePlayer" }, api.Services, _ => {}, _ => {}, Assert.Fail, default)
+            { Log = writer.NewSession() };
+        var tracker = new ChatTracker();
+        LiveSession.PendingChat? pending = null;
+        var team = new ChatLine("隊伍", "我", "wait");
+        var all = new ChatLine("全體玩家", "PrivatePlayer", "wait");
+        void Frame(OcrReview review, params ChatLine[] rows) =>
+            session.ProcessChatScan(tracker, ref pending,
+                new([], rows.Length, 0, rows.Length + (review == OcrReview.None ? 0 : 1), 0, 0, review),
+                rows, session.Scans * 220L, true);
+        Frame(OcrReview.Body, team);
+        Frame(OcrReview.Kept, team, all);
+        Frame(OcrReview.None, team, all);
+        Frame(OcrReview.Failed, team, all);
+        Frame(OcrReview.Author, team, all);
+        session.LogStop();
+        var events = writer.Recent();
+        Assert.Equal(5, events.Count(e => e.Code == "ocr.scan"));
+        foreach (string review in new[] { "Body", "Author", "Kept", "Failed" })
+            Assert.Single(events, e => e.Code == "ocr.scan" && e.Matches($"review={review}"));
+        var confirmations = events.Where(e => e.Code == "ocr.confirm").ToArray();
+        Assert.Equal(2, confirmations.Length);
+        Assert.True(confirmations[0].Matches("confirm=append") && confirmations[0].Matches("scan=1") &&
+            confirmations[0].Matches("confirmedBy=2") && confirmations[0].Matches("ageMs=220"));
+        Assert.True(confirmations[1].Matches("confirm=repeat") && confirmations[1].Matches("pendingScan=2") &&
+            confirmations[1].Matches("scan=3") && !confirmations[1].Fields.Contains("registered="));
+        var chats = events.Where(e => e.Code == "chat.accepted").ToArray();
+        Assert.Equal(2, chats.Length);
+        Assert.True(chats[0].Matches("channel=team") && chats[0].Matches("identity=Label") && chats[0].Matches("msg=1"));
+        Assert.True(chats[1].Matches("channel=all") && chats[1].Matches("identity=Nickname") && chats[1].Matches("msg=2"));
+        Assert.All(chats, e => Assert.True(e.Matches("self=True")));
+        Assert.Single(events, e => e.Code == "translation.start");
+        Assert.Single(events, e => e.Code == "translation.cache" && e.Matches("msg=2"));
+        Assert.Single(api.Prompts);
+        Assert.DoesNotContain(events, e => e.Code == "log.invalid" || e.ToString().Contains("PrivatePlayer"));
+    }
+
+    [Fact]
+    public void CommittedCorrectionsTraceOneMessageWithoutCandidateOrNicknameMetadata()
+    {
+        using var writer = new LogWriter(folder.FullName);
+        using var api = new OfflineChatStub();
+        var session = new LiveSession(new(), api.Services, _ => {}, _ => {}, Assert.Fail, default)
+            { Log = writer.NewSession() };
+        var tracker = new ChatTracker();
+        var anchor = new ChatLine("队伍", "AnchorPlayer", "hidden history");
+        var weak = new ChatLine("队伍", "PrivatePlayer", "hell0")
+            { Evidence = new([.99f, .99f, .99f, .99f, .45f], [], false) { SpeakerSample = 1 } };
+        var all = weak with { Channel = "全体", Evidence = weak.Evidence! with { ExplicitChannel = true } };
+        var mine = all with { ColorSelf = true };
+        var clear = mine with { Body = "hello", Evidence = new([.99f, .99f, .99f, .99f, .99f], []) { SpeakerSample = 2 } };
+        foreach (var line in new[] { weak, all, mine, clear, clear })
+            session.AcceptScan(tracker, 2, [anchor, line], session.Scans * 220L);
+        session.AcceptScan(tracker, 1, [new("UnknownPrivateChannel", "PrivatePlayer", "收到")], 1200);
+        var events = writer.Recent();
+        Assert.Contains(events, e => e.Code == "chat.accepted" && e.Matches("explicit=False") && e.Matches("channel=team"));
+        Assert.Contains(events, e => e.Code == "chat.accepted" && e.Matches("channel=other"));
+        var changes = events.Where(e => e.Code == "chat.corrected").ToArray();
+        Assert.Equal(3, changes.Length);
+        Assert.All(changes, e => Assert.True(e.Matches("msg=1") && e.Content.Length == 0));
+        Assert.True(changes[0].Matches("change=channel") && changes[0].Matches("oldChannel=team") && changes[0].Matches("channel=all"));
+        Assert.True(changes[1].Matches("change=identity") && changes[1].Matches("oldSelf=False") &&
+            changes[1].Matches("self=True") && changes[1].Matches("identity=Color"));
+        Assert.True(changes[2].Matches("change=body") && changes[2].Matches("scan=4"));
+        Assert.Single(events, e => e.Code == "caption.corrected" && e.Matches("msg=1"));
+        Assert.DoesNotContain(events, e => e.Code == "log.invalid" || e.ToString().Contains("Private") ||
+            e.ToString().Contains("hidden history") || e.ToString().Contains("AnchorPlayer"));
+    }
+
+    [Fact]
+    public void DiagnosticLabelsRejectRawOrMalformedValues()
+    {
+        foreach (string fields in new[] { "identity=PrivatePlayer", "channel=PrivatePlayer", "oldChannel=PrivatePlayer",
+            "review=secret", "change=candidate", "confirm=unknown", "tail=secret", "build=bad", "oldSelf=yes",
+            "chatCloud=-1", "correctionLimit=private", "cached=1.2", "joined=-5", "pendingScan=-7" })
+        {
+            var entry = LogEntry.Create("test", 1, "INFO", "chat.corrected", fields);
+            Assert.Equal("log.invalid", entry.Code);
+            Assert.Equal("reason=metadata", entry.Fields);
+        }
     }
 
     [Fact]
@@ -450,6 +537,61 @@ public sealed class DiagnosticTests : IDisposable
     }
 
     [Fact]
+    public void ChatRepairHasOneMessageIdAndNeverLogsDraftsOrNicknames()
+    {
+        using var writer = new LogWriter(folder.FullName) { Detailed = true };
+        using var api = new OfflineChatStub();
+        var shown = new List<Message>();
+        var session = new LiveSession(new(), api.Services, shown.Add, _ => { }, Assert.Fail, default)
+            { Log = writer.NewSession() };
+        var tracker = new ChatTracker();
+        void Scan(string text, long sample)
+        {
+            string row = "(队伍) PrivateSpeaker: " + text;
+            var scores = Enumerable.Repeat(.99f, row.Length).ToArray();
+            if (text.EndsWith('0')) scores[^1] = .45f;
+            var parsed = ChatParser.Parse(new OcrRow[] { new("队伍：hidden draft"),
+                new("(广播) hidden broadcast"), new(row, Scores: scores, Sample: sample) });
+            session.AcceptScan(tracker, 3, parsed, sample * 220);
+        }
+        Scan("hell0", 1);
+        Scan("hello", 2);
+        Scan("hello", 3);
+        var entries = writer.Recent();
+        Assert.Single(shown);
+        Assert.Single(entries, e => e.Code == "message.ready");
+        Assert.Single(entries, e => e.Code == "caption.corrected" && e.Matches("msg=1") &&
+            e.Matches("revision=1") && e.Matches("route=cloud") && e.Content.Contains("original=\"hello\""));
+        Assert.Contains(entries, e => e.Code == "ocr.scan" && e.Matches("bodyMin=450") && e.Matches("speakerMin=990"));
+        Assert.Contains(entries, e => e.Code == "chat.corrected" && e.Matches("bodyMin=990"));
+        Assert.DoesNotContain(entries, e => e.Code == "log.invalid" || e.ToString().Contains("PrivateSpeaker") ||
+            e.ToString().Contains("hidden"));
+        Assert.Equal(2, api.Prompts.Count);
+        Assert.All(api.Prompts, p => { Assert.DoesNotContain("PrivateSpeaker", p); Assert.DoesNotContain("hidden draft", p); });
+    }
+
+    [Fact]
+    public async Task SharedRequestLogsOneSubmissionAndCancelsBothMessages()
+    {
+        using var writer = new LogWriter(folder.FullName);
+        using var stop = new CancellationTokenSource();
+        using var http = new HttpClient(new Slow());
+        var tx = new Translator(new("private", client: http), _ => Assert.Fail(), Assert.Fail, stop.Token)
+            { Log = writer.NewSession() };
+        var team = tx.ChatAsync(new("队伍", "我", "wait here"), 10);
+        var all = tx.ChatAsync(new("全体", "我", "WAIT HERE"), 20);
+        stop.Cancel();
+        await Task.WhenAll(team, all).WaitAsync(TimeSpan.FromSeconds(3));
+        var entries = writer.Recent();
+        Assert.Single(entries, e => e.Code == "translation.start");
+        Assert.Single(entries, e => e.Code == "translation.request");
+        Assert.Equal(2, entries.Count(e => e.Code == "message.canceled"));
+        Assert.DoesNotContain(entries, e => e.Level == "ERROR" || e.Code == "log.invalid");
+        Assert.Equal(1, tx.Stats.Calls);
+        Assert.Contains("canceled=2 pending=0", tx.Summary);
+    }
+
+    [Fact]
     public async Task SessionSummarySeparatesQueueOverflowFromCancellation()
     {
         using var writer = new LogWriter(folder.FullName);
@@ -458,7 +600,7 @@ public sealed class DiagnosticTests : IDisposable
         var session = new LiveSession(new(), new("private", client: http), _ => Assert.Fail(), _ => { }, _ => { }, stop.Token)
             { Log = writer.NewSession() };
         var tasks = Enumerable.Range(1, 17).Select(i =>
-            session.Translator.ChatAsync(new("Team", "private", "please wait a minute"), i)).ToArray();
+            session.Translator.ChatAsync(new("Team", "private", $"please wait a minute {i}"), i)).ToArray();
         Assert.Contains("overflow=1 canceled=0 pending=16", session.Translator.Summary);
         stop.Cancel();
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(3));

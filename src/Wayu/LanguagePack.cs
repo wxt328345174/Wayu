@@ -36,6 +36,8 @@ internal sealed class LanguagePack
             throw new InvalidDataException();
 
         Data = data;
+        // Keep the whole nc entry in the dictionaries only, including its translations.
+        var speechRows = data.Rows.Where(row => TermBook.Normalize(row[3]) != "nc").ToArray();
         Chinese = Words(1);
         HongKongVoice = Words(3, 1);
         JapanVoice = Words(5, 3);
@@ -44,7 +46,7 @@ internal sealed class LanguagePack
 
         string[] Words(params int[] columns)
         {
-            var words = columns.SelectMany(c => data.Rows.SelectMany(row => TermBook.Names(row, c)))
+            var words = columns.SelectMany(c => speechRows.SelectMany(row => TermBook.Names(row, c)))
                 .DistinctBy(TermBook.Normalize).ToArray();
             // These limits belong to the Qwen Audio vocabulary API, not the source dictionary.
             if (words.Length is 0 or > 2000 || words.Any(w => w.All(char.IsAscii)
@@ -68,7 +70,7 @@ internal sealed class LanguagePack
         static string Instruction(string from, string to) =>
             $"Translate this VALORANT call from {from} to {to}. Keep negations, locations and numbers. " +
             "Distinguish damage from remaining HP. Use fitting terms. Return just the translation.";
-        return new(new LanguageData(1, 1, 348,
+        return new(new LanguageData(1, LanguageBaseline.Revision, LanguageBaseline.Feishu,
             ["Transcribe Chinese and English team chat.", "Transcribe Japanese and English team chat.", "Transcribe the Chinese player."],
             [Instruction("English or mixed Chinese and English", "Simplified Chinese"),
              Instruction("Japanese and English", "Simplified Chinese"),

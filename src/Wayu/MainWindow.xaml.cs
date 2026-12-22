@@ -837,7 +837,11 @@ public partial class MainWindow : Window
     }
     internal void RefreshChatAuthor(ChatAuthor author)
     {
-        if (rows.Any(row => row.Message.Author == author)) Render(rows);
+        int slot = Array.FindIndex(rows, row => row.Message.Author == author);
+        if (slot >= 0) Render(timeline.Recent(VisibleCount));
+        live?.Log.Info("caption.refresh", $"msg={author.Id} source=Chat slot={slot} overlay={overlay?.IsVisible == true}" +
+            $" self={author.Name == "我"} channel={LogScope.Channel(author.CurrentRoute?.Channel)} previewVisible={Preview.IsVisible}" +
+            (slot >= 0 ? "" : timeline.Contains(author.Id) ? " reason=history" : " reason=not_listed"));
     }
     internal int DisplayMessage(Message message)
     {
@@ -845,7 +849,7 @@ public partial class MainWindow : Window
         {
             if (historyOpen)
             {
-                live?.CaptionRendered(message, -1, overlay != null);
+                live?.CaptionRendered(message, -1, overlay?.IsVisible == true, previewVisible: Preview.IsVisible);
                 return -1;
             }
             bool duplicate = Preview.Reply?.Id == message.Id;
@@ -856,14 +860,15 @@ public partial class MainWindow : Window
             fadeAt = Environment.TickCount64 + displayMs;
             replyTimer.Interval = TimeSpan.FromMilliseconds(displayMs);
             replyTimer.Start();
-            live?.CaptionRendered(message, 0, overlay != null, duplicate);
+            live?.CaptionRendered(message, 0, overlay?.IsVisible == true, duplicate, Preview.IsVisible);
             return 0;
         }
         bool known = timeline.Contains(message.Id);
         var captions = timeline.Add(message, VisibleCount);
         int slot = Array.FindIndex(captions, row => row.Message.Id == message.Id);
         if (slot >= 0 || known) Render(captions);
-        live?.CaptionRendered(message, slot, overlay != null, known);
+        live?.CaptionRendered(message, slot, overlay?.IsVisible == true, known, Preview.IsVisible,
+            inHistory: slot < 0 && timeline.Contains(message.Id));
         return slot;
     }
     void ShowOverlay(bool readsChat)
@@ -1011,14 +1016,15 @@ public partial class MainWindow : Window
         if (downloading != null) return;
         TranslationCard.Cancel();
         SpeechCard.Cancel();
+        var log = appLog.NewSession();
         if (TranslationCard.Changed || SpeechCard.Changed)
         {
+            log.Warn("session.blocked", "reason=unsaved");
             SelectPage(NavModels);
             Feedback.Text = "请先保存或撤销模型配置改动，再开始翻译。";
             return;
         }
         Persist();
-        var log = appLog.NewSession();
         bool audio = settings.TeamVoiceEnabled || settings.DictationEnabled;
         if (!settings.ReadsChat && !audio)
         {
@@ -1026,11 +1032,23 @@ public partial class MainWindow : Window
             SelectPage(NavHome); Feedback.Text = settings.JapanMode ? "请至少开启队友语音或中译日中的一项。" : "请至少开启文字聊天、队友语音或中译英中的一项。"; return;
         }
         ModelServices services;
-        try { services = new(models.Client(false), audio ? models.Client(true) : null); }
-        catch (HubException ex) { SelectPage(NavModels); Feedback.Text = ex.Message; return; }
+        string configuring = "translation";
+        try
+        {
+            var translation = models.Client(false);
+            configuring = "asr";
+            services = new(translation, audio ? models.Client(true) : null);
+        }
+        catch (HubException ex)
+        {
+            ModelServices.LogConfiguration(log, models.Current, audio);
+            log.Warn("session.blocked", $"stage={configuring} reason=initialize_failed");
+            SelectPage(NavModels); Feedback.Text = ex.Message; return;
+        }
+        services.LogConfiguration(log);
         if (audio && (!services.Translation.Configured || services.Speech?.Configured != true))
         {
-            log.Warn("session.blocked", "reason=missing_key");
+            log.Warn("session.blocked", $"reason=missing_key stage={(services.Translation.Configured ? "asr" : "translation")}");
             SelectPage(NavModels);
             bool voice = services.Translation.Configured;
             var missing = models.Current.For(voice);
@@ -1070,23 +1088,42 @@ public partial class MainWindow : Window
             log.Warn("overlay.exclusion_failed");
             Feedback.Text = "系统无法从采集画面中排除字幕窗。本次仅在主页显示字幕，暂停后可重试。";
         }
-        else log.Info("overlay.ready", $"excluded={config.ReadsChat}");
-        void Update(Action apply) => Dispatcher.BeginInvoke(() => { if (!ct.IsCancellationRequested) apply(); });
-        var owner = new WindowInteropHelper(this).Handle;
-        live = new(config, services, m => Dispatcher.BeginInvoke(() =>
+        else
+        {
+            log.Info("overlay.ready", $"excluded={config.ReadsChat} visible={overlay.IsVisible}");
+            overlay.IsVisibleChanged += (_, args) =>
             {
-                if (ct.IsCancellationRequested)
+                if (!ct.IsCancellationRequested) log.Info("overlay.visibility", $"visible={args.NewValue}");
+            };
+        }
+        void Update(Action apply) => Dispatcher.BeginInvoke(() => { if (!ct.IsCancellationRequested) apply(); });
+        SessionDiagnostics? diagnostics = null;
+        void PostCaption(long id, Source source, Action apply)
+        {
+            var work = diagnostics?.Track();
+            Dispatcher.BeginInvoke(() =>
+            {
+                using (work)
                 {
-                    log.Info("caption.skipped", $"msg={m.Id} reason=canceled");
-                    return;
+                    if (ct.IsCancellationRequested)
+                    {
+                        if (diagnostics != null) diagnostics[source].Skipped++;
+                        log.Info("caption.skipped", $"msg={id} reason=canceled source={source}");
+                    }
+                    else apply();
                 }
+            });
+        }
+        var owner = new WindowInteropHelper(this).Handle;
+        live = new(config, services, m => PostCaption(m.Id, m.Source, () =>
+            {
                 DisplayMessage(m);
                 if (m.SoundEnd is long end)
                     _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { if (!ct.IsCancellationRequested) lastLatency = Environment.TickCount64 - end; });
             }), s => Update(() => ShowState(s, true)), s => Update(() => Feedback.Text = s), ct)
         {
             Log = log,
-            ChatAuthorChanged = author => Update(() => RefreshChatAuthor(author)),
+            ChatAuthorChanged = author => PostCaption(author.Id, Source.Chat, () => RefreshChatAuthor(author)),
             ReplyClipboard = new WindowsReplyClipboard(owner),
             ListenForSideButton = () => Dispatcher.Invoke(() =>
                 !ct.IsCancellationRequested && HwndSource.FromHwnd(owner) is { } window
@@ -1096,6 +1133,7 @@ public partial class MainWindow : Window
                 if (request.Current) SetReplyPhase(phase);
             })
         };
+        diagnostics = live.Translator.Diagnostics;
         SetLanguageSession(live.Translator.Plan.Snapshot);
         Tick(null, EventArgs.Empty);
         timer.Start();

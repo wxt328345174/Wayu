@@ -4,10 +4,12 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                <RowDefinition/><RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <DockPanel>
                 <Button DockPanel.Dock="Right" Tag="&#xE8B7;" Content="打开目录" Click="OpenLogs" Margin="8,0,0,0"/>
+                <Button Name="Export" DockPanel.Dock="Right" Tag="&#xE74E;" Content="导出区间" Click="ToggleExport" Margin="8,0,0,0"
+                        ToolTip="从本机日志读取本次启动中同一会话的两次标记及其间记录，不受预览和筛选限制"/>
                 <Button Name="Mark" DockPanel.Dock="Right" Style="{StaticResource Primary}" Tag="&#xE7C1;" Content="添加标记"
                         Click="AddMarker" ToolTip="在日志中插入时间标记"/>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -44,7 +46,22 @@
                     </TextBlock>
                 </Grid>
             </DockPanel>
-            <Border Grid.Row="2" Background="#FAFBFD" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6" Padding="2">
+            <DockPanel Name="RangePanel" Visibility="Collapsed" Grid.Row="2" Margin="0,0,0,10">
+                <Button Name="SaveRange" DockPanel.Dock="Right" Content="保存区间" Click="SaveInterval" Margin="10,0,0,0"
+                        ToolTip="包含首尾标记和区间内的写入异常，不受上方筛选影响"/>
+                <Grid>
+                    <Grid Name="MarkerSelectors">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition/>
+                        </Grid.ColumnDefinitions>
+                        <ComboBox Name="FromMarker" AutomationProperties.Name="起始标记" SelectionChanged="ChangeStart"/>
+                        <TextBlock Grid.Column="1" Text="至" Style="{StaticResource Note}" Margin="8,0"/>
+                        <ComboBox Name="ToMarker" Grid.Column="2" AutomationProperties.Name="结束标记"/>
+                    </Grid>
+                    <TextBlock Name="RangeHint" Style="{StaticResource Note}" Text="请在同一会话内添加至少两个标记。"/>
+                </Grid>
+            </DockPanel>
+            <Border Grid.Row="3" Background="#FAFBFD" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6" Padding="2">
                 <Grid>
                     <ListBox Name="Events" Background="Transparent" BorderThickness="0" Padding="4,2"
                              HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -118,11 +135,13 @@
                     <TextBlock Name="Empty" Text="暂无匹配的日志" HorizontalAlignment="Center" Style="{StaticResource Note}"/>
                 </Grid>
             </Border>
-            <DockPanel Grid.Row="3" Margin="0,10,0,0">
-                <CheckBox Name="Detail" Content="详细记录" Click="ToggleDetail" Margin="0,0,16,0"
+            <DockPanel Grid.Row="4" Margin="0,10,0,0">
+                <CheckBox Name="Detail" Content="详细记录" Click="ToggleDetail" Margin="0,0,12,0"
                           ToolTip="逐次记录文字扫描、消息排队和语音检测统计，退出瓦语后关闭"/>
                 <CheckBox Name="AutoRefresh" Content="自动刷新" IsChecked="True" Click="ToggleRefresh"
                           ToolTip="关闭后暂停列表刷新，后台继续记录"/>
+                <CheckBox Name="MetadataOnly" Content="仅复制和导出元数据" IsChecked="True" Margin="12,0,0,0" Click="ToggleMetadata"
+                          ToolTip="勾选后复制和导出均省略原文与译文，取消勾选则包含正文。预览和本机记录不变。"/>
                 <Button Name="Copy" DockPanel.Dock="Right" Tag="&#xE8C8;" Content="复制结果" Click="CopyResults" Margin="10,0,0,0"
                         ToolTip="按时间顺序复制筛选结果"/>
                 <TextBlock Name="Count" Style="{StaticResource Note}" HorizontalAlignment="Right" FontSize="12"/>

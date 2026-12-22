@@ -11,6 +11,8 @@ public partial class App : Application
     LogWriter? writer;
     internal static LogScope Log { get; private set; }
     internal static string DisplayVersion { get; } = typeof(App).Assembly.GetName().Version!.ToString(3);
+    // Local test builds can share both a version and a commit. Identify the loaded module without reading a file.
+    internal static string BuildId { get; } = typeof(App).Assembly.ManifestModule.ModuleVersionId.ToString("N")[..12].ToUpperInvariant();
     bool acquired;
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -27,7 +29,7 @@ public partial class App : Application
         {
             writer = new LogWriter(Path.Combine(local, "Wayu", "logs"));
             Log = new(writer);
-            Log.Info("app.start", $"version={DisplayVersion} osBuild={Environment.OSVersion.Version.Build}");
+            Log.Info("app.start", $"version={DisplayVersion} osBuild={Environment.OSVersion.Version.Build} build={BuildId}");
             AppDomain.CurrentDomain.UnhandledException += OnFatalError;
         }
         registration = ThreadPool.RegisterWaitForSingleObject(restore, (_, _) =>

@@ -21,12 +21,52 @@ internal readonly record struct LogScope(LogWriter? Writer, int Session = 0)
     public void Info(string code, string fields = "", string content = "") => Writer?.Post(Session, "INFO", code, fields, content);
     public void Warn(string code, string fields = "") => Writer?.Post(Session, "WARN", code, fields);
 
+    // OCR may have mistaken a player's name for a channel. Never log the raw label.
+    internal static string Channel(string? channel) => ChatLine.NormalizeChannel(channel ?? "") switch
+    {
+        "队伍" or "TEAM" => "team",
+        "全体" or "ALL" => "all",
+        "密语" or "WHISPER" => "whisper",
+        _ => "other"
+    };
+
+    internal void ChatAccepted(long msg, int scan, ChatAuthor author)
+    {
+        if (Writer == null) return;
+        Info("chat.accepted", $"msg={msg} source=Chat scan={scan} channel={Channel(author.CurrentRoute?.Channel)}" +
+            $" explicit={author.ExplicitChannel != false} self={author.Name == "我"} identity={author.InitialIdentity}");
+    }
+
+    internal void ChatCorrected(int scan, ChatMatchKey old, ChatMatchKey next)
+    {
+        if (Writer == null || old.Author is not { Id: > 0 } author) return;
+        string change = old.Alternate != next.Alternate ? "body" : old.Channel != next.Channel ? "channel" : "identity";
+        Info("chat.corrected", $"msg={author.Id} source=Chat scan={scan} change={change}" +
+            $" oldChannel={Channel(old.Channel)} channel={Channel(next.Channel)} oldSelf={old.FromSelf} self={next.FromSelf}" +
+            $" oldIdentity={old.Evidence} identity={next.Evidence}" +
+            (Detailed ? Confidence(next.Reading?.Evidence) : ""));
+    }
+
+    internal static string Confidence(ChatEvidence? evidence)
+    {
+        if (evidence == null) return "";
+        static string Minimum(string name, float[] scores)
+        {
+            float min = float.PositiveInfinity;
+            foreach (float score in scores)
+                if (score is >= 0 and <= 1 && score < min) min = score;
+            return float.IsFinite(min) ? $" {name}={(int)MathF.Round(min * 1000)}" : "";
+        }
+        return Minimum("bodyMin", evidence.Body) + Minimum("speakerMin", evidence.Speaker);
+    }
+
     public void Error(string code, Exception error, string fields = "")
     {
         if (Writer == null) return;
         string detail = error switch
         {
-            HubException { Status: int status } => $" http={status}",
+            HubException hub => (hub.Status is int status ? $" http={status}" : "") +
+                (hub.Reason == null ? "" : $" reason={hub.Reason}"),
             HttpRequestException http => $" network={http.HttpRequestError}",
             OperationCanceledException => " reason=timeout",
             CaptureUnavailableException capture => $" reason={capture.DiagnosticReason}",
@@ -107,6 +147,10 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
         return pair[..split] switch
         {
             "model" => value is "none" or "custom" || KnownModels.Contains(value.ToString()),
+            "provider" => value is "bailian" or "deepseek" or "tencent" or "silicon" or "unknown",
+            "protocol" => value is "chat" or "hy" or "qwen" or "qwen-audio" or "deepseek-asr" or "silicon-asr" or "unknown",
+            "via" => value is "poll" or "raw" or "expired" or "removed" or "read_failed" or "stale" or "canceled",
+            "audioStage" => value is "endpoint" or "build" or "start" or "capture",
             "pack" => value is "builtin" or "updated" or "older" or "invalid" or "signature" or "oversize" or "unreadable",
             "decision" => value is "Translate" or "Ignore" or "ShowOriginal",
             "source" => value is "Chat" or "Voice" or "Dictation",
@@ -114,11 +158,22 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "input" => value is "cable" or "microphone",
             "trigger" => value is "change" or "timer",
             "align" => value is "empty" or "latest" or "history" or "recent" or "pending",
+            "tail" => value is "empty" or "exact" or "fuzzy" or "aligned" or "shared" or "trailing" or "new",
+            "review" => value is "Kept" or "Body" or "Author" or "Failed",
+            "confirm" => value is "idle" or "append" or "repeat",
+            "change" => value is "body" or "identity" or "channel",
+            "channel" or "oldChannel" => value is "team" or "all" or "whisper" or "other",
+            "identity" or "oldIdentity" => value is "Unknown" or "Color" or "Nickname" or "Label" or "ConflictingTag",
             "route" => value is "original" or "cache" or "cloud",
-            "stage" => value is "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch",
+            "stage" => value is "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch"
+                or "prepare" or "end_to_end" or "recognize" or "parse" or "review" or "align",
             "state" => value is "loading" or "listening" or "screen_missing" or "reading" or "resolution_mismatch" or "retry",
             "reason" => value is "majority" or "minority" or "half" or "english" or "no_source" or "missing_key" or "voice_route"
-                or "queue_full" or "timeout" or "canceled" or "released" or "invalid" or "device" or "error"
+                or "unsaved" or "history_open" or "history" or "evicted" or "not_listed"
+                or "silence" or "no_packets" or "short_voice" or "no_voice" or "limit" or "pause" or "new_press"
+                or "http_error" or "invalid_credential" or "provider_error" or "invalid_json" or "invalid_response"
+                or "response_too_large" or "incomplete" or "sensitive_echo" or "instruction_echo" or "invalid_translation" or "missing_text"
+                or "queue_full" or "budget" or "replaced" or "unconfirmed" or "reset" or "timeout" or "canceled" or "released" or "invalid" or "device" or "error"
                 or "empty" or "too_long" or "unsupported" or "mixed" or "chinese" or "no_words" or "gap" or "no_chinese"
                 or "held" or "initialize_failed" or "target_missing" or "target_closed"
                 or "size_changed" or "frame_failed" or "access_lost" or "device_lost" or "cursor_disable_failed" or "no_first_frame"
@@ -126,15 +181,27 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "mic_access_denied" or "cable_render_missing" or "audio_muted" or "mic_unavailable",
             "japan" or "structured" or "vocabulary" or "cleaned" or "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
                 or "detailed" or "microphone" or "duplicate" or "dictation" or "expanded" or "raw" or "self" or "locked"
+                or "explicit" or "oldSelf" or "visible" or "previewVisible" or "allLabel" or "firstGap" or "official" or "configured"
                 => value is "True" or "False",
             "voice" => value is "True" or "False" || !value.ContainsAnyExceptInRange('0', '9'),
             "screen" or "calibrated" => !value.ContainsAnyExcept(ScreenChars),
             "box" or "chat" => !value.ContainsAnyExcept(BoxChars),
             "version" => !value.ContainsAnyExcept(VersionChars),
+            "build" => value.Length == 12 && !value.ContainsAnyExcept(HexUpperChars),
             "hr" => value.Length == 10 && value.StartsWith("0x") && !value[2..].ContainsAnyExcept(HexUpperChars),
             "type" => value.EndsWith("Exception") && !value.ContainsAnyExcept(TypeNameChars),
             "network" => Enum.TryParse<HttpRequestError>(value, out var error) && value.SequenceEqual(error.ToString()),
             "revision" or "feishu" or "terms" or "words" or "contextChars" or "hits" or "foreign" or "total"
+                or "request" or "httpSent" or "httpResponses" or "httpFailed" or "httpCanceled" or "usageReports"
+                or "inputTokens" or "outputTokens" or "totalTokens" or "attempts"
+                or "press" or "segment" or "preRollMs" or "tailMs" or "trimMs" or "firstPacketMs" or "heldMs"
+                or "peak" or "rms" or "clipped" or "vadPeak" or "vadRun" or "rejectedStarts" or "measuredMs"
+                or "messages" or "revisions" or "asrFailed" or "mtFailed" or "copied" or "skipped" or "corrected" or "deferred"
+                or "samples" or "avgMs" or "p50Ms" or "p95Ms" or "maxMs" or "dispatchMs" or "prepareMs"
+                or "noFrame" or "unchanged" or "captureErrors" or "ocrErrors" or "cableSegments" or "micSegments"
+                or "bodyMin" or "speakerMin" or "beforeQueue"
+                or "windowMs" or "windowPeak" or "windowRms" or "windowClipped" or "windowVadPeak" or "windowVadRun" or "windowVoiced"
+                or "pendingScan" or "confirmedBy" or "chatCloud" or "correctionCloud" or "correctionLimit" or "joined" or "cached"
                 or "promptChars" or "outputChars" or "sourceChars" => !value.ContainsAnyExceptInRange('0', '9'),
             "ms" or "ageMs" or "audioMs" or "queueMs" or "totalMs" or "durationMs" or "latencyMs" or "receivedMs" or "silentMs"
                 or "msg" or "slot" or "scan" or "scans" or "frame" or "frames" or "boxes" or "rejected" or "reused" or "colored" or "inferred" or "lines" or "parsed"
@@ -183,13 +250,15 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
 // Disk I/O runs on one consumer. A busy disk can cost diagnostics, never frames or audio.
 internal sealed class LogWriter : IDisposable
 {
-    const int FileCount = 5;
+    internal const int FileCount = 6;
     public const int HistoryLimit = 500;
     public string Folder { get; }
     public string Run { get; } = Guid.NewGuid().ToString("N")[..8];
     public int LastSession => Volatile.Read(ref session);
     public int Revision => Volatile.Read(ref revision);
     public int Skipped => Volatile.Read(ref skipped);
+    internal int TotalSkipped => Volatile.Read(ref totalSkipped);
+    internal int FlushedMarker => Volatile.Read(ref flushedMarker);
     public bool Blocked => blocked;
     public bool Detailed
     {
@@ -202,6 +271,9 @@ internal sealed class LogWriter : IDisposable
         }
     }
     readonly Queue<LogEntry> recent = new(HistoryLimit);
+    readonly List<LogMarker> markers = [];
+    int markedSession = -1, markedEvents, totalSkipped, flushedMarker;
+    internal readonly object Rotation = new();
     readonly int limit;
     readonly Channel<LogEntry> buffer = Channel.CreateBounded<LogEntry>(new BoundedChannelOptions(512)
     {
@@ -211,7 +283,7 @@ internal sealed class LogWriter : IDisposable
     int session, skipped, revision, marker;
     volatile bool closing, blocked, detailed;
 
-    public LogWriter(string directory, int maxBytes = 2 * 1024 * 1024)
+    public LogWriter(string directory, int maxBytes = 5 * 1024 * 1024)
     {
         Folder = directory;
         limit = maxBytes;
@@ -222,9 +294,23 @@ internal sealed class LogWriter : IDisposable
 
     public int Mark()
     {
-        int number = Interlocked.Increment(ref marker);
-        Post(LastSession, "INFO", "log.marker", $"number={number}");
-        return number;
+        lock (recent)
+        {
+            int current = LastSession;
+            if (current != markedSession) { markedSession = current; markedEvents = 0; }
+            var entry = LogEntry.Create(Run, current, "INFO", "log.marker", $"number={++marker}");
+            Remember(entry, persist: true);
+            markers.Add(new(marker, entry, markedEvents));
+            return marker;
+        }
+    }
+
+    internal LogMarker[] Markers() { lock (recent) return markers.ToArray(); }
+
+    void Missed(int count = 1)
+    {
+        Interlocked.Add(ref skipped, count);
+        Interlocked.Add(ref totalSkipped, count);
     }
 
     public LogEntry[] Recent()
@@ -238,7 +324,12 @@ internal sealed class LogWriter : IDisposable
         {
             if (recent.Count == HistoryLimit) recent.Dequeue();
             recent.Enqueue(entry);
-            if (persist && !buffer.Writer.TryWrite(entry)) Interlocked.Increment(ref skipped);
+            if (persist)
+            {
+                // Count before enqueueing, including events lost to backpressure.
+                if (entry.Session == markedSession) markedEvents++;
+                if (!buffer.Writer.TryWrite(entry)) Missed();
+            }
             revision++;
         }
     }
@@ -249,24 +340,27 @@ internal sealed class LogWriter : IDisposable
         Remember(LogEntry.Create(Run, sessionId, level, code, fields, content), persist: true);
     }
 
-    string PathFor(int index) => Path.Combine(Folder, index == 0 ? "wayu.log" : $"wayu.{index}.log");
+    internal string PathFor(int index) => Path.Combine(Folder, index == 0 ? "wayu.log" : $"wayu.{index}.log");
 
     void Rotate()
     {
-        for (int i = FileCount - 1; i > 0; --i)
-            if (File.Exists(PathFor(i - 1))) File.Move(PathFor(i - 1), PathFor(i), true);
+        lock (Rotation)
+            for (int i = FileCount - 1; i > 0; --i)
+                if (File.Exists(PathFor(i - 1))) File.Move(PathFor(i - 1), PathFor(i), true);
     }
 
     async Task ConsumeAsync()
     {
         FileStream? file = null;
         long retryAt = 0;
+        LogEntry? failure = null;
+        int lastMarker = 0;
         void Write(LogEntry entry)
         {
             byte[] bytes = Encoding.UTF8.GetBytes(entry.ToString() + "\n");
             if (bytes.Length > limit)
             {
-                Interlocked.Increment(ref skipped);
+                Missed();
                 return;
             }
             if (file == null)
@@ -282,6 +376,8 @@ internal sealed class LogWriter : IDisposable
                 file = Open();
             }
             file.Write(bytes);
+            if (entry.Code == "log.marker" && entry.Fields.StartsWith("number=", StringComparison.Ordinal) &&
+                int.TryParse(entry.Fields.AsSpan(7), out int number)) lastMarker = number;
         }
         FileStream Open() => new(PathFor(0), FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete);
         while (await buffer.Reader.WaitToReadAsync().ConfigureAwait(false))
@@ -290,23 +386,27 @@ internal sealed class LogWriter : IDisposable
             if (!closing) await Task.Delay(80).ConfigureAwait(false);
             if (!closing && Environment.TickCount64 < retryAt)
             {
-                while (buffer.Reader.TryRead(out _)) Interlocked.Increment(ref skipped);
+                while (buffer.Reader.TryRead(out _)) Missed();
                 continue;
             }
             int lost = Interlocked.Exchange(ref skipped, 0);
+            int attempted = 0;
             var report = lost == 0 ? null : LogEntry.Create(Run, 0, "WARN", "log.skipped", $"count={lost}");
             try
             {
                 try
                 {
+                    if (failure != null) Write(failure);
                     if (report != null) Write(report);
                     for (int i = 0; i < 128 && buffer.Reader.TryRead(out var entry); i++)
                     {
-                        lost++;
+                        attempted++;
                         Write(entry);
                     }
                 }
                 finally { file?.Dispose(); }
+                Volatile.Write(ref flushedMarker, lastMarker);
+                failure = null;
                 blocked = false;
                 if (report != null) Remember(report);
             }
@@ -314,9 +414,15 @@ internal sealed class LogWriter : IDisposable
             {
                 // Permission errors, rotation conflicts and full disks are non-fatal.
                 Interlocked.Add(ref skipped, lost);
-                if (!blocked) Remember(LogEntry.Create(Run, 0, "ERROR", "log.write_failed", $"hr=0x{ex.HResult:X8}"));
+                Missed(attempted);
+                lastMarker = FlushedMarker;
+                if (!blocked)
+                {
+                    failure = LogEntry.Create(Run, 0, "ERROR", "log.write_failed", $"hr=0x{ex.HResult:X8}");
+                    Remember(failure);
+                }
                 retryAt = Environment.TickCount64 + 5000;
-                while (buffer.Reader.TryRead(out _)) Interlocked.Increment(ref skipped);
+                while (buffer.Reader.TryRead(out _)) Missed();
                 blocked = true;
             }
             finally { file = null; }

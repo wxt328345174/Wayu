@@ -8,20 +8,32 @@ namespace Wayu;
 
 internal enum ChatHeader { Unknown, Broadcast, System, Party, Team, All }
 internal readonly record struct ChatInk(ChatHeader Header, bool Self = false, bool BodyOnly = false);
-internal readonly record struct OcrRow(string Text, SKRectI? Bounds = null, ChatInk Ink = default);
-internal readonly record struct OcrScan(OcrRow[] Rows, int Candidates, int Reused, int Inferred, int Filtered, int Rejected);
+internal enum OcrReview { None, Kept, Body, Author, Failed }
+internal readonly record struct OcrScan(OcrRow[] Rows, int Candidates, int Reused, int Inferred, int Filtered,
+    int Rejected, OcrReview Review = OcrReview.None);
 
 public sealed class LocalOcr : IDisposable
 {
     internal const int MaxLines = 16;
     const int MaxLineHeight = 60;
-    readonly TextRecognizer ocr = new();
+    readonly Lock inference = new();
+    readonly TextRecognizer? ocr;
+    readonly Func<SKBitmap, CancellationToken, OcrRow> recognize;
+    long sample;
     List<CachedLine> previous = [];
+
+    internal LocalOcr(Func<SKBitmap, CancellationToken, OcrRow> recognize) => this.recognize = recognize;
 
     public LocalOcr()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "models");
+        ocr = new();
         ocr.InitModel(Path.Combine(path, "zh.onnx"), Path.Combine(path, "zh.txt"), 2);
+        recognize = (crop, token) =>
+        {
+            var result = ocr.GetTextLine(crop, token);
+            return OcrRow.Decode(result.Chars, result.CharScores);
+        };
     }
 
     static bool Bright(SKColor c) =>
@@ -234,7 +246,11 @@ public sealed class LocalOcr : IDisposable
     // One color analysis for this row frame. Confidence comes from several columns
     // of contrasting strokes and their order, never from a free-floating pixel.
     internal static ChatInk AnalyzeInk(SKBitmap image, SKRectI box)
+        => AnalyzeInk(image, box, out _);
+
+    static ChatInk AnalyzeInk(SKBitmap image, SKRectI box, out bool playerBody)
     {
+        playerBody = false;
         if (box.Width < 3 || box.Height < 5) return default;
         int width = image.Width, height = image.Height, stride = image.RowBytes / 4;
         bool packed = image.ColorType == SKColorType.Bgra8888 && image.AlphaType == SKAlphaType.Opaque;
@@ -297,6 +313,18 @@ public sealed class LocalOcr : IDisposable
                 _ => ChatHeader.Party
             });
         }
+        // Reconstructing a failed line needs more than a colored label. Require
+        // room for both label and sender before an adjacent white body.
+        if (first.Color is Ink.Blue or Ink.Red)
+        {
+            int body = 1;
+            while (body < strong.Length && (strong[body].Color == first.Color ||
+                first.Color == Ink.Blue && strong[body].Color == Ink.Yellow) &&
+                strong[body].Start - strong[body - 1].End <= box.Height) body++;
+            playerBody = body < strong.Length && strong[body].Color == Ink.White &&
+                strong[body].Start - strong[body - 1].End <= box.Height &&
+                strong[body - 1].End - first.Start >= 3 * (first.Bottom - first.Top + 1);
+        }
         // Color only describes the header if it begins at the first glyph. The next
         // reliable run must be a nearby speaker before any reliable white body.
         if (strong.Length > 1 && first.Color == Ink.Blue && strong[1].Color == Ink.Yellow &&
@@ -321,24 +349,18 @@ public sealed class LocalOcr : IDisposable
     sealed class CachedLine(SKBitmap crop)
     {
         public SKBitmap Crop { get; } = crop;
-        public string Text = "";
+        public OcrRow Reading;
+        public bool CanReview, PlayerBody;
         readonly SKImageInfo info = crop.Info;
         readonly int stride = crop.RowBytes;
 
-        public string? FindText(List<CachedLine> rows)
+        public OcrRow? FindReading(List<CachedLine> rows)
         {
             foreach (var old in rows)
                 if (old.info == info && old.stride == stride && old.Crop.GetPixelSpan().SequenceEqual(Crop.GetPixelSpan()))
-                    return old.Text;
+                    return old.Reading;
             return null;
         }
-    }
-
-    string Recognize(SKBitmap crop, CancellationToken token)
-    {
-        var result = ocr.GetTextLine(crop, token);
-        return result.Chars?.Length > 0 && result.CharScores?.Average() >= .68f
-            ? string.Concat(result.Chars).Trim() : "";
     }
 
     public string[] Read(SKBitmap image, CancellationToken token) => Read(image, token, out _, out _);
@@ -356,7 +378,7 @@ public sealed class LocalOcr : IDisposable
         token.ThrowIfCancellationRequested();
         var boxes = Rows(image);
         int candidates = boxes.Count, reused = 0, inferred = 0, filtered = 0, rejected = 0;
-        lock (ocr)
+        lock (inference)
         {
             var next = new List<CachedLine>(Math.Min(MaxLines, candidates));
             try
@@ -365,7 +387,8 @@ public sealed class LocalOcr : IDisposable
                 foreach (var box in boxes.TakeLast(MaxLines))
                 {
                     token.ThrowIfCancellationRequested();
-                    var ink = useColor ? AnalyzeInk(image, box) : default;
+                    bool playerBody = false;
+                    var ink = useColor ? AnalyzeInk(image, box, out playerBody) : default;
                     if (ink.Header is ChatHeader.Broadcast or ChatHeader.System or ChatHeader.Party)
                     {
                         filtered++;
@@ -376,12 +399,20 @@ public sealed class LocalOcr : IDisposable
                     if (!image.ExtractSubset(row, box)) { rejected++; lines.Add(new("", box)); continue; }
                     var line = new CachedLine(row.Copy() ?? throw new InvalidOperationException());
                     next.Add(line);
-                    string? match = line.FindText(previous);
-                    if (match != null) reused++;
-                    else inferred++;
-                    line.Text = match ?? Recognize(line.Crop, token);
-                    if (line.Text.Length == 0) rejected++;
-                    lines.Add(new(line.Text,box,ink));
+                    if (line.FindReading(previous) is { } cached)
+                    {
+                        reused++;
+                        line.Reading = cached;
+                    }
+                    else
+                    {
+                        inferred++;
+                        line.Reading = recognize(line.Crop, token) with { Sample = ++sample };
+                        line.CanReview = true;
+                        line.PlayerBody = playerBody && (ink.Self || ink.Header is ChatHeader.Team or ChatHeader.All);
+                    }
+                    if (line.Reading.Text.Length == 0) rejected++;
+                    lines.Add(line.Reading with { Bounds = box, Ink = ink });
                 }
                 token.ThrowIfCancellationRequested();
                 (previous, next) = (next, previous);
@@ -395,6 +426,161 @@ public sealed class LocalOcr : IDisposable
         }
     }
 
+    // Only the bottom physical crop can add a missing player row. It shares the
+    // one contrast pass with repairs to an already parsed tail.
+    internal (OcrScan, List<ChatLine>) RefineTail(OcrScan scan, List<ChatLine> rows, string? nickname,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (scan.Inferred == 0 || scan.Review != OcrReview.None || scan.Rows.Length == 0) return (scan, rows);
+
+        lock (inference)
+        {
+            int index = scan.Rows.Length - 1, tail = rows.Count;
+            var cached = previous.Count == 0 ? null : previous[^1];
+            bool recover = cached is { CanReview: true, PlayerBody: true } &&
+                cached.Reading.Sample == scan.Rows[index].Sample && MissingPlayer(scan.Rows[index], rows, out tail);
+            if (!recover)
+            {
+                tail = rows.FindLastIndex(line => line.Eligible);
+                if (tail < 0 || tail < rows.Count - 2) return (scan, rows);
+                long source = ReviewSample(rows[tail], nickname);
+                if (source == 0) return (scan, rows);
+                index = Array.FindIndex(scan.Rows, row => row.Sample == source);
+                if (index < 0) return (scan, rows);
+                cached = previous.Find(line => line.CanReview && line.Reading.Sample == source);
+            }
+            if (cached == null) return (scan, rows);
+            cached.CanReview = false;
+            using var contrast = IncreaseContrast(cached.Crop);
+            scan = scan with { Inferred = scan.Inferred + 1, Review = OcrReview.Failed };
+            OcrRow second;
+            try { second = recognize(contrast, token) with { Sample = ++sample }; }
+            catch (Microsoft.ML.OnnxRuntime.OnnxRuntimeException) { return (scan, rows); }
+            token.ThrowIfCancellationRequested();
+            if (second.Text.Length == 0) return (scan, rows);
+            scan = scan with { Review = OcrReview.Kept };
+            if (second.Text == cached.Reading.Text) return (scan, rows);
+
+            var alternative = (OcrRow[])scan.Rows.Clone();
+            alternative[index] = second with { Bounds = alternative[index].Bounds, Ink = alternative[index].Ink };
+            var parsed = ChatParser.Parse(alternative);
+            if (parsed.Count != (recover ? tail + 1 : rows.Count)) return (scan, rows);
+            var next = parsed[tail];
+            if (!next.Eligible || next.Evidence?.ExplicitChannel != true) return (scan, rows);
+            OcrReview review = OcrReview.Body;
+            if (recover)
+            {
+                if (!RecoveredPlayer(scan.Rows[index], alternative[index], next)) return (scan, rows);
+            }
+            else
+            {
+                var old = rows[tail];
+                if (ChatTracker.NeedsChannelReview(old) || next.Channel != old.Channel)
+                {
+                    if (!ChatTracker.BetterChannel(old, next)) return (scan, rows);
+                    review = OcrReview.Author;
+                }
+                else if (old.Speaker == next.Speaker)
+                {
+                    if (!ChatTracker.BetterBody(old, next)) return (scan, rows);
+                }
+                else
+                {
+                    if (old.Body != next.Body || !ChatTracker.BetterSpeaker(old, next, nickname)) return (scan, rows);
+                    review = OcrReview.Author;
+                }
+            }
+            for (int i = 0; i < rows.Count; i++)
+                if (i != tail && (rows[i] != parsed[i] || rows[i].Eligible &&
+                    ChatLine.NormalizeChannel(rows[i].Channel) == ChatLine.NormalizeChannel(next.Channel) &&
+                    ChatTracker.NormalizeBody(rows[i].Body) == ChatTracker.NormalizeBody(next.Body)))
+                    return (scan, rows);
+
+            // Keep exactly the reading we chose, including its original spelling
+            // and scores, on a subsequent pixel-identical scan of this crop.
+            cached.Reading = second;
+            if (scan.Rows[index].Text.Length == 0) scan = scan with { Rejected = scan.Rejected - 1 };
+            return (scan with { Rows = alternative, Review = review }, parsed);
+        }
+    }
+
+    static bool SentHeader(string text)
+    {
+        int close = text.AsSpan().IndexOfAny(")]】〉>");
+        return close > 1 && close + 1 < text.Length && text[close + 1] != ':' &&
+            (text[0], text[close]) is (('(', ')') or ('[', ']') or ('【', '】') or ('〈', '〉') or ('<', '>')) &&
+            ChatLine.NormalizeChannel(text[1..close]) is "队伍" or "全体";
+    }
+
+    static bool MissingPlayer(OcrRow last, List<ChatLine> rows, out int tail)
+    {
+        tail = rows.Count;
+        if (last.Text.Length == 0) return true;
+        // A normal parsed player, a draft, and an excluded or unknown label
+        // must never become a different message on the second pass.
+        if (tail > 0 && rows[^1].Evidence?.SpeakerSample == last.Sample)
+        {
+            if (rows[^1].Body.Length != 0 || rows[^1].Speaker.Length == 0) return false;
+            tail--;
+        }
+        string first = Language.Fingerprint(last.Text);
+        return SentHeader(first) && (tail == rows.Count ? !first.Contains(':') : first.EndsWith(':'));
+    }
+
+    static bool RecoveredPlayer(OcrRow original, OcrRow second, ChatLine next)
+    {
+        if (next.Evidence?.SpeakerSample != second.Sample || !next.Speaker.Any(char.IsLetterOrDigit) ||
+            !next.Body.Any(char.IsLetterOrDigit) || second.Scores is not { } scores ||
+            scores.Length != second.Text.Length || scores.Any(score => !(score is > ChatTracker.WeakScore and <= 1)))
+            return false;
+        // Red is enemy all-chat. A blue sender can also be speaking in all-chat.
+        if (original.Ink.Header == ChatHeader.All && ChatLine.NormalizeChannel(next.Channel) != "全体") return false;
+        string candidate = Language.Fingerprint(second.Text);
+        if (!SentHeader(candidate)) return false;
+        if (original.Text.Length == 0) return true;
+        string first = Language.Fingerprint(original.Text);
+        // Repair a lost separator or missing body without rewriting any
+        // already readable label, name or text.
+        int colon = candidate.IndexOf(':');
+        return colon > 0 && (first.EndsWith(':') ? candidate[..(colon + 1)] == first : candidate.Remove(colon, 1) == first);
+    }
+
+    static long ReviewSample(ChatLine line, string? nickname)
+    {
+        if (ChatTracker.NeedsChannelReview(line)) return line.Evidence?.SpeakerSample ?? 0;
+        if (line.Evidence is not { ExplicitChannel: true } e ||
+            e.Body.Length != line.Body.Length || e.Speaker.Length != line.Speaker.Length) return 0;
+        long source = 0;
+        for (int i = 0; i < e.Body.Length; i++)
+        {
+            if (!(e.Body[i] is >= 0 and <= ChatTracker.WeakScore) || !char.IsLetterOrDigit(line.Body[i])) continue;
+            if (source != 0) return 0;
+            source = e.BodySample(i);
+        }
+        for (int i = 0; i < e.Speaker.Length; i++)
+        {
+            if (!(e.Speaker[i] is >= 0 and <= ChatTracker.WeakScore) || !char.IsLetterOrDigit(line.Speaker[i])) continue;
+            if (source != 0 || string.IsNullOrWhiteSpace(nickname) && !(line.ColorSelf && line.Speaker == "找"))
+                return 0;
+            source = e.SpeakerSample;
+        }
+        return source;
+    }
+
+    static SKBitmap IncreaseContrast(SKBitmap crop)
+    {
+        // Keep antialiased edges but suppress much of the moving, dark background.
+        var pixels = crop.Pixels;
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            var p = pixels[i];
+            byte gray = (byte)Math.Clamp((Math.Max(p.Red, Math.Max(p.Green, p.Blue)) - 96) * 2, 0, 255);
+            pixels[i] = new(gray, gray, gray);
+        }
+        return new SKBitmap(crop.Width, crop.Height, SKColorType.Bgra8888, SKAlphaType.Opaque) { Pixels = pixels };
+    }
+
     static void Release(List<CachedLine> rows)
     {
         foreach (var line in rows) line.Crop.Dispose();
@@ -403,15 +589,15 @@ public sealed class LocalOcr : IDisposable
 
     internal void ClearCache()
     {
-        lock (ocr) Release(previous);
+        lock (inference) Release(previous);
     }
 
     public void Dispose()
     {
-        lock (ocr)
+        lock (inference)
         {
             Release(previous);
-            ocr.Dispose();
+            ocr?.Dispose();
         }
     }
 }
