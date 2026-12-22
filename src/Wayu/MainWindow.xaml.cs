@@ -57,7 +57,7 @@ public partial class MainWindow : Window
     }
     internal MainWindow(Options settings, Action<Options> save, IModelVault vault,
         Func<List<AudioChoice>>? listDevices = null, LogScope log = default, SupportFiles? supportFiles = null,
-        Func<string, bool, string, bool, bool, TeamListenReport>? inspectTeamListen = null)
+        Func<string, bool, string, bool, bool, TeamListenReport>? inspectTeamListen = null, LanguagePackUpdater? languageUpdater = null)
     {
         this.settings = settings;
         this.save = save;
@@ -67,10 +67,13 @@ public partial class MainWindow : Window
             ? TeamListenCheck.Inspect
             : (id, available, _, checkTeam, checkMic) => TeamListenCheck.Evaluate(id, available, default, checkTeam, checkMic));
         this.supportFiles = supportFiles ?? SupportFiles.Installed;
+        this.languageUpdater = languageUpdater ?? LanguagePackUpdater.Production();
         appLog = log;
         InitializeComponent();
         RefreshSupport();
         VersionLabel.Text = $"v{App.DisplayVersion}";
+        UpdateSummary.Text = $"当前版本  v{App.DisplayVersion}";
+        RefreshLanguageVersion();
         CheckOnStartup.IsChecked = settings.AutoCheckUpdates;
         TranslationCard.Attach(false, models, () => ModelSaved(speech: false), log);
         SpeechCard.Attach(true, models, () => ModelSaved(speech: true), log);
@@ -1093,6 +1096,7 @@ public partial class MainWindow : Window
                 if (request.Current) SetReplyPhase(phase);
             })
         };
+        SetLanguageSession(live.Translator.Plan.Snapshot);
         Tick(null, EventArgs.Empty);
         timer.Start();
         worker = Task.Run(() => RunSession(live, ct));
@@ -1122,6 +1126,7 @@ public partial class MainWindow : Window
         if (worker != null) try { await worker; } catch (Exception) { /* The run handler reports failures. */ }
         live?.LogStop();
         running = null; session.Dispose(); worker = null; live = null;
+        SetLanguageSession(null);
         CloseOverlay(); Render(CaptionBoard.Sample(settings.JapanMode));
         ShowState("已暂停", false);
         Sources.IsEnabled = true;

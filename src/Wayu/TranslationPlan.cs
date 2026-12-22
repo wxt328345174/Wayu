@@ -1,4 +1,3 @@
-using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -7,16 +6,17 @@ namespace Wayu;
 internal sealed class TranslationPlan
 {
     internal bool Japan { get; }
-    internal LanguagePack Resources { get; }
-    internal string State { get; }
+    internal LanguagePack Resources => Snapshot.Pack;
+    internal string State => Snapshot.State;
     internal TermBook Terms => Japan ? Resources.Japan : Resources.HongKong;
 
     internal TranslationPlan(Options? settings = null, LanguagePack? resources = null)
     {
         Japan = settings?.JapanMode == true;
-        (Resources, State) = resources != null ? (resources, "builtin") :
-            LanguagePack.Load(Path.Combine(AppContext.BaseDirectory, "Wayu.lang"));
+        Snapshot = resources != null ? new(resources, "builtin") : LanguagePack.ReadLocal();
     }
+
+    internal LanguageSnapshot Snapshot { get; }
 
     internal SpeechHints Speech(bool dictate)
     {
@@ -56,7 +56,7 @@ internal sealed class TranslationPlan
             return !text.Any(c => char.IsControl(c) && !char.IsWhiteSpace(c)) &&
                 Language.Classify(text, Source.Voice) == ActionKind.Translate;
         if (text.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029')) return false;
-        static string Callout(string s) => Language.Fingerprint(CaptionText.Clean(s));
+        static string Callout(string s) => Language.Fingerprint(CaptionText.MatchKey(s));
         string call = Callout(text);
         return call != Callout(original) &&
             (text.Any(Language.Kana) || call is "了解" or "解除" or "設置" or "敵発見" or "裏注意" or "裏取り注意" ||

@@ -27,14 +27,16 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
     internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Volatile.Read(ref pending)}";
 
     public Task ChatAsync(ChatLine line, long at, int scan = 0) => Plan.Japan || !line.Eligible ? Task.CompletedTask :
-        RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam, author: line.Author);
+        RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam,
+            author: line.Author, displayBody: line.DisplayBody);
     public Task VoiceAsync(Clip clip) =>
         RunAsync(Source.Voice, "队友", "", clip, clip.Start);
     internal Task DictateAsync(Clip clip, DictationRequest request) =>
         RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request);
 
     async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0,
-        DictationRequest? dictation = null, string? channel = null, bool teamColor = false, ChatAuthor? author = null)
+        DictationRequest? dictation = null, string? channel = null, bool teamColor = false, ChatAuthor? author = null,
+        string? displayBody = null)
     {
         if (session.IsCancellationRequested || dictation is { Current: false }) return;
         var ct = dictation?.Token ?? session;
@@ -127,8 +129,12 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 }
             }
             session.ThrowIfCancellationRequested();
-            string original = CaptionText.Clean(body);
-            string output = action == ActionKind.ShowOriginal ? original : CaptionText.Clean(translation);
+            string presentedSource = displayBody ?? body;
+            var originalLanguage = CaptionText.OriginalLanguage(presentedSource, source, Plan.Japan);
+            var outputLanguage = action == ActionKind.ShowOriginal ? originalLanguage : dictation == null ?
+                CaptionLanguage.Chinese : Plan.Japan ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
+            string original = CaptionText.Format(presentedSource, originalLanguage);
+            string output = action == ActionKind.ShowOriginal ? original : CaptionText.Format(translation, outputLanguage);
             if (Log.Detailed)
                 Log.Debug("message.format", $"{trace} sourceChars={body.Length} outputChars={output.Length} cleaned={original != body || output != translation}");
             CopyResult? copy = null;
@@ -155,7 +161,9 @@ public sealed class Translator(ModelServices services, Action<Message> display, 
                 TeamColor = teamColor,
                 Copy = copy,
                 JapaneseOutput = Plan.Japan && dictation != null,
-                OriginalOnly = action == ActionKind.ShowOriginal
+                OriginalOnly = action == ActionKind.ShowOriginal,
+                OriginalLanguage = originalLanguage,
+                TranslationLanguage = outputLanguage
             });
         }
         catch (OperationCanceledException) when (session.IsCancellationRequested || dictation is { Current: false })

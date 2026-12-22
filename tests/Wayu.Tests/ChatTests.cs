@@ -345,7 +345,7 @@ public class ChatTests
 
         Assert.Equal(nickname == "Nova" ? new[] { true, true } : new[] { false, true, true }, messages.Select(m => m.FromSelf));
         Assert.Equal(nickname == "Nova" ? new long[] { 10, 10 } : new long[] { 10, 10, 10 }, messages.Select(m => m.At));
-        Assert.Equal(nickname == "Nova" ? new[] { "wait", "對面在繞後" } : new[] { "wait", "wait", "對面在繞後" }, messages.Select(m => m.Original));
+        Assert.Equal(nickname == "Nova" ? new[] { "wait", "对面在绕后" } : new[] { "wait", "wait", "对面在绕后" }, messages.Select(m => m.Original));
         Assert.Equal(1, session.Translator.Stats.Calls);
     }
 
@@ -437,7 +437,7 @@ public class ChatTests
         var prompt = Assert.Single(api.Prompts);
         Assert.Equal(new TranslationPlan().Compose("Nova, wait", Source.Chat).Prompt, prompt);
         Assert.EndsWith("\nNova, wait", prompt);
-        Assert.All(messages, m => Assert.Equal("Nova wait", m.Original));
+        Assert.All(messages, m => Assert.Equal("Nova, wait", m.Original));
     }
 
     [Fact]
@@ -744,7 +744,7 @@ public class ChatTests
         Assert.Equal(90, rows.Count);
         Assert.Equal(Enumerable.Range(0, 90).Select(x => (long)x), rows.Select(x => x.At));
         Assert.All(rows.Take(40), r => Assert.Equal(OfflineChatStub.Translation, r.Chinese));
-        Assert.Equal(Enumerable.Repeat("對面在繞後", 20).Concat(Enumerable.Repeat("对面在绕后", 15))
+        Assert.Equal(Enumerable.Repeat("对面在绕后", 35)
             .Concat(Enumerable.Repeat("等等 go", 15)), rows.Skip(40).Select(r => r.Chinese));
         Assert.All(rows.Skip(40), r => Assert.True(r.OriginalOnly));
         Assert.Equal(1, tx.Stats.Calls);

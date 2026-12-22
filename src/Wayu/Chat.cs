@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -38,6 +39,7 @@ public record ChatLine(string Channel, string Speaker, string Body)
     internal bool ColorSelf { get; init; }
     internal bool ColorTeam { get; init; }
     internal ChatAuthor? Author { get; init; }
+    internal string? DisplayBody { get; init; }
 
     SpeakerEvidence Identify(string? nickname)
     {
@@ -98,12 +100,16 @@ public record Message(long Id, long At, Source Source, string Speaker, string Or
     internal bool JapaneseOutput { get; init; }
     internal CopyResult? Copy { get; init; }
     internal bool OriginalOnly { get; init; }
+    internal CaptionLanguage OriginalLanguage { get; init; }
+    internal CaptionLanguage TranslationLanguage { get; init; }
 }
 public record Caption(Message Message, bool Latest)
 {
     public string Primary => Latest ? Message.Translation : Message.Chinese;
     public string? Secondary => Latest && !Message.OriginalOnly && Message.Original.Length > 0 ? Message.Original : null;
     public string? English => Latest && Message.Source == Source.Dictation ? Primary : Secondary;
+    internal CaptionLanguage PrimaryLanguage => Latest || Message.Source != Source.Dictation ?
+        Message.TranslationLanguage : Message.OriginalLanguage;
 }
 
 public sealed class Timeline(int capacity = Timeline.DefaultCapacity)
@@ -152,7 +158,7 @@ public static class Language
         return ActionKind.Ignore;
     }
 
-    static bool Han(Rune c) => c.Value is >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF ||
+    internal static bool Han(Rune c) => c.Value is >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF ||
         c.Value is >= 0x20000 and <= 0x3347F && Rune.IsLetter(c);
 
     internal static bool Kana(char c) => c is >= 'ぁ' and <= 'ゖ' or >= 'ァ' and <= 'ヺ';
@@ -265,7 +271,8 @@ public static partial class ChatParser
         OcrRow? preceding = null;
         foreach (var line in raw)
         {
-            var text = line.Text.Trim().Normalize(NormalizationForm.FormKC);
+            string rawText = line.Text.Trim();
+            var text = rawText.Normalize(NormalizationForm.FormKC);
             string? excluded = line.Ink.Header switch
             {
                 ChatHeader.Broadcast => "广播",
@@ -325,8 +332,14 @@ public static partial class ChatParser
             int colon = content.IndexOf(':');
             if (channel.Length > 0 && colon is > 0 and <= 45)
             {
-                var parsed = new ChatLine(channel, content[..colon].Trim(), content[(colon + 1)..].Trim())
-                    { ColorSelf = line.Ink.Self, ColorTeam = line.Ink.Header == ChatHeader.Team };
+                string normalizedBody = content[(colon + 1)..].Trim();
+                int bodyOffset = (match.Success ? match.Groups["content"].Index : 0) + colon + 1;
+                string? displayBody = rawText == text ? null : RawSuffix(rawText, text.AsSpan(0, bodyOffset), normalizedBody);
+                var parsed = new ChatLine(channel, content[..colon].Trim(), normalizedBody)
+                {
+                    ColorSelf = line.Ink.Self, ColorTeam = line.Ink.Header == ChatHeader.Team,
+                    DisplayBody = displayBody == normalizedBody ? null : displayBody
+                };
                 rows.Add(parsed);
                 canWrap = parsed.Eligible;
             }
@@ -339,12 +352,37 @@ public static partial class ChatParser
                 rows[^1].Body.Length + text.Length < 220 && Adjacent(preceding, line))
             {
                 var previous = rows[^1];
-                rows[^1] = previous with { Body = (previous.Body + " " + text).Trim() };
+                rows[^1] = previous with
+                {
+                    Body = (previous.Body + " " + text).Trim(),
+                    DisplayBody = previous.DisplayBody != null || rawText != text ?
+                        ((previous.DisplayBody ?? previous.Body) + " " + rawText).Trim() : null
+                };
             }
             else canWrap = false;
             preceding = line;
         }
         return rows;
+    }
+
+    // Map only the already parsed colon back to the OCR input. Keep Body and the
+    // existing parser/matcher/model normalization untouched.
+    static string RawSuffix(string original, ReadOnlySpan<char> normalizedPrefix, string fallback)
+    {
+        int normalizedOffset = normalizedPrefix.Length;
+        if (original.Length >= normalizedOffset && !char.IsHighSurrogate(original[normalizedOffset - 1]) &&
+            original[..normalizedOffset].Normalize(NormalizationForm.FormKC).AsSpan().SequenceEqual(normalizedPrefix))
+            return original[normalizedOffset..].Trim();
+        var chars = StringInfo.GetTextElementEnumerator(original);
+        int offset = 0;
+        while (chars.MoveNext())
+        {
+            string element = chars.GetTextElement();
+            offset += element.Normalize(NormalizationForm.FormKC).Length;
+            if (offset == normalizedOffset) return original[(chars.ElementIndex + element.Length)..].Trim();
+            if (offset > normalizedOffset) break;
+        }
+        return fallback;
     }
 
     static bool Adjacent(OcrRow? previous, OcrRow current)

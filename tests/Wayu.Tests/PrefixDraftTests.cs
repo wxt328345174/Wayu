@@ -75,7 +75,7 @@ public sealed class PrefixDraftTests
         session.AcceptScan(tracker, 0, [], 600);
         Scan(700, "（" + channel + "）我（角色甲）：wait: mid", hint, true);
         var sent = Assert.Single(displayed);
-        Assert.Equal("wait mid", sent.Original);
+        Assert.Equal("wait: mid", sent.Original);
         Assert.True(sent.FromSelf);
         Assert.Equal(canonical, ChatLine.NormalizeChannel(sent.Channel!));
         Assert.Equal(1, session.ChatRows);

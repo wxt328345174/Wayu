@@ -120,6 +120,10 @@
                       CornerRadius="4" Padding="5,1" Margin="7,1,0,0" VerticalAlignment="Center">
                 <TextBlock Name="VersionLabel" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource Muted}"/>
               </Border>
+              <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                      CornerRadius="4" Padding="5,1" Margin="6,1,0,0" VerticalAlignment="Center">
+                <TextBlock Name="LanguageVersionLabel" MaxWidth="96" TextTrimming="CharacterEllipsis" FontSize="10.5" Foreground="{StaticResource Muted}"/>
+              </Border>
             </StackPanel>
             <StackPanel Name="PageTabs" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Stretch">
               <RadioButton Name="NavHome" Style="{StaticResource WorkspaceTab}" Tag="&#xE80F;" Content="主页" Click="Navigate"/>
@@ -604,37 +608,55 @@
       <!-- 更新弹窗遮罩 -->
       <Border Name="UpdateLayer" Visibility="Collapsed" Background="#660E1C26"
               KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="UpdateKeyDown">
-        <Border Style="{StaticResource Card}" CornerRadius="12" Width="444" Padding="24,22" VerticalAlignment="Center">
+        <Border Style="{StaticResource Card}" CornerRadius="12" Width="482" Padding="22,17" VerticalAlignment="Center">
           <Border.Effect>
             <DropShadowEffect Color="#0E1C26" BlurRadius="28" ShadowDepth="6" Opacity="0.24"/>
           </Border.Effect>
-          <StackPanel>
-            <DockPanel>
-              <Border Style="{StaticResource IconBadge}" Width="32" Height="32" CornerRadius="8">
-                <TextBlock Text="&#xE72C;" FontFamily="{StaticResource Symbols}" FontSize="16" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
-              </Border>
-              <TextBlock Name="UpdateTitle" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Ink}" Text="版本更新"/>
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock Text="检查更新" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Ink}" Margin="0,0,0,10"/>
+            <ScrollViewer Grid.Row="1" MaxHeight="385" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel>
+                <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Padding="12,9">
+                  <StackPanel>
+                    <TextBlock Text="程序" Style="{StaticResource Label}"/>
+                    <TextBlock Name="UpdateTitle" FontWeight="SemiBold" Foreground="{StaticResource Ink}" Text="尚未检查程序更新" Margin="0,4,0,0"/>
+                    <TextBlock Name="UpdateSummary" Margin="0,3,0,5" FontSize="12.5" Foreground="{StaticResource AccentInk}" TextWrapping="Wrap"/>
+                    <Border Name="ReleaseNotesPanel" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,5,0,0" Visibility="Collapsed">
+                      <ScrollViewer MaxHeight="73" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <TextBlock Name="ReleaseNotes" TextWrapping="Wrap" FontSize="12" LineHeight="17" Foreground="{StaticResource Ink}"/>
+                      </ScrollViewer>
+                    </Border>
+                    <ProgressBar Name="UpdateProgress" Height="5" Margin="0,6,0,0" Visibility="Collapsed"/>
+                    <TextBlock Name="UpdateAdvice" Style="{StaticResource Note}" FontSize="12" Margin="0,4,0,0" Visibility="Collapsed" TextWrapping="Wrap"/>
+                    <WrapPanel HorizontalAlignment="Right" Margin="0,6,0,0">
+                      <Button Name="RetryUpdate" Content="检查程序更新" Click="RetryUpdates"/>
+                      <Button Name="OpenDownload" Content="手动下载" Click="OpenReleasePage" Margin="6,0,0,0" Visibility="Collapsed"/>
+                      <Button Name="InstallUpdate" Content="立即更新" Click="StartUpdate" Margin="6,0,0,0" Style="{StaticResource Primary}" Visibility="Collapsed"/>
+                    </WrapPanel>
+                  </StackPanel>
+                </Border>
+                <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Padding="12,9" Margin="0,8,0,0">
+                  <StackPanel>
+                    <TextBlock Text="语言包" Style="{StaticResource Label}"/>
+                    <TextBlock Name="LanguageUpdateVersions" FontSize="12.5" Foreground="{StaticResource AccentInk}" TextWrapping="Wrap" Margin="0,4,0,2"/>
+                    <TextBlock Name="LanguageUpdateStatus" Style="{StaticResource Note}" TextWrapping="Wrap"/>
+                    <ProgressBar Name="LanguageUpdateProgress" Height="5" Margin="0,6,0,0" Visibility="Collapsed"/>
+                    <WrapPanel HorizontalAlignment="Right" Margin="0,6,0,0">
+                      <Button Name="RetryLanguageUpdate" Content="检查语言包更新" Click="RetryLanguageUpdates"/>
+                      <Button Name="InstallLanguageUpdate" Content="仅更新语言包" Click="StartLanguageUpdate" IsEnabled="False" Margin="6,0,0,0" Style="{StaticResource Primary}"/>
+                      <Button Name="CancelLanguageUpdate" Content="取消下载" Click="CancelLanguageDownload" Margin="6,0,0,0" Visibility="Collapsed"/>
+                    </WrapPanel>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </ScrollViewer>
+            <DockPanel Grid.Row="2" Margin="0,10,0,0">
+              <Button Name="DismissUpdates" DockPanel.Dock="Right" Content="关闭" Click="CloseUpdates"/>
+              <CheckBox Name="CheckOnStartup" ToolTip="程序和语言包分别每 24 小时最多检查一次；仅检查，不下载。" Content="启动时自动检查更新" HorizontalAlignment="Left"
+                        Click="ChangeUpdatePreference" VerticalAlignment="Center"/>
             </DockPanel>
-            <TextBlock Name="UpdateSummary" Margin="0,10,0,12" FontSize="13" Foreground="{StaticResource AccentInk}" TextWrapping="Wrap"/>
-            <Border Name="ReleaseNotesPanel" Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource Line}" BorderThickness="1"
-                    CornerRadius="8" Padding="14,11" Visibility="Collapsed">
-              <ScrollViewer MaxHeight="146" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <TextBlock Name="ReleaseNotes" TextWrapping="Wrap" FontSize="12.5" LineHeight="20" Foreground="{StaticResource Ink}"/>
-              </ScrollViewer>
-            </Border>
-            <CheckBox Name="CheckOnStartup" ToolTip="每 24 小时检查一次 GitHub 正式版，点击立即更新才会下载。" Content="启动时自动检查更新" HorizontalAlignment="Left"
-                      Click="ChangeUpdatePreference" Margin="0,12,0,0"/>
-            <ProgressBar Name="UpdateProgress" Height="5" Margin="0,10,0,0" Visibility="Collapsed"
-                         Foreground="{StaticResource Accent}" Background="{StaticResource SurfaceSubtle}" BorderThickness="0"/>
-            <TextBlock Name="UpdateAdvice" Style="{StaticResource Note}" FontSize="12" Margin="0,6,0,0" Visibility="Collapsed" TextWrapping="Wrap"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-              <Button Name="DismissUpdates" Content="关闭" Click="CloseUpdates"/>
-              <Button Name="RetryUpdate" Content="重新检查" Click="RetryUpdates" Margin="8,0,0,0"/>
-              <Button Name="OpenDownload" Content="手动下载" Click="OpenReleasePage" Margin="8,0,0,0" Visibility="Collapsed"/>
-              <Button Name="InstallUpdate" Content="立即更新" Click="StartUpdate" Margin="8,0,0,0"
-                      Style="{StaticResource Primary}" Visibility="Collapsed"/>
-            </StackPanel>
-          </StackPanel>
+          </Grid>
         </Border>
       </Border>
     </Grid>

@@ -355,7 +355,7 @@ public sealed class DiagnosticTests : IDisposable
         var newTail=ChatParser.Parse(["(队伍) P: go B","(队伍) P: 666"]);
         session.AcceptScan(tracker,2,newTail,41220);
         session.AcceptScan(tracker,3,[..newTail,newTail[^1]],41440);
-        Assert.Equal(new[] {"wait","111","好的","對面在繞後","等我 peek","???","안녕","go B","666"},
+        Assert.Equal(new[] {"wait","111","好的","对面在绕后","等我 peek","???","안녕","go B","666"},
             messages.Select(m=>m.Original));
         Assert.Equal(messages.Count,messages.Select(m=>m.Id).Distinct().Count());
         Assert.All(messages.Where(m=>m.Original is not ("wait" or "go B")), m=>
@@ -364,6 +364,7 @@ public sealed class DiagnosticTests : IDisposable
             Assert.Null(new Caption(m,true).Secondary);
         });
         Assert.Equal(7,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=original")));
+        Assert.Contains(writer.Recent(), e => e.Code == "message.ready" && e.Matches("對面在繞後"));
         Assert.Equal(2,writer.Recent().Count(e=>e.Code=="message.ready" && e.Matches("route=cloud")));
         Assert.Equal(2,session.Translator.Stats.Calls);
         var plan = new TranslationPlan();
@@ -387,7 +388,7 @@ public sealed class DiagnosticTests : IDisposable
         await translator.ChatAsync(new("Team", "PrivatePlayer", "等 Jett now!"), 2);
 
         Assert.True(displayed[0].OriginalOnly);
-        Assert.Equal("等 Jett now", displayed[1].Original);
+        Assert.Equal("等 Jett now!", displayed[1].Original);
         string prompt = Assert.Single(api.Prompts);
         var entries = writer.Recent();
         Assert.Contains(entries, e => e.Code == "language.decision" && e.Matches("reason=half")
@@ -396,7 +397,7 @@ public sealed class DiagnosticTests : IDisposable
             && e.Matches("foreign=2") && e.Matches("total=3") && e.Matches("decision=Translate"));
         var request = Assert.Single(entries, e => e.Code == "translation.request");
         Assert.True(request.Matches("hits=1") && request.Matches($"promptChars={prompt.Length}"));
-        Assert.Contains(entries, e => e.Code == "message.format" && e.Matches("cleaned=True"));
+        Assert.Contains(entries, e => e.Code == "message.format" && e.Matches("cleaned=False") && e.Matches("msg=2"));
         Assert.Contains(entries, e => e.Code == "message.ready" && e.Matches("等 Jett now!"));
         string instruction = new TranslationPlan().Instruction(Source.Chat);
         Assert.DoesNotContain(entries, e => e.Code == "log.invalid" || e.ToString().Contains(instruction)

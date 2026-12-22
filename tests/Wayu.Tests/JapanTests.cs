@@ -106,8 +106,8 @@ public partial class VoiceTests
         Assert.DoesNotContain("ジェット", prompts[1]);
         Assert.Equal(plan.Instruction(Source.Dictation) + "\n等一下", prompts[2]);
         Assert.True(messages[2].OriginalOnly);
-        Assert.Equal(new[] { "模拟译文", "模拟译文", "我来守", "待って", "待って" }, messages.Select(m => m.Translation));
-        Assert.Equal(["待って", "待って"], clipboard.Writes);
+        Assert.Equal(new[] { "模拟译文", "模拟译文", "我来守", "待って！", "待って！" }, messages.Select(m => m.Translation));
+        Assert.Equal(["待って！", "待って！"], clipboard.Writes);
         Assert.True(messages[^1].JapaneseOutput);
     }
 

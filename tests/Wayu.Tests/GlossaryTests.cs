@@ -22,7 +22,11 @@ public class GlossaryTests
         Assert.Contains("OP", Pack.HongKongVoice);
         Assert.Contains("ジェット", Pack.JapanVoice);
         Assert.DoesNotContain("捷风", Pack.JapanVoice);
-        Assert.All(Pack.Data.Prompts, p => Assert.Contains("without punctuation", p));
+        if (typeof(LanguagePack).Assembly.GetManifestResourceInfo("Wayu.Language") != null)
+            Assert.All(Pack.Data.Prompts, p => Assert.Contains("without punctuation", p));
+        else
+            Assert.All(Pack.Data.Prompts.Concat(Pack.Data.Contexts),
+                p => Assert.DoesNotContain("punctuation", p, StringComparison.OrdinalIgnoreCase));
         Assert.All(Pack.Data.Rows, row =>
         {
             foreach (string name in TermBook.Names(row, 3))

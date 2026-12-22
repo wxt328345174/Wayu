@@ -372,7 +372,7 @@ public partial class VoiceTests
         Assert.Equal(1, translator.Stats.Calls);
         Assert.Equal(2, messages.Count);
         Assert.NotEqual(messages[0].Id, messages[1].Id);
-        Assert.All(messages, message => Assert.Equal("等我轉點", message.Chinese));
+        Assert.All(messages, message => Assert.Equal("等我转点", message.Chinese));
     }
 
     [Fact]
@@ -408,9 +408,9 @@ public partial class VoiceTests
         Assert.Equal(words.Length + translated.Length, t.Stats.Calls);
         var plan = new TranslationPlan();
         Assert.Equal(translated.Select(text => plan.Compose(text, Source.Voice).Prompt), mtPrompts);
-        string[] unchanged = ["中路两个", "先别走", "了解です", "120", "wait 先别走", "別 peek"];
-        Assert.Equal(unchanged.Concat(["模拟译文 1", "模拟译文 2", "模拟译文 3"]), messages.Select(m => m.Chinese));
-        Assert.Equal(unchanged.Concat(["別 peek yet", "Two mid", "Don't rotate"]), messages.Select(m => m.Original));
+        string[] unchanged = ["中路两个", "先别走", "了解です", "120", "wait，先别走", "别 peek"];
+        Assert.Equal(unchanged.Concat(["模拟译文 1！", "模拟译文 2！", "模拟译文 3！"]), messages.Select(m => m.Chinese));
+        Assert.Equal(unchanged.Concat(["别 peek yet", "Two mid!", "Don't rotate"]), messages.Select(m => m.Original));
         Assert.All(messages, m => Assert.Equal("队友", m.Speaker));
         Assert.All(messages.Take(originals.Length), m =>
         {

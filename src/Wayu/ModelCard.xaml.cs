@@ -316,7 +316,8 @@ public partial class ModelCard : UserControl
             if (request != current) return;
             current.Token.ThrowIfCancellationRequested();
             log.Info("connection.ok", $"{stage} ms={ms}");
-            var clean = CaptionText.Clean(text);
+            var locale = voice ? CaptionText.OriginalLanguage(text, Source.Voice, japan) : CaptionLanguage.Chinese;
+            var clean = CaptionText.Format(text, locale);
             var sample = text.Contains(key, StringComparison.Ordinal) || clean.Contains(key, StringComparison.Ordinal) ? "" :
                 "  ·  " + (clean.Length > 80 ? clean[..80] + "…" : clean);
             Report($"正常{(Changed ? "（未保存）" : "")}  ·  {ms} ms{sample}");

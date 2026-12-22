@@ -562,7 +562,7 @@ public partial class ModelTests
         Assert.All(messages, m =>
         {
             Assert.True(m.OriginalOnly);
-            Assert.Equal("去Ａ点 两个", m.Chinese);
+            Assert.Equal("去Ａ点，两个", m.Chinese);
         });
     }
 
@@ -1254,14 +1254,14 @@ public partial class ModelTests
             await session.Translator.VoiceAsync(VoiceTests.SyntheticClip(false));
             Assert.Equal(2, speechCalls);
             Assert.Equal(japan ? 2 : 3, mtCalls);
-            Assert.Equal(japan ? "Bに二人 80入れた フラッシュしないで" : "Two B hit for 80 Don't flash", clipboard.Written);
+            Assert.Equal(japan ? "Bに二人、80入れた。フラッシュしないで" : "Two B, hit for 80. Don't flash", clipboard.Written);
             var dictated = Assert.Single(rows, row => row.Source == Source.Dictation);
-            Assert.Equal("B点两个 打了80 别闪", dictated.Original);
+            Assert.Equal(directive, dictated.Original);
             Assert.Equal(clipboard.Written, dictated.Translation);
             Assert.Equal(CopyResult.Copied, dictated.Copy);
             var team = Assert.Single(rows, row => row.Source == Source.Voice);
-            Assert.Equal(japan ? "A main に二人 one low" : "Two B one low", team.Original);
-            Assert.Equal(japan ? "A大两个 一个残血" : "中路两个 B点一个", team.Translation);
+            Assert.Equal(japan ? "A main に二人, one low" : "Two B, one low", team.Original);
+            Assert.Equal(japan ? "A大两个，一个残血" : "中路两个，B点一个", team.Translation);
             Assert.Equal(japan ? 0 : 1, rows.Count(row => row.Source == Source.Chat));
         }
     }

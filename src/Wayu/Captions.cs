@@ -4,6 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using Rectangle = System.Drawing.Rectangle;
@@ -93,16 +94,27 @@ public sealed class CaptionBoard : Border
     const double ReplyGap = 4;
     internal double ReplyTop => replyPanel.View.TranslatePoint(new Point(), replyPanel.Container).Y;
     static readonly FontFamily CaptionFont = new("Segoe UI, Microsoft YaHei UI");
-    static TextBlock Text(string value, double font, Brush color) => new()
+    static readonly FontFamily ChineseFont = new("Microsoft YaHei UI, Segoe UI"), JapaneseFont = new("Yu Gothic UI, Meiryo UI, Segoe UI");
+    static readonly XmlLanguage ChineseText = XmlLanguage.GetLanguage("zh-CN"), JapaneseText = XmlLanguage.GetLanguage("ja-JP"),
+        NeutralText = XmlLanguage.GetLanguage("en-US");
+
+    static void ApplyLanguage(TextBlock block, CaptionLanguage language) => (block.FontFamily, block.Language) = language switch
     {
-        Text = value,
-        FontSize = font,
-        Foreground = color,
-        VerticalAlignment = VerticalAlignment.Top,
-        TextWrapping = TextWrapping.Wrap,
-        TextTrimming = TextTrimming.None,
-        FontFamily = CaptionFont
+        CaptionLanguage.Chinese => (ChineseFont, ChineseText),
+        CaptionLanguage.Japanese => (JapaneseFont, JapaneseText),
+        _ => (CaptionFont, NeutralText)
     };
+
+    static TextBlock Text(string value, double font, Brush color, CaptionLanguage language = CaptionLanguage.Neutral)
+    {
+        var text = new TextBlock
+        {
+            Text = value, FontSize = font, Foreground = color, VerticalAlignment = VerticalAlignment.Top,
+            TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.None
+        };
+        ApplyLanguage(text, language);
+        return text;
+    }
     public static Caption[] Sample(bool japan = false)
     {
         Message[] sample = japan ? [
@@ -112,7 +124,11 @@ public sealed class CaptionBoard : Border
             new(1, 1, Source.Chat, "聖祈", "Wait for me", "等我一下") { Channel = "队伍" },
             new(2, 2, Source.Voice, "蘇法", "Two mid one B", "中路两个 B 点一个"),
             new(3, 3, Source.Chat, "我", "Watch flank", "小心绕后") { Channel = "队伍" }];
-        return sample.Select((m, i) => new Caption(m, i == sample.Length - 1)).ToArray();
+        return sample.Select((m, i) => new Caption(m with
+        {
+            OriginalLanguage = japan ? CaptionLanguage.Japanese : CaptionLanguage.Neutral,
+            TranslationLanguage = CaptionLanguage.Chinese
+        }, i == sample.Length - 1)).ToArray();
     }
 
     // Keep these elements attached throughout a recording. Only the text and opacity change.
@@ -186,6 +202,8 @@ public sealed class CaptionBoard : Border
             AutomationProperties.SetHelpText(label, reply == null ? "" : reply.JapaneseOutput ? "中译日" : "中译英");
             translated.Text = reply?.Translation ?? "";
             original.Text = reply?.Original ?? "";
+            ApplyLanguage(translated, reply?.TranslationLanguage ?? CaptionLanguage.Neutral);
+            ApplyLanguage(original, reply?.OriginalLanguage ?? CaptionLanguage.Neutral);
             status.Text = phase == ReplyPhase.Recording ? "录音中" :
                 phase == ReplyPhase.Translating ? "翻译中" : reply?.Copy switch
             {
@@ -265,12 +283,12 @@ public sealed class CaptionBoard : Border
             line.Children.Add(who);
 
             var pair = new StackPanel();
-            var primary = Text(row.Primary, fontSize, Brushes.White);
+            var primary = Text(row.Primary, fontSize, Brushes.White, row.PrimaryLanguage);
             primary.FontWeight = FontWeights.SemiBold;
             pair.Children.Add(primary);
             if (row.Secondary is { } secondary)
             {
-                var original = Text(secondary, Math.Max(13, fontSize - 4), Brushes.White);
+                var original = Text(secondary, Math.Max(13, fontSize - 4), Brushes.White, m.OriginalLanguage);
                 original.Margin = new(0, 2, 0, 0);
                 pair.Children.Add(original);
             }

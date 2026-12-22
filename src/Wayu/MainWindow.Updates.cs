@@ -14,21 +14,33 @@ public partial class MainWindow
     PublicRelease? available;
     bool checking;
     CancellationTokenSource? downloading;
+    readonly LanguagePackUpdater languageUpdater;
+    LanguageOffer? languageOffer;
+    LanguageSnapshot localLanguage;
+    LanguageSnapshot? sessionLanguage;
+    int sessionLanguageRevision;
+    bool checkingLanguage;
+    bool hadExternalLanguage;
+    string? languageUpdateMessage;
+    CancellationTokenSource? languageDownloading;
     internal Func<UpdatePackage, IProgress<DownloadProgress>, CancellationToken, Task> InstallPackage { get; init; } =
         (package, progress, token) => package.InstallAsync(progress, token);
 
     async void CheckOnFirstRender(object? sender, EventArgs e)
     {
         ContentRendered -= CheckOnFirstRender;
-        await CheckUpdatesAsync(automatic: true);
+        await CheckStartupUpdatesAsync();
     }
+
+    internal Task CheckStartupUpdatesAsync() => Task.WhenAll(CheckUpdatesAsync(automatic: true), CheckLanguageUpdatesAsync(automatic: true));
 
     async void ShowUpdates(object sender, RoutedEventArgs e)
     {
         UpdateLayer.Visibility = Visibility.Visible;
         Workspace.IsEnabled = false;
         DismissUpdates.Focus();
-        if (available == null) await CheckUpdatesAsync(automatic: false);
+        RefreshLanguageVersion();
+        if (available == null && !LanguageCanInstall) await CheckUpdatesAsync(automatic: false);
     }
 
     async void RetryUpdates(object sender, RoutedEventArgs e) => await CheckUpdatesAsync(automatic: false);
@@ -49,7 +61,7 @@ public partial class MainWindow
         }
         checking = true;
         RetryUpdate.IsEnabled = false;
-        UpdateButton.Content = "检查中…";
+        RefreshUpdateActions();
         UpdateTitle.Text = "正在检查更新";
         UpdateSummary.Text = $"当前版本  v{App.DisplayVersion}";
         ShowRelease(null);
@@ -73,7 +85,7 @@ public partial class MainWindow
         {
             checking = false;
             RetryUpdate.IsEnabled = true;
-            UpdateButton.Content = available == null ? "检查更新" : "发现新版";
+            RefreshUpdateActions();
         }
     }
 
@@ -94,7 +106,7 @@ public partial class MainWindow
 
     internal async Task InstallUpdateAsync()
     {
-        if (closing || checking || downloading != null || pickingArea || available?.Package is not { } package) return;
+        if (closing || checking || downloading != null || languageDownloading != null || pickingArea || available?.Package is not { } package) return;
         if (TranslationCard.Changed || SpeechCard.Changed)
         {
             UpdateAdvice.Text = "请先保存或放弃模型配置改动再更新";
@@ -108,6 +120,7 @@ public partial class MainWindow
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token);
         downloading = cancel;
         CheckOnStartup.IsEnabled = RetryUpdate.IsEnabled = OpenDownload.IsEnabled = InstallUpdate.IsEnabled = false;
+        RefreshUpdateActions();
         DismissUpdates.Content = "取消下载";
         UpdateProgress.Value = 0;
         UpdateProgress.Visibility = Visibility.Visible;
@@ -144,8 +157,159 @@ public partial class MainWindow
             CheckOnStartup.IsEnabled = RetryUpdate.IsEnabled = OpenDownload.IsEnabled = InstallUpdate.IsEnabled = true;
             DismissUpdates.Content = "暂不更新";
             UpdateProgress.Visibility = Visibility.Collapsed;
+            RefreshUpdateActions();
         }
     }
+
+    bool LanguageCanInstall => languageOffer is { } offer &&
+        offer.Revision > Math.Max(localLanguage.Revision, Volatile.Read(ref sessionLanguageRevision));
+
+    internal void SetLanguageSession(LanguageSnapshot? active)
+    {
+        sessionLanguage = active;
+        Volatile.Write(ref sessionLanguageRevision, active?.Revision ?? 0);
+        RefreshLanguageVersion();
+    }
+
+    void RefreshLanguageVersion()
+    {
+        localLanguage = languageUpdater.ReadLocal();
+        hadExternalLanguage |= localLanguage.External;
+        var shown = sessionLanguage ?? localLanguage;
+        LanguageVersionLabel.Text = $"语言包 r{shown.Revision}";
+        LanguageVersionLabel.ToolTip = $"{(sessionLanguage.HasValue ? "会话使用" : "本机可用")} r{shown.Revision}（{(shown.External ? "外置" : "内置")}）" +
+            (LanguageActivationNote() is { Length: > 0 } info ? $"。{info}" : "");
+        LanguageUpdateVersions.Text = $"当前使用 r{shown.Revision}（{(shown.External ? "外置" : "内置")}） · 可用版本 " +
+            (languageOffer is { } offer ? $"r{offer.Revision}" : "未取得");
+        RefreshLanguageStatus();
+        RefreshUpdateActions();
+    }
+
+    string LanguageActivationNote()
+    {
+        string fallback = localLanguage.State switch
+        {
+            "older" => $"本机使用内置 r{localLanguage.Revision}：外置包未更新。",
+            "signature" => $"本机回退到内置 r{localLanguage.Revision}：外置包签名不通过。",
+            "invalid" => $"本机回退到内置 r{localLanguage.Revision}：外置包无效或不兼容。",
+            "oversize" => $"本机回退到内置 r{localLanguage.Revision}：外置包过大。",
+            "unreadable" => $"本机回退到内置 r{localLanguage.Revision}：外置包无法读取。",
+            "builtin" when hadExternalLanguage => $"本机回退到内置 r{localLanguage.Revision}：未找到外置语言包。",
+            _ => ""
+        };
+        if (sessionLanguage is { } session && (session.Revision != localLanguage.Revision || session.External != localLanguage.External))
+            return $"当前使用 r{session.Revision}，{(localLanguage.External ? "已安装" : "本机可用")} r{localLanguage.Revision}，下次开始翻译生效。" +
+                (fallback.Length == 0 ? "" : $" {fallback}");
+        return fallback;
+    }
+
+    void RefreshLanguageStatus()
+    {
+        string message = languageUpdateMessage ?? (!languageUpdater.IsConfigured ? "语言包在线源尚未部署；可离线使用本机资源。" : "尚未检查语言包更新。");
+        var note = LanguageActivationNote();
+        LanguageUpdateStatus.Text = note.Length == 0 ? message : $"{message}\n{note}";
+    }
+
+    void RefreshUpdateActions()
+    {
+        InstallUpdate.IsEnabled = downloading == null && languageDownloading == null && !checking;
+        RetryLanguageUpdate.IsEnabled = !checkingLanguage && languageDownloading == null;
+        InstallLanguageUpdate.IsEnabled = LanguageCanInstall && !checkingLanguage && languageDownloading == null && downloading == null;
+        UpdateButton.Content = available != null ? "发现新版" : LanguageCanInstall ? "语言包可更新" :
+            checking || checkingLanguage ? "检查中…" : "检查更新";
+    }
+
+    async void RetryLanguageUpdates(object sender, RoutedEventArgs e) => await CheckLanguageUpdatesAsync(automatic: false);
+
+    internal async Task CheckLanguageUpdatesAsync(bool automatic)
+    {
+        if (closing || updateLifetime.IsCancellationRequested || checkingLanguage || languageDownloading != null) return;
+        var now = DateTimeOffset.UtcNow;
+        if (automatic && (!languageUpdater.IsConfigured || !LanguagePackUpdater.Due(settings, now))) return;
+        if (!languageUpdater.IsConfigured)
+        {
+            RefreshLanguageVersion();
+            return;
+        }
+        settings.LastLanguageUpdateCheck = now;
+        try { save(settings); }
+        catch (Exception ex)
+        {
+            appLog.Error("settings.save_failed", ex);
+            if (automatic) return;
+        }
+        checkingLanguage = true;
+        languageOffer = null;
+        languageUpdateMessage = "正在检查语言包更新…";
+        RefreshLanguageVersion();
+        try
+        {
+            languageOffer = await languageUpdater.CheckAsync(updateLifetime.Token);
+            if (closing) return;
+            localLanguage = languageUpdater.ReadLocal();
+            languageUpdateMessage = LanguageCanInstall ? "有新语言包，可以单独更新。" :
+                languageOffer?.Revision == localLanguage.Revision ? "没有更新的语言包。" : "在线语言包不高于本机或当前会话，不会降级。";
+        }
+        catch (OperationCanceledException) when (updateLifetime.IsCancellationRequested) { }
+        catch (LanguageUpdateException ex) { languageUpdateMessage = ExplainLanguageUpdate(ex.Issue); }
+        finally
+        {
+            checkingLanguage = false;
+            if (!closing) RefreshLanguageVersion();
+        }
+    }
+
+    async void StartLanguageUpdate(object sender, RoutedEventArgs e) => await InstallLanguageUpdateAsync();
+    void CancelLanguageDownload(object sender, RoutedEventArgs e) => languageDownloading?.Cancel();
+
+    internal async Task InstallLanguageUpdateAsync()
+    {
+        if (closing || checkingLanguage || languageDownloading != null || downloading != null ||
+            !LanguageCanInstall || languageOffer is not { } offer) return;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token);
+        languageDownloading = cancel;
+        LanguageUpdateProgress.Value = 0;
+        LanguageUpdateProgress.Visibility = CancelLanguageUpdate.Visibility = Visibility.Visible;
+        languageUpdateMessage = "正在连接语言包更新源…";
+        RefreshLanguageVersion();
+        var progress = new Progress<DownloadProgress>(value =>
+        {
+            if (languageDownloading != cancel || cancel.IsCancellationRequested || closing) return;
+            LanguageUpdateProgress.Value = value.Percent;
+            languageUpdateMessage = value.Bytes == value.Size ? "正在校验并安装语言包…" : value.ToString();
+            RefreshLanguageStatus();
+        });
+        try
+        {
+            var installed = await languageUpdater.InstallAsync(offer, () => Volatile.Read(ref sessionLanguageRevision), progress, cancel.Token);
+            languageUpdateMessage = $"语言包 r{installed.Revision} 安装完成，无需重启。";
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { languageUpdateMessage = "已取消下载，语言包未更改。"; }
+        catch (LanguageUpdateException ex) { languageUpdateMessage = ExplainLanguageUpdate(ex.Issue); }
+        finally
+        {
+            languageDownloading = null;
+            if (!closing)
+            {
+                LanguageUpdateProgress.Visibility = CancelLanguageUpdate.Visibility = Visibility.Collapsed;
+                RefreshLanguageVersion();
+            }
+        }
+    }
+
+    static string ExplainLanguageUpdate(LanguageUpdateIssue issue) => issue switch
+    {
+        LanguageUpdateIssue.NotDeployed => "语言包在线源尚未部署。",
+        LanguageUpdateIssue.Missing => "更新源未提供语言包清单，无法判断是否有新版。",
+        LanguageUpdateIssue.Manifest => "语言包更新清单无效或不兼容。",
+        LanguageUpdateIssue.Timeout => "连接语言包更新源超时，可单独重试。",
+        LanguageUpdateIssue.Integrity => "语言包校验失败，未安装。",
+        LanguageUpdateIssue.NotNewer => "本机或会话已有相同或更高修订，已停止更新。",
+        LanguageUpdateIssue.Busy => "另一项语言包安装正在进行，请稍后重试。",
+        LanguageUpdateIssue.Storage => "程序目录不可写或文件被占用，无法安装语言包。",
+        LanguageUpdateIssue.Rollback => "自动恢复失败。当前会话不受影响，请检查程序目录中的语言包备份。",
+        _ => "无法连接语言包更新源，可单独重试。"
+    };
 
     void OpenReleasePage(object sender, RoutedEventArgs e)
     {
@@ -175,12 +339,14 @@ public partial class MainWindow
     void DismissUpdatePanel()
     {
         if (downloading != null) downloading.Cancel();
+        else if (languageDownloading != null) languageDownloading.Cancel();
         else HideUpdates();
     }
 
     void HideUpdates()
     {
         downloading?.Cancel();
+        languageDownloading?.Cancel();
         if (UpdateLayer.Visibility != Visibility.Visible) return;
         UpdateLayer.Visibility = Visibility.Collapsed;
         Workspace.IsEnabled = true;

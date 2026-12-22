@@ -10,6 +10,12 @@ namespace Wayu;
 internal sealed record LanguageData(int Schema, int Revision, int Feishu, string[] Contexts,
     string[] Prompts, string[][] Rows);
 
+internal readonly record struct LanguageSnapshot(LanguagePack Pack, string State)
+{
+    internal int Revision => Pack.Data.Revision;
+    internal bool External => State == "updated";
+}
+
 internal sealed class LanguagePack
 {
     internal LanguageData Data { get; }
@@ -52,7 +58,7 @@ internal sealed class LanguagePack
     const int KeyBytes = 91, Header = KeyBytes + 64;
     // A checkout builds with the published vocabulary and basic task instructions.
     // Release builds supply the signed snapshot instead. Both trust the same update key.
-    static LanguagePack ReadSourceDefaults(Stream vocabulary)
+    internal static LanguagePack ReadSourceDefaults(Stream vocabulary)
     {
         using var reader = new StreamReader(vocabulary);
         if (reader.ReadLine() != "分类\t中文标准名\t中文别名\t英文标准名\t英文别名\t日文标准名\t日文别名")
@@ -61,11 +67,9 @@ internal sealed class LanguagePack
         while (reader.ReadLine() is { } line) rows.Add(line.Split('\t'));
         static string Instruction(string from, string to) =>
             $"Translate this VALORANT call from {from} to {to}. Keep negations, locations and numbers. " +
-            "Distinguish damage from remaining HP. Use fitting terms. Return just the translation without punctuation.";
+            "Distinguish damage from remaining HP. Use fitting terms. Return just the translation.";
         return new(new LanguageData(1, 1, 348,
-            ["Transcribe Chinese and English team chat without punctuation.",
-             "Transcribe Japanese and English team chat without punctuation.",
-             "Transcribe the Chinese player without punctuation."],
+            ["Transcribe Chinese and English team chat.", "Transcribe Japanese and English team chat.", "Transcribe the Chinese player."],
             [Instruction("English or mixed Chinese and English", "Simplified Chinese"),
              Instruction("Japanese and English", "Simplified Chinese"),
              Instruction("Chinese", "English"), Instruction("Chinese", "Japanese")],
@@ -88,6 +92,14 @@ internal sealed class LanguagePack
         return (key, Decode(bytes.ToArray(), key));
     });
     internal static LanguagePack Default => BuiltIn.Value.Pack;
+    internal const int MaxUpdateBytes = 16 * 1024 * 1024;
+    internal static string LocalPath => Path.Combine(AppContext.BaseDirectory, "Wayu.lang");
+    internal static LanguageSnapshot ReadLocal(string? path = null)
+    {
+        var (pack, state) = Load(path ?? LocalPath);
+        return new(pack, state);
+    }
+    internal static LanguagePack VerifyUpdate(byte[] raw) => Decode(raw, BuiltIn.Value.Key);
     internal static LanguagePack Decode(byte[] raw, byte[] trustedKey)
     {
         if (raw.Length <= Header || !raw.AsSpan(0, KeyBytes).SequenceEqual(trustedKey))
@@ -109,7 +121,7 @@ internal sealed class LanguagePack
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             // Bound untrusted input before allocating. This is a transport guard, not a term limit.
-            if (file.Length > 16 * 1024 * 1024) return (baseline, "oversize");
+            if (file.Length > MaxUpdateBytes) return (baseline, "oversize");
             byte[] raw = new byte[file.Length];
             file.ReadExactly(raw);
             var pack = Decode(raw, trustedKey);

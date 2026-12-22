@@ -55,7 +55,7 @@ public class CalloutTests
                 plan.Compose(otherWords, Source.Voice).Prompt
             },
             handler.Prompts);
-        Assert.Equal(new[] { shortText, addressedText, teamWords, otherWords, teamWords, teamWords }.Select(CaptionText.Clean),
+        Assert.Equal(new[] { shortText, addressedText, teamWords, otherWords, teamWords, teamWords }.Select(s => CaptionText.Format(s)),
             messages.Select(m => m.Original));
         Assert.Equal(new[] { "sender", "second", "队友", "队友", "队友", "third" }, messages.Select(m => m.Speaker));
         Assert.Equal(new string?[] { "TEAM", "ALL", null, null, null, "ALL" }, messages.Select(m => m.Channel));

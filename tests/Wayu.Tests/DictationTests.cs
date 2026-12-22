@@ -317,9 +317,9 @@ public partial class VoiceTests
     public async Task DictationCopiesOnlyEnglishOncePerPressAndKeepsNormalVoiceRules()
     {
         const string mixed = "Two mid，先別 peek，wait for me to go B。";
-        const string original = "Two mid 先別 peek wait for me to go B";
+        const string original = "Two mid，先别 peek，wait for me to go B";
         const string subtitle = "中路两个，先别拉，等我去 B。";
-        const string english = "Two mid Don't peek yet Wait for me to go B";
+        const string english = "Two mid. Don't peek yet. Wait for me to go B";
         var clipboard = new MemoryClipboard { Busy = 1 };
         using var presses = new DictationPresses(clipboard, default);
         var clip = Spoken();
@@ -349,7 +349,7 @@ public partial class VoiceTests
                 Assert.Equal(Source.Voice, m.Source);
                 Assert.False(m.OriginalOnly);
                 Assert.Equal(original, m.Original);
-                Assert.Equal("中路两个 先别拉 等我去 B", m.Chinese);
+                Assert.Equal("中路两个，先别拉，等我去 B", m.Chinese);
             });
             Assert.Empty(clipboard.Writes);
             messages.Clear();

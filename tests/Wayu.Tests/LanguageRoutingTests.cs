@@ -103,33 +103,85 @@ public class LanguageRoutingTests
     }
 
     [Theory]
-    [InlineData("先别转，等我！", "先别转 等我")]
-    [InlineData("「ジェット、待って。」", "ジェット 待って")]
-    [InlineData("   Hold...\r\nwait,then go! ", "Hold wait then go")]
-    [InlineData("“Don't rush KAY/O!”", "Don't rush KAY/O")]
-    [InlineData("ＫＡＹ／Ｏ，20 H.P.!", "ＫＡＹ／Ｏ 20 H.P")]
-    [InlineData("go.now", "go now")]
-    [InlineData("I’ll smoke A—wait 1.5s!", "I’ll smoke A wait 1.5s")]
-    [InlineData("0:30，-120，50%！", "0:30 -120 50%")]
-    [InlineData("1,200 credits, 4,500!", "1,200 credits 4,500")]
-    [InlineData("都在吗？？", "都在吗")]
+    [InlineData("先别转，等我！", "先别转，等我！")]
+    [InlineData("别打。等我！", "别打。等我！")]
+    [InlineData("别打，等我？", "别打，等我？")]
+    [InlineData("Wait. Go now.  ", "Wait. Go now")]
+    [InlineData("等等...", "等等...")]
+    [InlineData("嗯……", "嗯……")]
+    [InlineData("好。。", "好。。")]
+    [InlineData("好．", "好．")]
+    [InlineData("好！。", "好！。")]
+    [InlineData("「ジェット、待って。」", "「ジェット、待って。」")]
+    [InlineData("敵は図書館にいる。", "敵は図書館にいる")]
+    [InlineData("   Hold...\r\nwait,then go! ", "Hold... wait,then go!")]
+    [InlineData("“Don't rush KAY/O!”", "“Don't rush KAY/O!”")]
+    [InlineData("ＫＡＹ／Ｏ，20 H.P.!", "ＫＡＹ／Ｏ，20 H.P.!")]
+    [InlineData("20 H.P.", "20 H.P.")]
+    [InlineData("No.", "No")]
+    [InlineData("50%.", "50%")]
+    [InlineData("go.now", "go.now")]
+    [InlineData("I’ll smoke A—wait 1.5s!", "I’ll smoke A—wait 1.5s!")]
+    [InlineData("0:30，-120，50%！", "0:30，-120，50%！")]
+    [InlineData("1,200 credits, 4,500!", "1,200 credits, 4,500!")]
+    [InlineData("真要打？！", "真要打？！")]
     [InlineData("???", "???")]
-    [InlineData("??\r\n?", "???")]
-    [InlineData("  👍！ ", "👍")]
-    public void FinalTextSeparatesWordsAndKeepsMeaningfulSymbols(string input, string expected)
+    [InlineData("。", "。")]
+    [InlineData("??\r\n?", "?? ?")]
+    [InlineData("  👍！ ", "👍！")]
+    public void FinalTextKeepsPunctuationExceptOneUnquotedSentenceStop(string input, string expected)
     {
-        var result = CaptionText.Clean(input);
+        var result = CaptionText.Format(input);
         Assert.Equal(expected, result);
-        Assert.Equal(result, CaptionText.Clean(result));
+        Assert.Equal(result, CaptionText.Format(result));
     }
 
     [Theory]
     [InlineData("“/all wait”")]
     [InlineData("。／all wait")]
     [InlineData("! /w hello")]
-    public void RemovingOuterQuotesCannotCreateALeadingSlash(string input)
+    public void FormattingRetainsPunctuationThatPrecedesASlash(string input)
     {
-        Assert.NotEqual('/', CaptionText.Clean(input).Normalize(System.Text.NormalizationForm.FormKC)[0]);
+        Assert.Equal(input, CaptionText.Format(input));
+        Assert.NotEqual('/', CaptionText.Format(input).Normalize(System.Text.NormalizationForm.FormKC)[0]);
+    }
+
+    [Theory]
+    [InlineData(false, "隊友說，別衝。", "队友说，别冲", "Chinese")]
+    [InlineData(true, "隊友說，別衝。", "队友说，别冲", "Chinese")]
+    [InlineData(true, "對面在繞後！", "对面在绕后！", "Chinese")]
+    [InlineData(true, "敵は図書館にいる。", "敵は図書館にいる", "Japanese")]
+    [InlineData(true, "敵発見, wait！", "敵発見, wait！", "Japanese")]
+    [InlineData(false, "敵発見。", "敵発見", "Japanese")]
+    [InlineData(true, "隊長。", "隊長", "Japanese")]
+    [InlineData(true, "ﾐｯﾄﾞに二人。", "ﾐｯﾄﾞに二人", "Japanese")]
+    [InlineData(false, "Wait for me!", "Wait for me!", "Neutral")]
+    public void CaptionLanguageProtectsJapaneseAndSimplifiesConfirmedChinese(bool japan, string input, string expected, string name)
+    {
+        var locale = CaptionText.OriginalLanguage(input, Source.Voice, japan);
+        Assert.Equal(name, locale.ToString());
+        Assert.Equal(expected, CaptionText.Format(input, locale));
+        Assert.Equal(expected, CaptionText.Format(expected, locale));
+    }
+
+    [Fact]
+    public async Task OriginalOCRKeepsWidePunctuationWithoutChangingTheParsedTextOrSpeaker()
+    {
+        var rows = ChatParser.Parse(["【隊伍】聖祈ﬀ：隊友說，別衝．", "接著等我？", "【隊伍】聖祈：。"]);
+        Assert.Equal(2, rows.Count);
+        var first = rows[0];
+        Assert.Equal("隊友說,別衝. 接著等我?", first.Body);
+        Assert.Equal("隊友說，別衝． 接著等我？", first.DisplayBody);
+        Assert.Equal("聖祈ff", first.Speaker);
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        var translator = new Translator(api.Services, shown.Add, Assert.Fail, default);
+        foreach (var row in rows) await translator.ChatAsync(row, 1);
+        Assert.Equal("队友说，别冲． 接着等我？", shown[0].Original);
+        Assert.Equal("聖祈ff", shown[0].Speaker);
+        Assert.Equal("。", shown[1].Original);
+        Assert.All(shown, item => Assert.True(item.OriginalOnly));
+        Assert.Empty(api.Prompts);
     }
 
     [Fact]
@@ -141,8 +193,8 @@ public class LanguageRoutingTests
         await translator.ChatAsync(new("密语", "SyntheticSender", "等我 go now!"), 1);
         await translator.ChatAsync(new("密语", "SyntheticSender", "快 go now!"), 2);
         Assert.Equal(new[] { true, false }, shown.Select(m => m.OriginalOnly));
-        Assert.Equal(new[] { "等我 go now", "快 go now" }, shown.Select(m => m.Original));
-        Assert.Equal("等我 go now", shown[0].Translation);
+        Assert.Equal(new[] { "等我 go now!", "快 go now!" }, shown.Select(m => m.Original));
+        Assert.Equal("等我 go now!", shown[0].Translation);
         string prompt = Assert.Single(api.Prompts);
         Assert.EndsWith("\n快 go now!", prompt);
         Assert.DoesNotContain("SyntheticSender", prompt);

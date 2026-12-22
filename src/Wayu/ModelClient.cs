@@ -117,8 +117,8 @@ internal sealed class ModelClient
         if (string.IsNullOrEmpty(instruction)) return false;
         if (text.Contains(instruction, StringComparison.OrdinalIgnoreCase)) return true;
         string first = instruction.Split('。', '.')[0];
-        var start = CaptionText.Clean(first.Length >= 24 ? first : instruction);
-        return text.Length >= start.Length && CaptionText.Clean(text).Contains(start, StringComparison.OrdinalIgnoreCase);
+        var start = CaptionText.MatchKey(first.Length >= 24 ? first : instruction);
+        return text.Length >= start.Length && CaptionText.MatchKey(text).Contains(start, StringComparison.OrdinalIgnoreCase);
     }
 
     static string? Field(JsonElement item, string name) =>
@@ -187,7 +187,7 @@ internal sealed class ModelClient
             throw new HubException("翻译模型回显了提示词，未使用该结果。");
         if (string.IsNullOrWhiteSpace(content) || content.Length > 500) throw new HubException("翻译结果为空或过长。");
         if (outgoing && (!TranslationPlan.ValidDictation(content, text, plan.Japan, hits) ||
-                         !TranslationPlan.ValidDictation(CaptionText.Clean(content), text, plan.Japan, hits)))
+                         !TranslationPlan.ValidDictation(CaptionText.Format(content), text, plan.Japan, hits)))
             throw new HubException(plan.Japan ? "没有得到完整的日文译文，未复制。" : "没有得到完整的英文译文，未复制。");
         return Regex.Replace(content.Trim(), @"\s+", " ");
     }
@@ -296,7 +296,7 @@ internal sealed class ModelClient
         }
         if (UsesSpeechHints && (EchoesInstruction(text, hints?.Context) ||
             hints?.Vocabulary is { Count: >= 8 } words && text.Length >= 16 &&
-            CaptionText.Clean(text).Contains(string.Join(" ", words.Take(8).Select(CaptionText.Clean)), StringComparison.OrdinalIgnoreCase)))
+            CaptionText.MatchKey(text).Contains(string.Join(" ", words.Take(8).Select(CaptionText.MatchKey)), StringComparison.OrdinalIgnoreCase)))
             throw new HubException("识别服务回显了提示词或热词，已忽略。");
         return text.Trim();
     }

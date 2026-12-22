@@ -21,6 +21,8 @@ public sealed record Options
     public bool AutoCheckUpdates { get; set; } = true;
     public bool SupportCollapsed { get; set; }
     public DateTimeOffset? LastUpdateCheck { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? LastLanguageUpdateCheck { get; set; }
     public const int DefaultPauseKey = 0x72; // F3
     public int PauseKey { get; set; } = DefaultPauseKey;
     public const int DefaultAreaKey = 0x73; // F4
