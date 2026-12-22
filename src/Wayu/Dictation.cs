@@ -18,13 +18,13 @@ internal sealed class DictationPresses(IReplyClipboard clipboard, CancellationTo
     DictationRequest? current;
     int number;
 
-    public DictationRequest Begin(int press = 0, bool directSend = false)
+    public DictationRequest Begin(int press = 0, bool directSend = false, CancellationToken sendToken = default)
     {
         if (current is { Current: true }) current.Supersede();
         CancelPending();
         pending = CancellationTokenSource.CreateLinkedTokenSource(session);
         number = press > 0 ? press : number + 1;
-        return current = new(clipboard, pending.Token, number, directSend);
+        return current = new(clipboard, pending.Token, number, directSend, sendToken);
     }
 
     void CancelPending()
@@ -39,12 +39,14 @@ internal sealed class DictationPresses(IReplyClipboard clipboard, CancellationTo
 }
 
 // A new key-down or pausing the session cancels even a request already in flight.
-internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationToken token, int press = 0, bool directSend = false)
+internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationToken token, int press = 0,
+    bool directSend = false, CancellationToken sendToken = default)
 {
     readonly uint sequence = clipboard.Sequence;
     volatile bool superseded;
     internal int Press => press;
     internal bool DirectSend => directSend;
+    internal CancellationToken SendToken => sendToken;
     internal string CancelReason => superseded ? "new_press" : "pause";
     internal void Supersede() => superseded = true;
     internal int CopyAttempts { get; private set; }

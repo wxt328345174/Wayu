@@ -36,7 +36,8 @@ public sealed class ChatCorrectionTests
         internal Message[] Shown => Timeline.Recent(8).Select(c => c.Message).ToArray();
         LiveSession.PendingChat? pending;
 
-        internal Replay(string nickname = "") => Session = new(new() { ChatNickname = nickname },
+        // Keep all eligible lines visible when testing the tracker's corrections.
+        internal Replay(string nickname = "", bool filter = false) => Session = new(new() { ChatNickname = nickname, ChatChineseFilter = filter },
             Api.Services, m => Timeline.Add(m), _ => { }, Assert.Fail, default) { ChatAuthorChanged = Changed.Add };
         internal void Scan(params ChatLine[] rows) =>
             Session.AcceptScan(Tracker, rows.Length, rows, Session.Scans * 220L + 10);
@@ -70,6 +71,29 @@ public sealed class ChatCorrectionTests
         }
         Assert.EndsWith("\nwatch flank", Assert.Single(r.Api.Prompts));
         Assert.Empty(r.Changed);
+    }
+
+    [Fact]
+    public void FilteredTailStillAnchorsHistoryAndDoesNotReplayAfterSwitchingOff()
+    {
+        using var r = new Replay(filter: true);
+        var past = Read("wait here");
+        var hidden = Read("先别 peek");
+        r.Scan(past, hidden);
+        Assert.Empty(r.Shown);
+        Assert.Empty(r.Api.Prompts);
+        Assert.Equal(2, r.Tracker.Count);
+        Assert.Contains("ignored=1", r.Session.Translator.Summary);
+        r.Session.Translator.Plan.ChatChineseFilter = false;
+        r.Scan(past, hidden);
+        Assert.Empty(r.Shown);
+        var next = Read("收到");
+        r.Scan(past, hidden, next);
+        Assert.Equal(next.Body, Assert.Single(r.Shown).Original);
+        r.Session.Translator.Plan.ChatChineseFilter = true;
+        r.Scan(hidden, next, Read("别 peek"));
+        Assert.Equal(new[] { "收到", "别 peek" }, r.Shown.Select(m => m.Original));
+        Assert.EndsWith("\n别 peek", Assert.Single(r.Api.Prompts));
     }
 
     [Theory]

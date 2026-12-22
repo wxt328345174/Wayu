@@ -61,7 +61,8 @@ public partial class VoiceTests
     [Theory]
     [InlineData(false, false, 'H')]
     [InlineData(true, true, 'H')]
-    [InlineData(false, true, 'G')]
+    [InlineData(false, false, 'G')]
+    [InlineData(true, true, 'G')]
     [InlineData(false, true, 0)]
     public void IneligibleDirectKeyIsNeverPolledAndOriginalKeyOnlyCopies(bool japan, bool enabled, int direct)
     {
@@ -82,6 +83,68 @@ public partial class VoiceTests
         Assert.False(keys.DirectSend);
         down = false;
         Assert.Equal(Permit.Released, keys.Check());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedKeyUsesTheSwitchAtPressTimeAndPollsOnlyOnce(bool enabled)
+    {
+        var config = new Options
+        {
+            DictationEnabled = true, DictationKey = 'G', DirectSendKey = 'G', DirectSendEnabled = enabled
+        };
+        int polls = 0;
+        bool down = false;
+        var keys = new MicrophoneKeys(config, key =>
+        {
+            Assert.Equal('G', key);
+            polls++;
+            return down;
+        });
+        Assert.Null(keys.Next());
+        down = true;
+        Assert.Equal(Source.Dictation, keys.Next());
+        Assert.Equal(2, polls);
+        Assert.Equal(enabled, keys.DirectSend);
+        config.DirectSendEnabled = !enabled;
+        Assert.Equal(Permit.Capture, keys.Check());
+        Assert.Equal(enabled, keys.DirectSend);
+        down = false;
+        Assert.Equal(Permit.Released, keys.Check());
+        Assert.Null(keys.Next());
+        down = true;
+        Assert.Equal(Source.Dictation, keys.Next());
+        Assert.Equal(!enabled, keys.DirectSend);
+        Assert.Equal(2, keys.Number);
+    }
+
+    [Fact]
+    public void EnablingASeparateHeldKeyWaitsForReleaseAndDisablingDoesNotEndItsRecording()
+    {
+        var config = new Options { DictationEnabled = true, DictationKey = 'G', DirectSendKey = 'H' };
+        HashSet<int> held = ['H'];
+        var keys = new MicrophoneKeys(config, held.Contains);
+        Assert.Null(keys.Next());
+        config.DirectSendEnabled = true;
+        Assert.Null(keys.Next());
+        Assert.Null(keys.Next());
+        held.Clear();
+        Assert.Null(keys.Next());
+        held.Add('H');
+        Assert.Equal(Source.Dictation, keys.Next());
+        config.DirectSendEnabled = false;
+        Assert.Equal(Permit.Capture, keys.Check());
+        Assert.True(keys.DirectSend);
+        held.Clear();
+        Assert.Equal(Permit.Released, keys.Check());
+        Assert.Null(keys.Next());
+        held.Add('H');
+        Assert.Null(keys.Next());
+        held.Add('G');
+        Assert.Equal(Source.Dictation, keys.Next());
+        Assert.False(keys.DirectSend);
+        Assert.Equal(2, keys.Number);
     }
 
     [Theory]

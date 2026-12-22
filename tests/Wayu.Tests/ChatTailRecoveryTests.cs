@@ -152,7 +152,7 @@ public sealed class ChatTailRecoveryTests(ITestOutputHelper output)
         readonly LiveSession session;
 
         internal ChatFrames(ModelServices? services = null) =>
-            session = new(new(), services ?? new(""), Subtitles.Add, _ => { }, Assert.Fail, default);
+            session = new(new() { ChatChineseFilter = false }, services ?? new(""), Subtitles.Add, _ => { }, Assert.Fail, default);
 
         internal void Scan(params ChatLine[] rows)
         {
@@ -274,7 +274,7 @@ public sealed class ChatTailRecoveryTests(ITestOutputHelper output)
     public void LiveChatDoesNotRepublishClippedOrEqualTail()
     {
         List<Message> subtitles = [];
-        var session = new LiveSession(new(), new(""), subtitles.Add, _ => { }, Assert.Fail, default);
+        var session = new LiveSession(new() { ChatChineseFilter = false }, new(""), subtitles.Add, _ => { }, Assert.Fail, default);
         var tracker = new ChatTracker();
         ChatLine a=L("第一条"), b=L("第二条"), c=L("同文");
         session.AcceptScan(tracker,1,[a],0);

@@ -244,7 +244,7 @@
                         <RowDefinition/><RowDefinition Height="Auto"/>
                       </Grid.RowDefinitions>
                       <TextBlock Style="{StaticResource Label}" Text="本次采集" Margin="0,0,0,6"/>
-                      <UniformGrid Grid.Row="1" Columns="2" Margin="3,2,3,6" IsEnabled="{Binding IsEnabled, ElementName=Sources}">
+                      <UniformGrid Grid.Row="1" Columns="2" Margin="3,2,3,6" Name="ModePicker">
                         <UniformGrid.Resources>
                           <Style TargetType="RadioButton">
                             <Setter Property="Cursor" Value="Hand"/>
@@ -278,17 +278,35 @@
                       </UniformGrid>
                       <UniformGrid Grid.Row="2" Name="Sources" Columns="1" Margin="0,2,0,0">
                         <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
-                          <CheckBox Name="ChatToggle" ToolTipService.ShowOnDisabled="True" Style="{StaticResource StretchToggle}" Content="文字聊天" Click="SaveToggle"/>
-                        </Border>
-                        <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
-                          <CheckBox Name="TeamVoiceToggle" ToolTip="通过 VB-CABLE 采集队友语音。" Style="{StaticResource StretchToggle}" Content="队友语音" Click="SaveToggle"/>
+                          <Grid>
+                            <Border IsEnabled="{Binding IsEnabled, ElementName=ModePicker}">
+                              <CheckBox Name="ChatToggle" ToolTipService.ShowOnDisabled="True" Style="{StaticResource StretchToggle}" Content="文字聊天" Click="SaveToggle"/>
+                            </Border>
+                            <Border Name="ChatFilterSlot" HorizontalAlignment="Right" Margin="0,0,46,0" Background="Transparent">
+                              <ToggleButton Name="ChatFilterToggle" Style="{StaticResource SourceActionStyle}" Content="中文过滤"
+                                            AutomationProperties.Name="文字聊天中文过滤" Click="ToggleChineseFilter"
+                                            ToolTip="隐藏不需要翻译的聊天消息。关闭后显示这些消息的原文。"/>
+                            </Border>
+                          </Grid>
                         </Border>
                         <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
                           <Grid>
-                            <CheckBox Name="DictationToggle" Style="{StaticResource StretchToggle}" Content="中译英" Click="SaveToggle"/>
+                            <CheckBox Name="TeamVoiceToggle" ToolTip="通过 VB-CABLE 采集队友语音。" Style="{StaticResource StretchToggle}" Content="队友语音" Click="SaveToggle"
+                                      IsEnabled="{Binding IsEnabled, ElementName=ModePicker}"/>
+                            <Border HorizontalAlignment="Right" Margin="0,0,46,0" Background="Transparent">
+                              <ToggleButton Name="TeamVoiceFilterToggle" Style="{StaticResource SourceActionStyle}" Content="中文过滤"
+                                            AutomationProperties.Name="队友语音中文过滤" Click="ToggleChineseFilter"
+                                            ToolTip="隐藏不需要翻译的队友语音。语音仍需先转写，关闭过滤后显示原文。"/>
+                            </Border>
+                          </Grid>
+                        </Border>
+                        <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
+                          <Grid>
+                            <CheckBox Name="DictationToggle" Style="{StaticResource StretchToggle}" Content="中译英" Click="SaveToggle"
+                                      IsEnabled="{Binding IsEnabled, ElementName=ModePicker}"/>
                             <!-- Keep the 36 px master switch right-aligned with the other sources. -->
                             <Border HorizontalAlignment="Right" Margin="0,0,46,0" Background="Transparent">
-                              <ToggleButton Name="DirectSendToggle" Style="{StaticResource DirectSendStyle}" Content="直接发送"
+                              <ToggleButton Name="DirectSendToggle" Style="{StaticResource SourceActionStyle}" Content="直接发送"
                                             AutomationProperties.Name="直接发送" Click="ToggleDirectSend" ToolTipService.ShowOnDisabled="True"/>
                             </Border>
                           </Grid>
@@ -432,7 +450,6 @@
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
                       </Grid.RowDefinitions>
                       <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal">
                         <Border Style="{StaticResource IconBadge}" Width="24" Height="24" Margin="0,0,8,0">
@@ -461,7 +478,7 @@
                       <TextBlock Grid.Row="5" Grid.Column="2" Name="DictationLabel" Text="中译英" Foreground="{StaticResource InkSecondary}" Margin="0,10,0,0"/>
                       <ComboBox Grid.Row="5" Grid.Column="3" Name="DictationButton" AutomationProperties.Name="中译英快捷键"
                                 Style="{StaticResource KeyPicker}" SelectionChanged="OptionChanged" Margin="0,10,0,0"
-                                IsEnabled="{Binding IsEnabled, ElementName=Sources}" ToolTip="开启中译英后，按住说中文，松开复制英文。默认 Mouse4。"/>
+                                IsEnabled="{Binding IsEnabled, ElementName=ModePicker}"/>
                       <TextBlock Grid.Row="3" Grid.Column="2" Text="框选区域" Foreground="{StaticResource InkSecondary}"/>
                       <ComboBox Grid.Row="3" Grid.Column="3" Name="AreaButton" AutomationProperties.Name="全局框选聊天区域快捷键"
                                 Style="{StaticResource KeyPicker}" SelectionChanged="ChangeAreaKey"
@@ -471,11 +488,10 @@
                       <TextBlock Grid.Row="7" Grid.Column="2" Name="DirectSendLabel" Text="直接发送" Foreground="{StaticResource InkSecondary}" Margin="0,10,0,0"/>
                       <ComboBox Grid.Row="7" Grid.Column="3" Name="DirectSendButton" AutomationProperties.Name="直接发送快捷键"
                                 Style="{StaticResource KeyPicker}" SelectionChanged="OptionChanged" Margin="0,10,0,0"
-                                IsEnabled="{Binding IsEnabled, ElementName=Sources}" ToolTipService.ShowOnDisabled="True"/>
-                      <TextBlock Grid.Row="8" Grid.Column="2" Grid.ColumnSpan="2" Name="DirectSendHint" Style="{StaticResource KeyWarning}"/>
+                                IsEnabled="{Binding IsEnabled, ElementName=ModePicker}" ToolTipService.ShowOnDisabled="True"/>
                     </Grid>
                   </Border>
-                  <StackPanel IsEnabled="{Binding IsEnabled, ElementName=Sources}">
+                  <StackPanel IsEnabled="{Binding IsEnabled, ElementName=ModePicker}">
                     <Border Name="ChatCard" Style="{StaticResource Card}">
                       <StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">

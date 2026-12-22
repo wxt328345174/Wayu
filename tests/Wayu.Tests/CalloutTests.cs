@@ -70,7 +70,8 @@ public class CalloutTests
     {
         var messages = new List<Message>();
         var warnings = new List<string>();
-        var t = new Translator(new ModelServices(""), messages.Add, warnings.Add, default);
+        var t = new Translator(new ModelServices(""), messages.Add, warnings.Add, default)
+            { Plan = new(new Options { ChatChineseFilter = false }) };
         await t.ChatAsync(new("Team", "sender", "wait"), 0);
         await t.ChatAsync(new("Team", "sender", "???"), 100);
         Assert.True(Assert.Single(messages).OriginalOnly);

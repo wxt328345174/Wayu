@@ -108,7 +108,8 @@ internal sealed class SideButtonListener : IDisposable
         this.window = window;
         this.log = log;
         if (TalkKey.IsSideButton(config.DictationKey)) Button = new(config.DictationKey);
-        if (config.CanDirectSend && TalkKey.IsSideButton(config.DirectSendKey)) DirectButton = new(config.DirectSendKey);
+        if (config.SupportsDirectSend && config.DirectSendKey != config.DictationKey &&
+            TalkKey.IsSideButton(config.DirectSendKey)) DirectButton = new(config.DirectSendKey);
         pump.Tick += CheckInput;
         window.AddHook(OnMessage);
     }

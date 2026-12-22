@@ -127,7 +127,7 @@ public class CaptureChatTests(ITestOutputHelper output)
     {
         var screen = new CaptureScreen("fixture", -1920, -800, 1920, 1080);
         var box = new Region(200, 100, 500, 220);
-        var options = new Options { TextEnabled = true, TeamVoiceEnabled = true };
+        var options = new Options { TextEnabled = true, TeamVoiceEnabled = true, ChatChineseFilter = false };
         options.Apply(box, screen.Width, screen.Height, screen.Device);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         using var handler = new Responses();

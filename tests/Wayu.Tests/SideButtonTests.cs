@@ -5,6 +5,49 @@ namespace Wayu.Tests;
 public partial class VoiceTests
 {
     [Theory]
+    [InlineData(TalkKey.Mouse4, 0x0040, 0x0080)]
+    [InlineData(TalkKey.Mouse5, 0x0100, 0x0200)]
+    public void SharedSideButtonKeepsTheOriginalRawPressAcrossSwitchChanges(int key, ushort down, ushort up)
+    {
+        var config = new Options { DictationEnabled = true, DictationKey = key, DirectSendKey = key };
+        var side = new SideButtonState(key);
+        var keys = new MicrophoneKeys(config, _ => false, side);
+        Assert.Null(keys.Next());
+        foreach (bool enabled in new[] { false, true })
+        {
+            side.Update(down, Environment.TickCount);
+            Assert.Equal(Source.Dictation, keys.Next());
+            config.DirectSendEnabled = !enabled;
+            Assert.Equal(Permit.Capture, keys.Check());
+            Assert.Equal(enabled, keys.DirectSend);
+            Assert.Null(keys.Next());
+            side.Update(up, Environment.TickCount);
+            Assert.Equal(Permit.Released, keys.Check());
+            Assert.Null(keys.Next());
+        }
+        Assert.Equal(2, keys.Number);
+    }
+
+    [Fact]
+    public void SeparateSideButtonHeldBeforeEnablingCannotCreateAPress()
+    {
+        var config = new Options { DictationEnabled = true, DictationKey = 'G', DirectSendKey = TalkKey.Mouse5 };
+        var direct = new SideButtonState(config.DirectSendKey);
+        var keys = new MicrophoneKeys(config, _ => false, directSide: direct);
+        Assert.Null(keys.Next());
+        direct.Update(0x0100, Environment.TickCount);
+        Assert.Null(keys.Next());
+        config.DirectSendEnabled = true;
+        Assert.Null(keys.Next());
+        direct.Update(0x0200, Environment.TickCount);
+        Assert.Null(keys.Next());
+        direct.Update(0x0100, Environment.TickCount);
+        Assert.Equal(Source.Dictation, keys.Next());
+        Assert.True(keys.DirectSend);
+        Assert.Equal(1, keys.Number);
+    }
+
+    [Theory]
     [InlineData(TalkKey.Mouse4, TalkKey.Mouse5)]
     [InlineData(TalkKey.Mouse5, TalkKey.Mouse4)]
     public void BothSideButtonsShareOneRecorderButOnlyTheTriggerCanReleaseIt(int copyKey, int sendKey)

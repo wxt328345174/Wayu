@@ -29,7 +29,25 @@ public class GlobalTests
     }
 
     [Fact]
-    public void DirectSendNeedsAnExplicitChoiceAndItsOwnValidHongKongKey()
+    public void ChineseFiltersDefaultOnForBothNewAndExistingProfilesAndRoundTripIndependently()
+    {
+        foreach (var options in new[] { new Options(), Options.Decode("""{"TextEnabled":false,"CableVoiceEnabled":true}""") })
+        {
+            Assert.True(options.ChatChineseFilter);
+            Assert.True(options.TeamVoiceChineseFilter);
+            var chatOnly = Options.Decode(JsonSerializer.Serialize(options with { TeamVoiceChineseFilter = false }));
+            Assert.True(chatOnly.ChatChineseFilter);
+            Assert.False(chatOnly.TeamVoiceChineseFilter);
+            var voiceOnly = Options.Decode(JsonSerializer.Serialize(options with { ChatChineseFilter = false }));
+            Assert.False(voiceOnly.ChatChineseFilter);
+            Assert.True(voiceOnly.TeamVoiceChineseFilter);
+            Assert.Equal(options.TextEnabled, voiceOnly.TextEnabled);
+            Assert.Equal(options.TeamVoiceEnabled, voiceOnly.TeamVoiceEnabled);
+        }
+    }
+
+    [Fact]
+    public void DirectSendNeedsAnExplicitChoiceAndAcceptsSharedOrSeparateHongKongKeys()
     {
         var legacy = Options.Decode("""{"DictationEnabled":true}""");
         Assert.False(legacy.CanDirectSend);
@@ -43,7 +61,9 @@ public class GlobalTests
         Assert.True(saved.CanDirectSend);
         Assert.False((saved with { JapanMode = true }).CanDirectSend);
         Assert.False((saved with { DictationEnabled = false }).CanDirectSend);
-        Assert.False((saved with { DictationKey = 'R' }).CanDirectSend);
+        var shared = Options.Decode(JsonSerializer.Serialize(saved with { DictationKey = 'R' }));
+        Assert.True(shared.CanDirectSend);
+        Assert.False((shared with { DirectSendEnabled = false }).CanDirectSend);
         Assert.False((saved with { DirectSendKey = 0 }).CanDirectSend);
         Assert.False((saved with { DirectSendKey = -1 }).CanDirectSend);
         foreach (var key in new[] { (int)'R', 0xA2 })

@@ -212,11 +212,13 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
             long languageMs = (long)Stopwatch.GetElapsedTime(languageStart).TotalMilliseconds;
             stats?.Language.Add(languageMs);
             Log.Info("language.decision", $"{trace} decision={action} reason={reason} foreign={foreign} total={total} ms={languageMs}");
-            if (action == ActionKind.Ignore)
+            bool filtered = action == ActionKind.ShowOriginal && Plan.FilterOriginal(source);
+            if (filtered || action == ActionKind.Ignore)
             {
                 Interlocked.Increment(ref ignored);
                 if (stats != null) Interlocked.Increment(ref stats.Ignored);
-                Log.Info("message.ignored", $"{trace} reason={reason}", LogEntry.FormatContent(original: body));
+                if (filtered) Log.Info("message.ignored", $"{trace} reason=filtered");
+                else Log.Info("message.ignored", $"{trace} reason={reason}", LogEntry.FormatContent(original: body));
                 if (dictation != null) error("未识别到中文，未复制。");
                 return;
             }

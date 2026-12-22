@@ -155,7 +155,7 @@ public static class Language
     {
         if (source == Source.Chat) return ClassifyIncoming(body, source, null, out reason, out _, out _);
 
-        // Dictation input and English clipboard validation never use the incoming majority rule.
+        // Dictation input and English clipboard validation never use the incoming language threshold.
         bool han = false, latin = false;
         reason = "unsupported";
         foreach (var c in body.Normalize(NormalizationForm.FormKC).EnumerateRunes())
@@ -257,7 +257,7 @@ public static class Language
         if (source == Source.Voice && !spoken) return ActionKind.Ignore;
         if (total == 0) return ActionKind.ShowOriginal;
         reason = 2 * foreign > total ? "majority" : 2 * foreign == total ? "half" : "minority";
-        return 2 * foreign > total ? ActionKind.Translate : ActionKind.ShowOriginal;
+        return 2 * foreign >= total ? ActionKind.Translate : ActionKind.ShowOriginal;
     }
 
     public static string Fingerprint(string text) =>

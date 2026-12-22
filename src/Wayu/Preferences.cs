@@ -52,9 +52,13 @@ public sealed record Options
     public bool DirectSendEnabled { get; set; }
     public int DirectSendKey { get; set; } = TalkKey.Mouse5;
     [JsonIgnore]
-    internal bool CanDirectSend => !JapanMode && DictationEnabled && DirectSendEnabled &&
-        DirectSendKey != DictationKey && TalkKey.Valid(DirectSendKey) && TalkKey.Valid(DictationKey);
+    internal bool SupportsDirectSend => !JapanMode && DictationEnabled &&
+        TalkKey.Valid(DirectSendKey) && TalkKey.Valid(DictationKey);
+    [JsonIgnore]
+    internal bool CanDirectSend => DirectSendEnabled && SupportsDirectSend;
     public bool TextEnabled { get; set; } = true;
+    public bool ChatChineseFilter { get; set; } = true;
+    public bool TeamVoiceChineseFilter { get; set; } = true;
     public string ChatNickname { get; set; } = "";
     // Keep the existing cable preference. Legacy SelfVoiceEnabled and PushToTalk fields are ignored.
     [JsonPropertyName("CableVoiceEnabled")]

@@ -267,7 +267,8 @@ public partial class ModelTests
         var clipboard = new TestClipboard();
         using var presses = new DictationPresses(clipboard, default);
         var rows = new List<Message>();
-        var translator = new Translator(services, rows.Add, Assert.Fail, default) { Plan = new(new Options { JapanMode = japan }) };
+        var translator = new Translator(services, rows.Add, Assert.Fail, default)
+            { Plan = new(new Options { JapanMode = japan, TeamVoiceChineseFilter = false }) };
         for (int i = 0; i < 2; i++)
             await translator.DictateAsync(VoiceTests.SyntheticClip(true), presses.Begin());
         Assert.Equal(target, clipboard.Written);
@@ -447,6 +448,10 @@ public partial class ModelTests
         var audio = Assert.Single(messages[1].GetProperty("content").EnumerateArray());
         Assert.Equal("data:audio/wav;base64," + Convert.ToBase64String(wav), audio.GetProperty("input_audio").GetProperty("data").GetString());
         Assert.NotEmpty(hints.Vocabulary!);
+        if (dictate || !plan.Japan)
+            Assert.Single(hints.Vocabulary!, word => word == "树屋");
+        else
+            Assert.DoesNotContain("树屋", hints.Vocabulary!);
         if (direct)
         {
             Assert.Equal(hints.Context, reference.GetProperty("text").GetString());
@@ -622,7 +627,8 @@ public partial class ModelTests
         var services = new ModelServices(new(QwenMtEndpoint(), "demo-text", http),
             new(Endpoint("bailian", true), "demo-voice", http));
         List<Message> messages = [];
-        var translator = new Translator(services, messages.Add, Assert.Fail, default);
+        var translator = new Translator(services, messages.Add, Assert.Fail, default)
+            { Plan = new(new Options { ChatChineseFilter = false, TeamVoiceChineseFilter = false }) };
         await translator.VoiceAsync(new(1, 100, Clip.EncodeWave([22, -25, 1, 5])));
         await translator.ChatAsync(new("TEAM", "sender", words), 101);
         Assert.Equal(1, recognitions);

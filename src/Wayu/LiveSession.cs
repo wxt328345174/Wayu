@@ -251,6 +251,19 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     internal bool ReadsCable => settings.TeamVoiceEnabled;
     internal bool ReadsMicrophone => settings.NeedsMicrophone;
     internal bool ReadsVoice => ReadsCable || ReadsMicrophone;
+    // Each temporary activation owns only the key sequence. Revoking it must
+    // leave recognition, the bilingual reply and clipboard copy intact.
+    volatile CancellationTokenSource? directSend = settings.CanDirectSend ? new() : null;
+    internal CancellationToken DirectSendToken => directSend?.Token ?? new(canceled: true);
+    internal bool DirectSendEnabled
+    {
+        get => directSend != null;
+        set
+        {
+            if (value && settings.SupportsDirectSend) directSend ??= new();
+            else Interlocked.Exchange(ref directSend, null)?.Cancel();
+        }
+    }
     internal IReplyClipboard ReplyClipboard { get; init; } = new WindowsReplyClipboard(0);
     internal DirectSender? ReplySender { get; init; }
     internal Action<long, bool>? ReplyKeysFinished { get; init; }
@@ -271,7 +284,8 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
             // Display the bilingual reply immediately, independently of the key sequence.
             long? copied = null;
             await Translator.DictateAsync(clip, request, id => copied = id);
-            if (copied is long id && request.DirectSend && settings.CanDirectSend && ReplySender != null)
+            if (copied is long id && request.DirectSend && !request.SendToken.IsCancellationRequested &&
+                DirectSendEnabled && ReplySender != null)
                 await SendReplyAsync(id, request);
         }
         finally { ReplyPhaseChanged?.Invoke(request, ReplyPhase.Idle); }
@@ -282,10 +296,17 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         string trace = $"msg={id} source=Dictation press={request.Press}";
         long start = Environment.TickCount64;
         bool complete;
-        try { complete = await ReplySender!.SendAsync(request.Token); }
+        using var send = CancellationTokenSource.CreateLinkedTokenSource(request.Token, request.SendToken);
+        try { complete = await ReplySender!.SendAsync(send.Token); }
         catch (OperationCanceledException) when (!request.Current)
         {
             Log.Info("direct.canceled", $"{trace} reason={request.CancelReason}");
+            return;
+        }
+        catch (OperationCanceledException) when (request.SendToken.IsCancellationRequested)
+        {
+            Log.Info("direct.canceled", $"{trace} reason=disabled");
+            if (request.Current) ReplyKeysFinished?.Invoke(id, false);
             return;
         }
         catch (Exception ex)
@@ -340,7 +361,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
             if (ocr == null) State("listening", ReadsCable ? "语音翻译中" : "等待按键");
             AudioLane Lane(bool microphone) => new(microphone, settings, model.CreateDetector(),
                 Submit, warn, Log, ReplyClipboard,
-                ListenForSideButton, ReplyPhaseChanged);
+                ListenForSideButton, ReplyPhaseChanged, () => DirectSendToken);
             if (ReadsCable) tasks.Add(RunAudio(Lane(false), ct));
             if (ReadsMicrophone) tasks.Add(RunAudio(Lane(true), ct));
         }

@@ -575,7 +575,7 @@
         </Setter>
     </Style>
 
-    <Style x:Key="DirectSendStyle" TargetType="ToggleButton">
+    <Style x:Key="SourceActionStyle" TargetType="ToggleButton">
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Foreground" Value="{StaticResource InkSecondary}"/>
         <Setter Property="FontSize" Value="12"/>

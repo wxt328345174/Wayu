@@ -18,6 +18,19 @@ public sealed class DiagnosticTests : IDisposable
     }
 
     [Fact]
+    public async Task ChineseFilterRecordsTheDecisionAndSkipWithoutPublishingChatText()
+    {
+        using var writer = new LogWriter(folder.FullName);
+        var tx = new Translator(new(""), _ => Assert.Fail(), Assert.Fail, default) { Log = writer.NewSession() };
+        await tx.ChatAsync(new("队伍", "测试队员", "先别 peek"), 10);
+        var entries = writer.Recent();
+        Assert.Contains(entries, e => e.Code == "language.decision" && e.Matches("reason=minority"));
+        Assert.Contains(entries, e => e.Code == "message.ignored" && e.Matches("reason=filtered"));
+        Assert.DoesNotContain(entries, e => e.Code is "log.invalid" or "message.ready" || e.ToString().Contains("先别"));
+        Assert.Equal(0, tx.Stats.Calls);
+    }
+
+    [Fact]
     public void RotatesOnlyOwnFilesAndResumesAfterRestart()
     {
         string other = Path.Combine(folder.FullName, "unrelated.log");
@@ -375,7 +388,7 @@ public sealed class DiagnosticTests : IDisposable
         var log = writer.NewSession();
         using var api = new OfflineChatStub();
         List<Message> messages = [];
-        var session = new LiveSession(new(), api.Services, messages.Add, _ => {}, Assert.Fail, default)
+        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, messages.Add, _ => {}, Assert.Fail, default)
             { Log = log };
         var parsed = ChatParser.Parse(new OcrRow[] {
             new("", Ink: new(ChatHeader.Broadcast)),
@@ -436,7 +449,7 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName);
         using var api = new OfflineChatStub();
         List<Message> messages=[];
-        var session=new LiveSession(new(),api.Services,messages.Add,_=>{},Assert.Fail,default)
+        var session=new LiveSession(new() { ChatChineseFilter = false },api.Services,messages.Add,_=>{},Assert.Fail,default)
             {Log=writer.NewSession()};
         var tracker=new ChatTracker();
         string[] raw=["(队伍) P: wait", "(队伍) P: 111", "(队伍) P: 好的",
@@ -481,16 +494,25 @@ public sealed class DiagnosticTests : IDisposable
         await translator.ChatAsync(new("Team", "PrivatePlayer", "等 Jett"), 1);
         await translator.ChatAsync(new("Team", "PrivatePlayer", "等 Jett now!"), 2);
 
-        Assert.True(displayed[0].OriginalOnly);
-        Assert.Equal("等 Jett now!", displayed[1].Original);
-        string prompt = Assert.Single(api.Prompts);
+        Assert.Equal(new[] { "等 Jett", "等 Jett now!" }, displayed.Select(m => m.Original));
+        Assert.All(displayed, m =>
+        {
+            Assert.False(m.OriginalOnly);
+            Assert.Equal(OfflineChatStub.Translation, m.Translation);
+        });
+        Assert.Equal(2, api.Prompts.Count);
         var entries = writer.Recent();
         Assert.Contains(entries, e => e.Code == "language.decision" && e.Matches("reason=half")
-            && e.Matches("foreign=1") && e.Matches("total=2") && e.Matches("decision=ShowOriginal"));
+            && e.Matches("foreign=1") && e.Matches("total=2") && e.Matches("decision=Translate"));
         Assert.Contains(entries, e => e.Code == "language.decision" && e.Matches("reason=majority")
             && e.Matches("foreign=2") && e.Matches("total=3") && e.Matches("decision=Translate"));
-        var request = Assert.Single(entries, e => e.Code == "translation.request");
-        Assert.True(request.Matches("hits=1") && request.Matches($"promptChars={prompt.Length}"));
+        var requests = entries.Where(e => e.Code == "translation.request").ToArray();
+        Assert.Equal(2, requests.Length);
+        for (int i = 0; i < requests.Length; i++)
+        {
+            Assert.True(requests[i].Matches($"msg={i + 1}") && requests[i].Matches("hits=1"));
+            Assert.True(requests[i].Matches($"promptChars={api.Prompts[i].Length}"));
+        }
         Assert.Contains(entries, e => e.Code == "message.format" && e.Matches("cleaned=False") && e.Matches("msg=2"));
         Assert.Contains(entries, e => e.Code == "message.ready" && e.Matches("等 Jett now!"));
         string instruction = new TranslationPlan().Instruction(Source.Chat);
@@ -504,7 +526,7 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         using var api = new OfflineChatStub();
         var displayed = new List<Message>();
-        var session = new LiveSession(new() { ChatNickname = "private" }, api.Services, displayed.Add, _ => { }, Assert.Fail, default)
+        var session = new LiveSession(new() { ChatNickname = "private", ChatChineseFilter = false }, api.Services, displayed.Add, _ => { }, Assert.Fail, default)
             { Log = writer.NewSession() };
         using var frame = new SKBitmap(64, 48, SKColorType.Bgra8888, SKAlphaType.Opaque);
         frame.Erase(SKColors.Black);
@@ -646,7 +668,10 @@ public sealed class DiagnosticTests : IDisposable
         using (var writer = new LogWriter(folder.FullName))
         {
             var t = new Translator(new ModelServices("private-key", client: http), messages.Add, warnings.Add, default)
-                { Log = writer.NewSession() };
+            {
+                Log = writer.NewSession(),
+                Plan = new(new Options { ChatChineseFilter = false, TeamVoiceChineseFilter = false })
+            };
             foreach (string body in new[] { "go B", "這裡", "秘密 abc", "private chat", "private chat" })
                 await t.ChatAsync(new("队伍", "PrivateSpeaker", body), 1);
             await t.VoiceAsync(new(1, 100, wav));

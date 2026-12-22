@@ -89,7 +89,7 @@ public partial class VoiceTests
             prompts.Add(text);
             return Task.FromResult(Translated(text.EndsWith("等一下") ? "待って！" : "模拟译文。"));
         }));
-        var options = new Options { JapanMode = true };
+        var options = new Options { JapanMode = true, TeamVoiceChineseFilter = false };
         var translator = new LiveSession(options, new("demo", client: http), messages.Add, _ => {}, Assert.Fail, default).Translator;
         await translator.VoiceAsync(Spoken());
         await translator.VoiceAsync(Spoken());

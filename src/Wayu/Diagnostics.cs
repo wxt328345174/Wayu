@@ -169,8 +169,8 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "prepare" or "end_to_end" or "recognize" or "parse" or "review" or "align",
             "state" => value is "loading" or "listening" or "screen_missing" or "reading" or "resolution_mismatch" or "retry",
             "reason" => value is "majority" or "minority" or "half" or "english" or "no_source" or "missing_key" or "voice_route"
-                or "unsaved" or "history_open" or "history" or "evicted" or "not_listed"
-                or "silence" or "no_packets" or "short_voice" or "no_voice" or "limit" or "pause" or "new_press"
+                or "unsaved" or "history_open" or "history" or "evicted" or "not_listed" or "filtered"
+                or "silence" or "no_packets" or "short_voice" or "no_voice" or "limit" or "pause" or "new_press" or "disabled"
                 or "http_error" or "invalid_credential" or "provider_error" or "invalid_json" or "invalid_response"
                 or "response_too_large" or "incomplete" or "sensitive_echo" or "instruction_echo" or "invalid_translation" or "missing_text"
                 or "queue_full" or "budget" or "replaced" or "unconfirmed" or "reset" or "timeout" or "canceled" or "released" or "invalid" or "device" or "error"

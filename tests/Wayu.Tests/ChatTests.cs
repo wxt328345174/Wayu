@@ -283,7 +283,7 @@ public class ChatTests
     {
         using var api = new OfflineChatStub();
         List<Message> shown = [];
-        var session = new LiveSession(new(), api.Services, shown.Add, _ => { }, Assert.Fail, default);
+        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, shown.Add, _ => { }, Assert.Fail, default);
         var tracker = new ChatTracker();
         LiveSession.PendingChat? pending = null;
         void Scan(params OcrRow[] rows) => session.ProcessChatScan(tracker, ref pending,
@@ -412,7 +412,7 @@ public class ChatTests
     {
         using var api = new OfflineChatStub();
         List<Message> messages = [];
-        var session = new LiveSession(new() { ChatNickname = nickname }, api.Services, messages.Add,
+        var session = new LiveSession(new() { ChatNickname = nickname, ChatChineseFilter = false }, api.Services, messages.Add,
             _ => { }, Assert.Fail, default);
         var tracker = new ChatTracker();
         const string mine = "（隊伍）我 （聖祈）：wait";
@@ -593,7 +593,7 @@ public class ChatTests
     [InlineData("(隊伍) 小明: 别 peek，等我", "别 peek,等我", ActionKind.ShowOriginal)]
     [InlineData("(密語) 小明: go now 快", "go now 快", ActionKind.Translate)]
     [InlineData("(隊伍) A: 對面在 B", "對面在 B", ActionKind.ShowOriginal)]
-    [InlineData("(隊伍) A: wait 𠮷", "wait 𠮷", ActionKind.ShowOriginal)]
+    [InlineData("(隊伍) A: wait 𠮷", "wait 𠮷", ActionKind.Translate)]
     [InlineData("(Team) Skye: 123", "123", ActionKind.ShowOriginal)]
     public void ClassifiesBodyOnly(string raw, string body, ActionKind expected)
     {
@@ -660,20 +660,20 @@ public class ChatTests
         var rows = ChatParser.Parse(["(隊伍) 我：go B", "[隊伍] 我（角色甲）: wait", "(队伍) 我: 好的", "(隊伍) 我: 别 peek", "(廣播) 我發出訊息"]);
         List<Message> result = [];
         using var api = new OfflineChatStub();
-        var t = new Translator(api.Services, result.Add, Assert.Fail, default);
+        var t = new Translator(api.Services, result.Add, Assert.Fail, default)
+            { Plan = new(new Options { ChatChineseFilter = false }) };
         var tracker = new ChatTracker();
         foreach (var row in rows)
             foreach (var line in tracker.Advance([row])) await t.ChatAsync(line, 1);
-        Assert.Equal(new[] { OfflineChatStub.Translation, OfflineChatStub.Translation, "好的", "别 peek" }, result.Select(m => m.Chinese));
-        Assert.Equal(2, t.Stats.Calls);
-        var original = result.Skip(2).ToArray();
-        Assert.All(original, m =>
-        {
-            Assert.True(m.OriginalOnly);
-            Assert.Equal(m.Original, new Caption(m, true).Primary);
-            Assert.Null(new Caption(m, true).Secondary);
-            Assert.Equal(m.Original, new Caption(m, false).Primary);
-        });
+        Assert.Equal(new[] { OfflineChatStub.Translation, OfflineChatStub.Translation, "好的", OfflineChatStub.Translation },
+            result.Select(m => m.Chinese));
+        Assert.Equal(3, t.Stats.Calls);
+        var original = Assert.Single(result, m => m.OriginalOnly);
+        Assert.Equal("好的", original.Original);
+        Assert.Equal(original.Original, new Caption(original, true).Primary);
+        Assert.Null(new Caption(original, true).Secondary);
+        Assert.Equal(original.Original, new Caption(original, false).Primary);
+        Assert.Equal("别 peek", new Caption(result[3], true).Secondary);
         Assert.Equal("我", result[0].Speaker);
     }
     [Fact]
@@ -754,7 +754,7 @@ public class ChatTests
         Assert.Equal(new[] { "系统有问题", "收到" }, valid.Select(row => row.Body));
         using var api = new OfflineChatStub();
         List<Message> messages = [];
-        var session = new LiveSession(new(), api.Services, messages.Add, _ => {}, Assert.Fail, default);
+        var session = new LiveSession(new() { ChatChineseFilter = false }, api.Services, messages.Add, _ => {}, Assert.Fail, default);
         var tracker = new ChatTracker();
         session.AcceptScan(tracker, 1, ChatParser.Parse(raw[..1]), 0);
         session.AcceptScan(tracker, raw.Length, ChatParser.Parse(raw[..^1]), 50);
@@ -820,7 +820,8 @@ public class ChatTests
     {
         var rows = new List<Message>();
         using var api = new OfflineChatStub();
-        var tx = new Translator(api.Services, rows.Add, _ => Assert.Fail(), default);
+        var tx = new Translator(api.Services, rows.Add, _ => Assert.Fail(), default)
+            { Plan = new(new Options { ChatChineseFilter = false }) };
         var tracker = new ChatTracker();
         var buffer = new List<string>();
         for (int i = 0; i < 100; i++)

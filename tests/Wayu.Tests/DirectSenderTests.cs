@@ -54,6 +54,89 @@ public partial class VoiceTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedKeyRespectsTheSessionToggleWithoutUpgradingAnEarlierPress(bool startEnabled)
+    {
+        var config = new Options
+        {
+            DictationEnabled = true, DictationKey = 'G', DirectSendKey = 'G', DirectSendEnabled = startEnabled
+        };
+        var clipboard = new MemoryClipboard();
+        using var presses = new DictationPresses(clipboard, default);
+        bool down = false;
+        var keys = new MicrophoneKeys(config, key => key == 'G' && down);
+        DictationRequest Press(LiveSession current)
+        {
+            var token = current.DirectSendToken;
+            Assert.Null(keys.Next(token));
+            down = true;
+            Assert.Equal(Source.Dictation, keys.Next(token));
+            var result = presses.Begin(keys.Number, keys.DirectSend, token);
+            down = false;
+            Assert.Equal(Permit.Released, keys.Check());
+            return result;
+        }
+        using var http = new HttpClient(new Fake((_, root, _) => Task.FromResult(
+            root.TryGetProperty("data", out _) ? Transcript("等我") : Translated("Wait for me."))));
+        List<Message> messages = [];
+        List<string> batches = [];
+        var session = new LiveSession(config, new("test", client: http), messages.Add, _ => { }, Assert.Fail, default)
+        {
+            ReplySender = new(batch => { batches.Add(KeyBatch(batch)); return (uint)batch.Length; },
+                (_, _) => Task.CompletedTask)
+        };
+        var pending = Press(session);
+        Assert.Equal(startEnabled, pending.DirectSend);
+        session.DirectSendEnabled = false;
+        session.DirectSendEnabled = true;
+        await session.TranslateReplyAsync(Spoken(), pending);
+        Assert.Empty(batches);
+        await session.TranslateReplyAsync(Spoken(), Press(session));
+        session.DirectSendEnabled = false;
+        await session.TranslateReplyAsync(Spoken(), Press(session));
+        Assert.Equal(new[] { "0D/0 0D/2", "11/0 56/0 56/2 11/2", "0D/0 0D/2" }, batches);
+        Assert.Equal(3, clipboard.Writes.Count);
+        Assert.Equal(3, messages.Count);
+        Assert.All(messages, m => Assert.Equal(CopyResult.Copied, m.Copy));
+    }
+
+    [Theory]
+    [InlineData(30, 1)]
+    [InlineData(20, 2)]
+    public async Task SwitchingDirectSendOffAndOnCancelsOnlyRemainingKeys(int toggleAt, int expected)
+    {
+        var clipboard = new MemoryClipboard();
+        using var presses = new DictationPresses(clipboard, default);
+        using var http = new HttpClient(new Fake((_, root, _) => Task.FromResult(
+            root.TryGetProperty("data", out _) ? Transcript("等我") : Translated("Wait for me."))));
+        int batches = 0;
+        List<Message> messages = [];
+        List<bool> results = [];
+        LiveSession session = null!;
+        session = new LiveSession(new() { DictationEnabled = true, DirectSendEnabled = true },
+            new("test", client: http), messages.Add, _ => { }, Assert.Fail, default)
+        {
+            ReplySender = new(batch => { batches++; return (uint)batch.Length; }, (ms, _) =>
+            {
+                if (toggleAt == ms)
+                {
+                    session.DirectSendEnabled = false;
+                    session.DirectSendEnabled = true;
+                }
+                return Task.CompletedTask;
+            }),
+            ReplyKeysFinished = (_, complete) => results.Add(complete)
+        };
+        var request = presses.Begin(directSend: true, sendToken: session.DirectSendToken);
+        await session.TranslateReplyAsync(Spoken(), request);
+        Assert.True(request.Current);
+        Assert.Equal(expected, batches);
+        Assert.False(Assert.Single(results));
+        Assert.Equal(Assert.Single(clipboard.Writes), Assert.Single(messages).Translation);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task InputFailureReportsIncompleteWithoutRetryingOrRemovingTheTranslation(bool throws)

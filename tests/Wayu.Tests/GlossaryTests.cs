@@ -73,6 +73,22 @@ public class GlossaryTests
     }
 
     [Fact]
+    public void JettChineseAliasKeepsTheCanonicalTranslationAndBothChineseSpeechHints()
+    {
+        foreach (bool japan in new[] { false, true })
+        {
+            var plan = new TranslationPlan(new Options { JapanMode = japan }, Pack);
+            foreach (var name in new[] { "捷风", "捷特" })
+            {
+                Assert.Single(plan.Speech(true).Vocabulary!, word => word == name);
+                Assert.Equal(!japan, plan.Speech(false).Vocabulary!.Contains(name));
+                Assert.Equal((name, japan ? "ジェット" : "Jett"), Assert.Single(plan.Compose(name + "来了", Source.Dictation).Hits));
+            }
+            Assert.Equal(("Jett", "捷风"), Assert.Single(plan.Terms.Match("Jett", false)));
+        }
+    }
+
+    [Fact]
     public void AllNonOverlappingMatchesFollowTheSentence()
     {
         const string text = "Jett A main with OP, Sage and Omen mid, spike down B site, smoke ct and flash market.";
@@ -88,6 +104,37 @@ public class GlossaryTests
         Assert.Empty(Pack.HongKong.Match("took 120 cover me don't swing", false));
         Assert.Empty(Pack.HongKong.Match("ジェット", false));
         Assert.Empty(Pack.HongKong.Match("捷风", false));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TreeHouseAddsOnlyAChineseRecognitionHint(bool japan)
+    {
+        var pack = new LanguagePack(Pack.Data with { Rows = [["点位", "中路", "", "mid", "", "ミッド", ""]] });
+        var plan = new TranslationPlan(new Options { JapanMode = japan }, pack);
+        Assert.Equal(["中路", "树屋"], plan.Speech(true).Vocabulary!);
+        Assert.Equal(japan ? new[] { "ミッド", "mid" } : ["mid", "中路", "树屋"], plan.Speech(false).Vocabulary!);
+        Assert.Equal(["中路"], pack.Chinese);
+        Assert.Equal(["mid", "中路"], pack.HongKongVoice);
+        Assert.Empty(plan.Terms.Match("树屋", true));
+    }
+
+    [Fact]
+    public void SupplementalHintNeverDuplicatesOrDisplacesPackWords()
+    {
+        var pack = new LanguagePack(Pack.Data with { Rows = [["测试", "甲", "树屋", "one", "", "一", ""]] });
+        var plan = new TranslationPlan(resources: pack);
+        Assert.Equal(["甲", "树屋"], plan.Speech(true).Vocabulary!);
+        Assert.Equal(["one", "甲", "树屋"], plan.Speech(false).Vocabulary!);
+
+        var rows = Enumerable.Range(0, LanguagePack.MaxSpeechWords / 2)
+            .Select(i => new[] { "测试", $"词{i}", "", $"Term{i}", "", "テスト", "" }).ToArray();
+        var full = new LanguagePack(Pack.Data with { Rows = rows });
+        Assert.Equal(2000, full.HongKongVoice.Length);
+        Assert.Equal(full.HongKongVoice, new TranslationPlan(resources: full).Speech(false).Vocabulary!);
+        rows[0][2] = "额外别名";
+        Assert.Throws<InvalidDataException>(() => new LanguagePack(Pack.Data with { Rows = rows }));
     }
 
     [Fact]
@@ -218,7 +265,8 @@ public class GlossaryTests
 
     [Theory]
     [InlineData("pack=updated revision=2 feishu=348 japan=False terms=101", true)]
-    [InlineData("source=Chat decision=ShowOriginal reason=half foreign=2 total=4", true)]
+    [InlineData("source=Chat decision=Translate reason=half foreign=2 total=4", true)]
+    [InlineData("source=Chat decision=ShowOriginal reason=minority foreign=1 total=4", true)]
     [InlineData("model=custom hits=12 promptChars=721 structured=False", true)]
     [InlineData("model=private-model", false)]
     [InlineData("words=secret", false)]

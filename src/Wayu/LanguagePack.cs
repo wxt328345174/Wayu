@@ -18,6 +18,7 @@ internal readonly record struct LanguageSnapshot(LanguagePack Pack, string State
 
 internal sealed class LanguagePack
 {
+    internal const int MaxSpeechWords = 2000;
     internal LanguageData Data { get; }
     internal TermBook HongKong { get; }
     internal TermBook Japan { get; }
@@ -49,7 +50,7 @@ internal sealed class LanguagePack
             var words = columns.SelectMany(c => speechRows.SelectMany(row => TermBook.Names(row, c)))
                 .DistinctBy(TermBook.Normalize).ToArray();
             // These limits belong to the Qwen Audio vocabulary API, not the source dictionary.
-            if (words.Length is 0 or > 2000 || words.Any(w => w.All(char.IsAscii)
+            if (words.Length is 0 or > MaxSpeechWords || words.Any(w => w.All(char.IsAscii)
                     ? w.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 7 : w.EnumerateRunes().Count() > 15))
                 throw new InvalidDataException();
             return words;

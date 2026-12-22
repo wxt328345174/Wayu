@@ -4,14 +4,14 @@ public class LanguageRoutingTests
 {
     [Theory]
     [InlineData("Two mid", 2, 2, ActionKind.Translate)]
-    [InlineData("别急 two mid", 2, 4, ActionKind.ShowOriginal)]
-    [InlineData("别 one-way", 1, 2, ActionKind.ShowOriginal)]
+    [InlineData("别急 two mid", 2, 4, ActionKind.Translate)]
+    [InlineData("别 one-way", 1, 2, ActionKind.Translate)]
     [InlineData("先别 peek", 1, 3, ActionKind.ShowOriginal)]
     [InlineData("别 push now", 2, 3, ActionKind.Translate)]
-    [InlineData("等我 go now", 2, 4, ActionKind.ShowOriginal)]
+    [InlineData("等我 go now", 2, 4, ActionKind.Translate)]
     [InlineData("go now 快", 2, 3, ActionKind.Translate)]
     [InlineData("OP", 1, 1, ActionKind.Translate)]
-    [InlineData("H.P. 低", 1, 2, ActionKind.ShowOriginal)]
+    [InlineData("H.P. 低", 1, 2, ActionKind.Translate)]
     [InlineData("go.now 快", 2, 3, ActionKind.Translate)]
     [InlineData("A/B/C 120", 0, 0, ActionKind.ShowOriginal)]
     [InlineData("Cypher A main with OP", 4, 4, ActionKind.Translate)]
@@ -22,10 +22,10 @@ public class LanguageRoutingTests
     [InlineData("捷风打了 120", 0, 4, ActionKind.ShowOriginal)]
     [InlineData("KAY/O 80", 1, 1, ActionKind.Translate)]
     [InlineData("spike down B", 2, 2, ActionKind.Translate)]
-    [InlineData("别ＤＯＮ’Ｔ", 1, 2, ActionKind.ShowOriginal)]
-    [InlineData("中 ＫＡＹ／Ｏ，A　Ｂ C", 1, 2, ActionKind.ShowOriginal)]
+    [InlineData("别ＤＯＮ’Ｔ", 1, 2, ActionKind.Translate)]
+    [InlineData("中 ＫＡＹ／Ｏ，A　Ｂ C", 1, 2, ActionKind.Translate)]
     [InlineData("A大，两个", 0, 3, ActionKind.ShowOriginal)]
-    [InlineData("wait 𠮷", 1, 2, ActionKind.ShowOriginal)]
+    [InlineData("wait 𠮷", 1, 2, ActionKind.Translate)]
     [InlineData("안녕 wait", 1, 3, ActionKind.ShowOriginal)]
     [InlineData("ジェット mid", 1, 5, ActionKind.ShowOriginal)]
     [InlineData("120", 0, 0, ActionKind.ShowOriginal)]
@@ -43,7 +43,10 @@ public class LanguageRoutingTests
 
     [Theory]
     [InlineData("ジェット mid", 5, 5, ActionKind.Translate)]
-    [InlineData("我来 mid ね", 2, 4, ActionKind.ShowOriginal)]
+    [InlineData("我来 mid ね", 2, 4, ActionKind.Translate)]
+    [InlineData("等我 設置", 2, 4, ActionKind.Translate)]
+    [InlineData("别 peek", 1, 2, ActionKind.Translate)]
+    [InlineData("A/B/C 120", 0, 0, ActionKind.ShowOriginal)]
     [InlineData("設置", 2, 2, ActionKind.Translate)]
     [InlineData("解除！", 2, 2, ActionKind.Translate)]
     [InlineData("下水道", 0, 3, ActionKind.ShowOriginal)]
@@ -81,6 +84,11 @@ public class LanguageRoutingTests
     [Fact]
     public void OutgoingChineseAndEnglishValidationRemainIndependent()
     {
+        const string half = "别 peek";
+        Assert.Equal(ActionKind.Translate, Language.ClassifyIncoming(half, Source.Voice, null, out _, out _, out _));
+        Assert.Equal(ActionKind.Translate, Language.ClassifyIncoming(half, Source.Dictation, null, out _, out _, out _));
+        Assert.False(TranslationPlan.ValidDictation(half, "别探头", false));
+        Assert.True(TranslationPlan.ValidDictation("Don't peek", "别探头", false));
         Assert.Equal(ActionKind.Translate, Language.Classify("别 push now", Source.Dictation));
         Assert.Equal(ActionKind.Ignore, Language.Classify("别 push now", Source.Voice));
         Assert.Equal(ActionKind.Ignore, Language.Classify("go B", Source.Dictation));
@@ -175,7 +183,8 @@ public class LanguageRoutingTests
         Assert.Equal("聖祈ff", first.Speaker);
         using var api = new OfflineChatStub();
         List<Message> shown = [];
-        var translator = new Translator(api.Services, shown.Add, Assert.Fail, default);
+        var translator = new Translator(api.Services, shown.Add, Assert.Fail, default)
+            { Plan = new(new Options { ChatChineseFilter = false }) };
         foreach (var row in rows) await translator.ChatAsync(row, 1);
         Assert.Equal("队友说，别冲． 接着等我？", shown[0].Original);
         Assert.Equal("聖祈ff", shown[0].Speaker);
@@ -185,19 +194,27 @@ public class LanguageRoutingTests
     }
 
     [Fact]
-    public async Task OnlyTheOverHalfPrivateChatBodyIsTranslated()
+    public async Task PrivateChatTranslatesOnlyTheCurrentBodyWhenAtLeastHalfForeign()
     {
         using var api = new OfflineChatStub();
         List<Message> shown = [];
-        var translator = new Translator(api.Services, shown.Add, Assert.Fail, default);
+        var translator = new Translator(api.Services, shown.Add, Assert.Fail, default)
+            { Plan = new(new Options { ChatChineseFilter = false }) };
+        await translator.ChatAsync(new("密语", "SyntheticSender", "先等我 go now!"), 0);
         await translator.ChatAsync(new("密语", "SyntheticSender", "等我 go now!"), 1);
         await translator.ChatAsync(new("密语", "SyntheticSender", "快 go now!"), 2);
-        Assert.Equal(new[] { true, false }, shown.Select(m => m.OriginalOnly));
-        Assert.Equal(new[] { "等我 go now!", "快 go now!" }, shown.Select(m => m.Original));
-        Assert.Equal("等我 go now!", shown[0].Translation);
-        string prompt = Assert.Single(api.Prompts);
-        Assert.EndsWith("\n快 go now!", prompt);
-        Assert.DoesNotContain("SyntheticSender", prompt);
-        Assert.DoesNotContain("等我", prompt);
+        Assert.Equal(new[] { true, false, false }, shown.Select(m => m.OriginalOnly));
+        Assert.Equal(new[] { "先等我 go now!", "等我 go now!", "快 go now!" }, shown.Select(m => m.Original));
+        Assert.Equal("先等我 go now!", shown[0].Translation);
+        Assert.All(shown.Skip(1), m => Assert.Equal(OfflineChatStub.Translation, m.Translation));
+        Assert.Equal(2, api.Prompts.Count);
+        Assert.EndsWith("\n等我 go now!", api.Prompts[0]);
+        Assert.EndsWith("\n快 go now!", api.Prompts[1]);
+        Assert.All(api.Prompts, prompt =>
+        {
+            Assert.DoesNotContain("SyntheticSender", prompt);
+            Assert.DoesNotContain("先等我", prompt);
+        });
+        Assert.DoesNotContain("等我", api.Prompts[1]);
     }
 }

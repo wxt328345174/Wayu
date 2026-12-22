@@ -222,7 +222,8 @@ public class IncomingTranslationTests : IDisposable
         using var handler = new DeferredFirst(status);
         handler.Release.SetResult();
         using var http = new HttpClient(handler);
-        var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default) { Log = writer.NewSession() };
+        var tx = new Translator(new("test", client: http), _ => { }, Assert.Fail, default)
+            { Log = writer.NewSession(), Plan = new(new Options { ChatChineseFilter = false }) };
         var author = new ChatAuthor("PrivateName");
         await tx.ChatAsync(new("队伍", author.Name, "收到") { Author = author }, 10);
         await tx.CorrectChatAsync(author, new("队伍", author.Name, "wait here"), 2, null);

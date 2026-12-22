@@ -1731,7 +1731,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         void Bind(int key) => window.PauseButton.SelectedItem = PauseShortcut.Choices.Single(k => k.Code == key);
         Bind(0);
         Assert.Equal(0, registered);
-        Assert.Equal("切换窗口后仍会采集\n选区内以英语为主的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
+        Assert.Equal("切换窗口后仍会采集\n选区内英语占一半或以上的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
         Assert.False(Send(stale));
         Assert.Equal(0, settings.PauseKey);
         Assert.Equal(0, saved());
@@ -1747,7 +1747,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Bind(0x78);
         Assert.Contains("占用", window.PauseHint.Text);
         Assert.Equal(Visibility.Visible, window.PauseWarning.Visibility);
-        Assert.Equal("切换窗口后仍会采集\n选区内以英语为主的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
+        Assert.Equal("切换窗口后仍会采集\n选区内英语占一半或以上的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
         window.PauseWarning.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         window.UpdateLayout();
         Assert.True(window.NavSettings.IsChecked);
@@ -1839,19 +1839,17 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         areaWindow.ToggleTranslation();
         WaitUntilStopped(areaWindow);
         areaWindow.Close();
+    }
 
-        static void WaitFor(Func<bool> condition)
+    static void WaitFor(Func<bool> condition)
+    {
+        var deadline = Environment.TickCount64 + 5000;
+        while (!condition())
         {
-            var deadline = Environment.TickCount64 + 5000;
-            while (!condition())
-            {
-                if (Environment.TickCount64 > deadline) throw new TimeoutException("Timed out waiting for condition.");
-                var frame = new System.Windows.Threading.DispatcherFrame();
-                System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
-                    System.Windows.Threading.DispatcherPriority.Background,
-                    new Action(() => frame.Continue = false));
-                System.Windows.Threading.Dispatcher.PushFrame(frame);
-            }
+            if (Environment.TickCount64 > deadline) throw new TimeoutException("Timed out waiting for condition.");
+            var frame = new DispatcherFrame();
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+            Dispatcher.PushFrame(frame);
         }
     }
 
@@ -2902,7 +2900,92 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
     }, 35);
 
     [Fact]
-    public Task DirectSendHasASeparateHongKongShortcutAndNeverReplacesCopy() => ui.RunAsync(_ =>
+    public Task ChineseFilterTogglesStaySeparateAcrossModeChangesAndLiveSessions() => ui.RunAsync(_ =>
+    {
+        var options = new Options { TeamVoiceEnabled = true, TeamInput = "team" };
+        var vault = new MemoryVault();
+        vault.Values[ModelStore.LegacyTarget] = "mock";
+        Options? saved = null;
+        LiveSession? active = null;
+        bool fail = false;
+        var win = new MainWindow(options, o =>
+        {
+            if (fail) throw new IOException();
+            saved = o with { };
+        }, vault, () => [new("team", "CABLE Output (VB-Audio Virtual Cable)", true)],
+            supportFiles: new SupportFiles("empty", _ => { }))
+        {
+            CaptionKeyHeld = _ => false,
+            RunSession = (session, ct) =>
+            {
+                Volatile.Write(ref active, session);
+                return Task.Delay(Timeout.Infinite, ct);
+            }
+        };
+        void Set(ToggleButton button, bool value)
+        {
+            Assert.True(button.IsEnabled);
+            button.IsChecked = value;
+            ClickUi(button);
+        }
+        try
+        {
+            foreach (var (width, height) in new[] { (778, 535), (1040, 695), (906, 600) })
+            {
+                RenderPanel((FrameworkElement)win.Content, width, height, "ChineseFilters");
+                foreach (var (toggle, master) in new[] { (win.ChatFilterToggle, win.ChatToggle), (win.TeamVoiceFilterToggle, win.TeamVoiceToggle) })
+                {
+                    Assert.Equal("中文过滤", toggle.Content);
+                    Assert.True(toggle.IsChecked);
+                    Assert.StartsWith(Assert.IsType<string>(master.Content), AutomationProperties.GetName(toggle));
+                    var slider = (Border)master.Template.FindName("Toggle", master);
+                    Assert.True(toggle.TranslatePoint(new Point(), master).X >= 56, $"Label overlaps filter at {width}");
+                    Assert.True(toggle.TranslatePoint(new Point(toggle.ActualWidth, 0), slider).X < 0);
+                }
+            }
+            Set(win.ChatFilterToggle, false);
+            Assert.False(saved!.ChatChineseFilter);
+            Assert.True(saved.TeamVoiceChineseFilter);
+            ClickUi(win.JapanMode);
+            Assert.Equal(Visibility.Collapsed, win.ChatFilterSlot.Visibility);
+            Assert.False(win.ChatFilterToggle.IsEnabled);
+            Assert.True(win.TeamVoiceFilterToggle.IsEnabled);
+            ClickUi(win.HongKongMode);
+            Assert.False(win.ChatFilterToggle.IsChecked);
+            Set(win.TeamVoiceToggle, false);
+            Assert.False(win.TeamVoiceFilterToggle.IsEnabled);
+            Assert.True(win.TeamVoiceFilterToggle.IsChecked);
+            Set(win.TeamVoiceToggle, true);
+            win.ToggleTranslation();
+            Assert.Equal("暂停翻译", win.StartButton.Content);
+            WaitFor(() => Volatile.Read(ref active) != null);
+            var plan = active!.Translator.Plan;
+            Assert.False(plan.ChatChineseFilter);
+            Assert.True(plan.TeamVoiceChineseFilter);
+            Assert.False(win.ChatToggle.IsEnabled);
+            Assert.False(win.TeamVoiceToggle.IsEnabled);
+            Set(win.ChatFilterToggle, true);
+            Set(win.TeamVoiceFilterToggle, false);
+            Assert.True(plan.ChatChineseFilter);
+            Assert.False(plan.TeamVoiceChineseFilter);
+            fail = true;
+            Set(win.TeamVoiceFilterToggle, true);
+            Assert.False(win.TeamVoiceFilterToggle.IsChecked);
+            Assert.False(plan.TeamVoiceChineseFilter);
+            fail = false;
+            StopSession(win);
+            Assert.True(saved!.ChatChineseFilter && saved.TextEnabled && saved.TeamVoiceEnabled);
+            Assert.False(saved.TeamVoiceChineseFilter);
+        }
+        finally
+        {
+            if (Equals(win.StartButton.Content, "暂停翻译")) StopSession(win);
+            win.Close();
+        }
+    }, 35);
+
+    [Fact]
+    public Task DirectSendAcceptsBothSharedAndSeparateHongKongShortcuts() => ui.RunAsync(_ =>
     {
         var settings = new Options { DictationEnabled = true, TeamVoiceEnabled = true };
         Options? saved = null;
@@ -2970,20 +3053,98 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             Set(win.DictationToggle, true);
             Assert.True(settings.CanDirectSend);
             Bind(settings.DictationKey);
-            Assert.Contains("冲突", win.DirectSendHint.Text);
-            Assert.False(saved!.DirectSendEnabled);
-            Set(win.DirectSendToggle, true);
-            Assert.False(win.DirectSendToggle.IsChecked);
-            Assert.True(settings.DictationEnabled);
-            Bind(TalkKey.Mouse5);
+            Assert.True(saved!.CanDirectSend);
+            Assert.True(win.DirectSendToggle.IsChecked);
+            Assert.Contains("共用", win.DirectSendGuide.Text);
+            Assert.Contains("当前窗口", win.DirectionHint.Text);
+            Assert.DoesNotContain("仅复制", win.DirectionHint.Text);
+            Assert.Contains("共用", Assert.IsType<string>(win.DictationButton.ToolTip));
+            Set(win.DirectSendToggle, false);
             Assert.False(settings.CanDirectSend);
+            Assert.Contains("复制英文", win.DirectionHint.Text);
             Set(win.DirectSendToggle, true);
+            Bind(TalkKey.Mouse5);
             Assert.True(settings.CanDirectSend);
+            Assert.Contains("仅复制", win.DirectionHint.Text);
             Set(win.DirectSendToggle, false);
             Assert.False(saved!.DirectSendEnabled);
             Assert.True(settings.DictationEnabled);
         }
         finally { win.Close(); }
+    }, 35);
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public Task LiveDirectSendToggleOnlyChangesCurrentSession(bool initial, bool shared) => ui.RunAsync(app =>
+    {
+        var settings = new Options
+        {
+            TextEnabled = false, DictationEnabled = true, Microphone = "mic",
+            DirectSendEnabled = initial, DirectSendKey = shared ? TalkKey.Mouse4 : Options.DefaultHistoryKey
+        };
+        var vault = new MemoryVault();
+        vault.Values[ModelStore.LegacyTarget] = "mock";
+        List<bool> saved = [];
+        LiveSession? active = null;
+        var win = new MainWindow(settings, o => saved.Add(o.DirectSendEnabled), vault,
+            () => [new("mic", "测试麦克风")], supportFiles: new SupportFiles("empty", _ => { }))
+        {
+            CaptionKeyHeld = _ => false,
+            PickChatAreaFromHotkey = (_, _) => null,
+            RunSession = (session, ct) =>
+            {
+                Volatile.Write(ref active, session);
+                return Task.Delay(Timeout.Infinite, ct);
+            }
+        };
+        try
+        {
+            Assert.Equal(initial, win.DirectSendToggle.IsChecked);
+            win.ToggleTranslation();
+            Assert.Equal("暂停翻译", win.StartButton.Content);
+            var overlay = Assert.Single(app.Windows.OfType<Overlay>());
+            overlay.Opacity = 0;
+            WaitFor(() => Volatile.Read(ref active) != null);
+            var session = active!;
+            Assert.NotNull(session.ReplySender);
+            Assert.Equal(initial, session.DirectSendEnabled);
+            Assert.True(win.DirectSendToggle.IsEnabled);
+            Assert.Contains("暂停后恢复", Assert.IsType<string>(win.DirectSendToggle.ToolTip));
+            Assert.False(win.ChatToggle.IsEnabled);
+            Assert.False(win.TeamVoiceToggle.IsEnabled);
+            Assert.False(win.DictationToggle.IsEnabled);
+            Assert.False(win.JapanMode.IsEnabled);
+            Assert.False(win.DictationButton.IsEnabled);
+            Assert.False(win.DirectSendButton.IsEnabled);
+            foreach (bool enabled in new[] { !initial, initial, !initial })
+            {
+                win.DirectSendToggle.IsChecked = enabled;
+                ClickUi(win.DirectSendToggle);
+                Assert.Equal(enabled, session.DirectSendEnabled);
+                Assert.Equal(enabled, win.DirectionHint.Text.Contains("当前窗口"));
+                Assert.Equal(enabled && !shared, win.HistoryHint.Text.Contains("冲突"));
+                Assert.Same(overlay, Assert.Single(app.Windows.OfType<Overlay>()));
+                Assert.Equal(initial, settings.DirectSendEnabled);
+            }
+            // Automatic pause/resume for calibration preserves the temporary choice.
+            win.TriggerAreaSelection();
+            WaitFor(() => Volatile.Read(ref active) != session);
+            Assert.Equal(!initial, active!.DirectSendEnabled);
+            Assert.Equal(!initial, win.DirectSendToggle.IsChecked);
+            StopSession(win);
+            Assert.Equal(initial, win.DirectSendToggle.IsChecked);
+            Assert.Equal(initial, win.DirectionHint.Text.Contains("当前窗口"));
+            Assert.Empty(win.HistoryHint.Text);
+            Assert.NotEmpty(saved);
+            Assert.All(saved, value => Assert.Equal(initial, value));
+        }
+        finally
+        {
+            if (Equals(win.StartButton.Content, "暂停翻译")) StopSession(win);
+            win.Close();
+        }
     }, 35);
 
     [Fact]
@@ -3001,7 +3162,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         try
         {
             var root = (FrameworkElement)win.Content;
-            Assert.Contains("以英语为主的私聊", Assert.IsType<string>(win.ChatToggle.ToolTip));
+            Assert.Contains("英语占一半或以上的私聊", Assert.IsType<string>(win.ChatToggle.ToolTip));
             Assert.Equal("中译英快捷键", AutomationProperties.GetName(win.DictationButton));
             Assert.Contains("计费", Assert.IsType<string>(win.StartButton.ToolTip));
             int areaKey = 0;

@@ -8,6 +8,15 @@ internal enum TranslationFormat { Inline, System, QwenMt }
 internal sealed class TranslationPlan
 {
     internal bool Japan { get; }
+    // The UI can change these independently while the session is running.
+    internal volatile bool ChatChineseFilter;
+    internal volatile bool TeamVoiceChineseFilter;
+    internal bool FilterOriginal(Source source) => source switch
+    {
+        Source.Chat => ChatChineseFilter,
+        Source.Voice => TeamVoiceChineseFilter,
+        _ => false
+    };
     internal LanguagePack Resources => Snapshot.Pack;
     internal string State => Snapshot.State;
     internal TermBook Terms => Japan ? Resources.Japan : Resources.HongKong;
@@ -15,6 +24,8 @@ internal sealed class TranslationPlan
     internal TranslationPlan(Options? settings = null, LanguagePack? resources = null)
     {
         Japan = settings?.JapanMode == true;
+        ChatChineseFilter = settings?.ChatChineseFilter ?? true;
+        TeamVoiceChineseFilter = settings?.TeamVoiceChineseFilter ?? true;
         Snapshot = resources != null ? new(resources, "builtin") : LanguagePack.ReadLocal();
     }
 
@@ -24,6 +35,11 @@ internal sealed class TranslationPlan
     {
         var context = Resources.Data.Contexts[dictate ? 2 : Japan ? 1 : 0];
         var words = dictate ? Resources.Chinese : Japan ? Resources.JapanVoice : Resources.HongKongVoice;
+        // Supplement Chinese recognition only. The signed vocabulary always takes priority.
+        const string treeHouse = "树屋";
+        if ((dictate || !Japan) && words.Length < LanguagePack.MaxSpeechWords &&
+            !words.Any(word => TermBook.Normalize(word) == treeHouse))
+            words = [.. words, treeHouse];
         return new(dictate ? "zh" : null, context, words, dictate ? ["zh"] : Japan ? ["ja", "en"] : null);
     }
 

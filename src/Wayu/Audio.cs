@@ -508,14 +508,15 @@ internal sealed record TalkKey(int Code, string Label)
 
 internal enum Permit { Capture, Released, Invalid, TooLong, Gap }
 
-// Both actions share a microphone. Latch one action until its own key is released,
-// then require both keys up before accepting a new recording.
+// Both actions share a microphone. Latch the intent on down, then require all
+// enabled keys up before accepting a new recording.
 internal sealed class MicrophoneKeys(Options config, Func<int, bool> held, SideButtonState? side = null,
     LogScope log = default, SideButtonState? directSide = null)
 {
-    readonly int directKey = config.CanDirectSend ? config.DirectSendKey : 0;
+    // Bindings stay fixed for the session. Only the enabled flag changes live.
+    readonly int directKey = config.SupportsDirectSend ? config.DirectSendKey : 0;
     int activeKey;
-    bool armed, first = true, polling;
+    bool armed, first = true, polling, separateWasEnabled;
     SideButtonState.Press? press;
     long endedAt;
     string? via;
@@ -525,26 +526,31 @@ internal sealed class MicrophoneKeys(Options config, Func<int, bool> held, SideB
     internal string EndFields => $" heldMs={(endedAt == 0 ? Environment.TickCount64 : endedAt) - PressedAt}" +
         (via == null ? "" : $" via={via}");
 
-    public Source? Next()
+    public Source? Next(CancellationToken? sendToken = null)
     {
         if (!config.DictationEnabled) return null;
+        bool enabled = directKey != 0 && (sendToken is { } token ? !token.IsCancellationRequested : config.DirectSendEnabled);
+        bool separate = enabled && directKey != config.DictationKey;
         bool copyPolled = held(config.DictationKey);
         var copyPress = side?.Current;
         bool copy = copyPolled || copyPress != null;
-        bool directPolled = directKey != 0 && held(directKey);
-        var directPress = directKey != 0 ? directSide?.Current : null;
+        bool directPolled = separate && held(directKey);
+        var directPress = separate ? directSide?.Current : null;
         bool direct = directPolled || directPress != null;
-        if (first)
+        // Enabling a separate key already held must not start a recording.
+        if (first || direct && !separateWasEnabled)
         {
-            first = false;
+            armed = false;
             if (copy || direct) log.Debug("hotkey.blocked", "source=Dictation reason=held");
         }
+        first = false;
+        separateWasEnabled = separate;
         if (!copy && !direct) { armed = true; return null; }
         if (!armed) return null;
         armed = false;
         if (copy && direct) return null;
-        DirectSend = direct;
         activeKey = direct ? directKey : config.DictationKey;
+        DirectSend = enabled && activeKey == directKey;
         press = direct ? directPress : copyPress;
         polling = direct ? directPolled : copyPolled;
         PressedAt = Environment.TickCount64;
@@ -733,7 +739,8 @@ internal sealed class VoiceGate
 
 internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector detector, Action<Clip, DictationRequest?> emit,
     Action<string> warn, LogScope log, IReplyClipboard clipboard,
-    Func<SideButtonListener?>? listen = null, Action<DictationRequest, ReplyPhase>? phaseChanged = null)
+    Func<SideButtonListener?>? listen = null, Action<DictationRequest, ReplyPhase>? phaseChanged = null,
+    Func<CancellationToken>? directSendToken = null)
 {
     string Input => microphone ? "microphone" : "cable";
     readonly SegmentCounter counter = new();
@@ -751,7 +758,7 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         if (microphone && !config.DictationEnabled) return;
         if (microphone && !TalkKey.CanDictate(config)) throw new InvalidOperationException();
         using var side = microphone && (TalkKey.IsSideButton(config.DictationKey) ||
-            config.CanDirectSend && TalkKey.IsSideButton(config.DirectSendKey))
+            config.SupportsDirectSend && TalkKey.IsSideButton(config.DirectSendKey))
             ? listen?.Invoke() : null;
         var keys = microphone ? new MicrophoneKeys(config, TalkKey.Held, side?.Button, log, side?.DirectButton) : null;
         if (microphone)
@@ -759,13 +766,14 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         using var presses = microphone ? new DictationPresses(clipboard, ct) : null;
         while (!ct.IsCancellationRequested)
         {
-            var input = keys == null ? Source.Voice : keys.Next();
+            var sendToken = keys == null ? null : directSendToken?.Invoke();
+            var input = keys == null ? Source.Voice : keys.Next(sendToken);
             if (input == null) { await Task.Delay(10, ct); continue; }
             string trace = $"input={Input} source={input}" + (keys == null ? "" : $" press={keys.Number}");
             audioStage = "endpoint";
             try
             {
-                var request = presses?.Begin(keys!.Number, keys.DirectSend);
+                var request = presses?.Begin(keys!.Number, keys.DirectSend, sendToken.GetValueOrDefault());
                 bool submitted = false;
                 void Submit(Clip clip)
                 {
