@@ -58,6 +58,91 @@ public partial class VoiceTests
         Assert.Null(keys.Next());
     }
 
+    [Theory]
+    [InlineData(false, false, 'H')]
+    [InlineData(true, true, 'H')]
+    [InlineData(false, true, 'G')]
+    [InlineData(false, true, 0)]
+    public void IneligibleDirectKeyIsNeverPolledAndOriginalKeyOnlyCopies(bool japan, bool enabled, int direct)
+    {
+        var settings = new Options
+        {
+            DictationEnabled = true, DictationKey = 'G', JapanMode = japan,
+            DirectSendEnabled = enabled, DirectSendKey = direct
+        };
+        bool down = false;
+        var keys = new MicrophoneKeys(settings, key =>
+        {
+            Assert.Equal('G', key);
+            return down;
+        });
+        Assert.Null(keys.Next());
+        down = true;
+        Assert.Equal(Source.Dictation, keys.Next());
+        Assert.False(keys.DirectSend);
+        down = false;
+        Assert.Equal(Permit.Released, keys.Check());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FirstKeyOwnsTheRecordingAndEitherNextPressCancelsThePreviousRequest(bool direct)
+    {
+        var config = new Options
+        {
+            DictationEnabled = true, DictationKey = 'G', DirectSendEnabled = true, DirectSendKey = 'H'
+        };
+        int first = direct ? 'H' : 'G', other = direct ? 'G' : 'H';
+        HashSet<int> held = [first];
+        var keys = new MicrophoneKeys(config, held.Contains);
+        using var presses = new DictationPresses(new MemoryClipboard(), default);
+        Assert.Null(keys.Next()); // Already down at session start.
+        held.Clear();
+        Assert.Null(keys.Next());
+        held.Add(first);
+        Assert.Equal(Source.Dictation, keys.Next());
+        var request = presses.Begin(keys.Number, keys.DirectSend);
+        Assert.Equal(direct, request.DirectSend);
+        held.Add(other);
+        Assert.Equal(Permit.Capture, keys.Check());
+        held.Remove(first);
+        Assert.Equal(Permit.Released, keys.Check());
+        Assert.Null(keys.Next()); // No handoff to the key still held.
+        Assert.True(request.Current);
+        held.Clear();
+        Assert.Null(keys.Next());
+        held.Add(other);
+        Assert.Equal(Source.Dictation, keys.Next());
+        var next = presses.Begin(keys.Number, keys.DirectSend);
+        Assert.False(request.Current);
+        Assert.Equal(direct, request.DirectSend);
+        Assert.Equal(!direct, next.DirectSend);
+        Assert.Equal(2, next.Press);
+    }
+
+    [Fact]
+    public void SimultaneousKeysStayBlockedUntilBothHaveBeenReleased()
+    {
+        var config = new Options
+        {
+            DictationEnabled = true, DictationKey = 'G', DirectSendEnabled = true, DirectSendKey = 'H'
+        };
+        HashSet<int> held = [];
+        var keys = new MicrophoneKeys(config, held.Contains);
+        Assert.Null(keys.Next());
+        held.UnionWith(['G', 'H']);
+        Assert.Null(keys.Next());
+        held.Remove('G');
+        Assert.Null(keys.Next());
+        held.Clear();
+        Assert.Null(keys.Next());
+        held.Add('H');
+        Assert.Equal(Source.Dictation, keys.Next());
+        Assert.True(keys.DirectSend);
+        Assert.Equal(1, keys.Number);
+    }
+
     [Fact]
     public void CancelingDictationDoesNotBlockTheCableOrSubmitBufferedAudio()
     {

@@ -37,6 +37,8 @@ public partial class MainWindow
         DictationToggle.Content = DictationLabel.Text = settings.DictationLabel;
         DictationButton.ToolTip = $"开启{settings.DictationLabel}后，按住说中文，松开复制{target}。";
         AutomationProperties.SetName(DictationButton, settings.DictationLabel + "快捷键");
+        DirectSendToggle.Visibility = DirectSendLabel.Visibility = DirectSendButton.Visibility =
+            DirectSendGuide.Visibility = jp ? Visibility.Collapsed : Visibility.Visible;
         TranslationCard.SetMode(jp);
         SpeechCard.SetMode(jp);
         RefreshCaptionHints();

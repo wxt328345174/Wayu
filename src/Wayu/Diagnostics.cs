@@ -180,7 +180,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "listen_disabled" or "listen_target_missing" or "listen_loopback" or "default_render_cable" or "listen_target_mismatch"
                 or "mic_access_denied" or "cable_render_missing" or "audio_muted" or "mic_unavailable",
             "japan" or "structured" or "vocabulary" or "cleaned" or "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
-                or "detailed" or "microphone" or "duplicate" or "dictation" or "expanded" or "raw" or "self" or "locked"
+                or "detailed" or "microphone" or "duplicate" or "dictation" or "direct" or "expanded" or "raw" or "self" or "locked"
                 or "explicit" or "oldSelf" or "visible" or "previewVisible" or "allLabel" or "firstGap" or "official" or "configured"
                 => value is "True" or "False",
             "voice" => value is "True" or "False" || !value.ContainsAnyExceptInRange('0', '9'),

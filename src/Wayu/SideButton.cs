@@ -4,8 +4,8 @@ using System.Windows.Threading;
 
 namespace Wayu;
 
-// Only one configured dictation button. Each down has its own lifetime, so a
-// second press cannot keep the first recording alive between two audio polls.
+// Separate state per bound button. Each down has its own lifetime, so a second
+// press cannot keep the first recording alive between two audio polls.
 internal sealed class SideButtonState(int key)
 {
     internal const int MaxLagMs = 250;
@@ -99,56 +99,75 @@ internal sealed class SideButtonListener : IDisposable
     readonly LogScope log;
     readonly DispatcherTimer pump = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
     readonly int started = Environment.TickCount;
-    public SideButtonState Button { get; }
+    public SideButtonState? Button { get; }
+    public SideButtonState? DirectButton { get; }
+    bool Holding => Button?.Current != null || DirectButton?.Current != null;
 
-    SideButtonListener(HwndSource window, int key, LogScope log)
+    SideButtonListener(HwndSource window, Options config, LogScope log)
     {
         this.window = window;
         this.log = log;
-        Button = new(key);
+        if (TalkKey.IsSideButton(config.DictationKey)) Button = new(config.DictationKey);
+        if (config.CanDirectSend && TalkKey.IsSideButton(config.DirectSendKey)) DirectButton = new(config.DirectSendKey);
         pump.Tick += CheckInput;
         window.AddHook(OnMessage);
     }
 
     void CheckInput(object? sender, EventArgs args)
     {
-        Button.Pump(Environment.TickCount);
-        if (Button.Current == null) pump.Stop();
+        int now = Environment.TickCount;
+        Button?.Pump(now);
+        DirectButton?.Pump(now);
+        if (!Holding) pump.Stop();
+    }
+
+    void Cancel(string reason)
+    {
+        Button?.Cancel(reason);
+        DirectButton?.Cancel(reason);
+        pump.Stop();
     }
 
     static bool Register(nint target, uint flags) => RegisterRawInputDevices(
         new Device { Page = 1, Usage = 2, Flags = flags, Target = target }, 1, (uint)Marshal.SizeOf<Device>());
 
-    public static SideButtonListener? Listen(HwndSource window, int key, LogScope log)
+    public static SideButtonListener? Listen(HwndSource window, Options config, LogScope log)
     {
         if (window.IsDisposed) return null;
-        if (Register(window.Handle, InputSink | DeviceNotify)) return new(window, key, log);
+        if (Register(window.Handle, InputSink | DeviceNotify)) return new(window, config, log);
         log.Warn("hotkey.register_failed", $"source=Dictation native={Marshal.GetLastWin32Error()}");
         return null; // Keep the original polling path available.
     }
 
     nint OnMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == DeviceChange && wParam == Removed) Button.Cancel("removed");
+        if (message == DeviceChange && wParam == Removed) Cancel("removed");
         if (message != Input) return 0;
         uint size = PacketSize;
         if (GetRawInputData(lParam, ReadInput, out var packet, ref size, HeaderSize) != PacketSize ||
             packet.Header.Type != 0)
         {
-            Button.Cancel("read_failed");
+            Cancel("read_failed");
             return 0;
         }
         ushort flags = packet.Mouse.ButtonFlags;
-        if (!Button.Matches(flags)) return 0;
+        bool copy = Button?.Matches(flags) == true;
+        bool direct = DirectButton?.Matches(flags) == true;
+        if (!copy && !direct) return 0;
         int time = GetMessageTime();
         int now = Environment.TickCount;
         if (unchecked(time - started) < 0 || unchecked(now - time) > SideButtonState.MaxLagMs)
         {
-            Button.Cancel("stale");
+            if (copy) Button!.Cancel("stale");
+            if (direct) DirectButton!.Cancel("stale");
             log.Debug("hotkey.rejected", "source=Dictation via=stale");
         }
-        else Button.Update(flags, now);
-        pump.IsEnabled = Button.Current != null;
+        else
+        {
+            Button?.Update(flags, now);
+            DirectButton?.Update(flags, now);
+        }
+        pump.IsEnabled = Holding;
         return 0; // Leave handled false for normal window processing.
     }
 
@@ -156,8 +175,7 @@ internal sealed class SideButtonListener : IDisposable
     {
         window.Dispatcher.Invoke(() =>
         {
-            pump.Stop();
-            Button.Cancel();
+            Cancel("canceled");
             if (!window.IsDisposed) window.RemoveHook(OnMessage);
             if (!Register(0, Remove))
                 log.Warn("hotkey.unregister_failed", $"source=Dictation native={Marshal.GetLastWin32Error()}");

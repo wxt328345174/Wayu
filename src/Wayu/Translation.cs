@@ -56,8 +56,8 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
 
     public Task VoiceAsync(Clip clip) =>
         RunAsync(Source.Voice, "队友", "", clip, clip.Start);
-    internal Task DictateAsync(Clip clip, DictationRequest request) =>
-        RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request);
+    internal Task DictateAsync(Clip clip, DictationRequest request, Action<long>? copied = null) =>
+        RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request, copied: copied);
 
     // Only a standalone name or a direct call at the start of a microphone reply.
     [GeneratedRegex(@"\A\s*(瑕疵)(?=[\s。.!！?？…，,]*\z|[\s，,、:：!！]*(?:你(?:是|先|来|去|打|别|跟|帮|能不能|可以)|帮我|跟我|先上|架枪|封烟|打[ABCabc]))")]
@@ -87,7 +87,7 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
 
     async Task RunAsync(Source source, string speaker, string body, Clip? clip, long at, int scan = 0,
         DictationRequest? dictation = null, string? channel = null, bool teamColor = false, ChatAuthor? author = null,
-        string? displayBody = null, bool correction = false, Action<ChatAuthor>? refresh = null)
+        string? displayBody = null, bool correction = false, Action<ChatAuthor>? refresh = null, Action<long>? copied = null)
     {
         using var work = Diagnostics?.Track();
         if (session.IsCancellationRequested || dictation is { Current: false })
@@ -322,6 +322,7 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
                 : LogEntry.FormatContent(original: body, translation: translation);
             Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={queued.ElapsedMilliseconds} prepareMs={prepareMs}{RequestField()}", readyContent);
             display(message);
+            if (copy == CopyResult.Copied) copied?.Invoke(message.Id);
         }
         catch (OperationCanceledException) when (session.IsCancellationRequested || dictation is { Current: false })
         {

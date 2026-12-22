@@ -13,6 +13,8 @@ public class GlobalTests
         Assert.Equal("deepseek-flash", options.Services!.Translation.Model);
         Assert.Equal("qwen-audio-3.1-asr-flash", options.Services.Speech.Model);
         Assert.True(options.ReadsChat && options.TeamVoiceEnabled && options.DictationEnabled);
+        Assert.False(options.DirectSendEnabled);
+        Assert.Equal(TalkKey.Mouse5, options.DirectSendKey);
         Assert.True(options.Locked && options.HistoryEnabled);
         Assert.Equal(18, options.Font);
         Assert.Equal("#808080", options.CaptionBackground);
@@ -24,6 +26,34 @@ public class GlobalTests
         Assert.Empty(options.Microphone);
         Assert.Equal(new Region(54, 1063, 556, 310), options.ChatArea(2560, 1440));
         Assert.False((options with { JapanMode = true }).ReadsChat);
+    }
+
+    [Fact]
+    public void DirectSendNeedsAnExplicitChoiceAndItsOwnValidHongKongKey()
+    {
+        var legacy = Options.Decode("""{"DictationEnabled":true}""");
+        Assert.False(legacy.CanDirectSend);
+        Assert.False(legacy.DirectSendEnabled);
+        Assert.Equal(TalkKey.Mouse5, legacy.DirectSendKey);
+        var current = legacy with { DirectSendEnabled = true, DirectSendKey = 'R' };
+        var json = JsonSerializer.Serialize(current);
+        Assert.DoesNotContain("CanDirectSend", json);
+        var saved = Options.Decode(json);
+        Assert.Equal('R', saved.DirectSendKey);
+        Assert.True(saved.CanDirectSend);
+        Assert.False((saved with { JapanMode = true }).CanDirectSend);
+        Assert.False((saved with { DictationEnabled = false }).CanDirectSend);
+        Assert.False((saved with { DictationKey = 'R' }).CanDirectSend);
+        Assert.False((saved with { DirectSendKey = 0 }).CanDirectSend);
+        Assert.False((saved with { DirectSendKey = -1 }).CanDirectSend);
+        foreach (var key in new[] { (int)'R', 0xA2 })
+        {
+            var conflict = saved with { PauseKey = 0x100 | 'R', DirectSendKey = key };
+            Assert.Contains("直接发送", PauseShortcut.Conflict(conflict));
+            Assert.Contains("直接发送", PauseShortcut.AreaConflict(conflict with { AreaKey = conflict.PauseKey }));
+            Assert.Empty(PauseShortcut.Conflict(conflict with { JapanMode = true }));
+            Assert.Empty(PauseShortcut.Conflict(conflict with { DirectSendEnabled = false }));
+        }
     }
 
     [Fact]

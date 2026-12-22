@@ -284,7 +284,14 @@
                           <CheckBox Name="TeamVoiceToggle" ToolTip="通过 VB-CABLE 采集队友语音。" Style="{StaticResource StretchToggle}" Content="队友语音" Click="SaveToggle"/>
                         </Border>
                         <Border Background="{StaticResource SurfaceSubtle}" BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="11,7" Margin="3">
-                          <CheckBox Name="DictationToggle" Style="{StaticResource StretchToggle}" Content="中译英" Click="SaveToggle"/>
+                          <Grid>
+                            <CheckBox Name="DictationToggle" Style="{StaticResource StretchToggle}" Content="中译英" Click="SaveToggle"/>
+                            <!-- Keep the 36 px master switch right-aligned with the other sources. -->
+                            <Border HorizontalAlignment="Right" Margin="0,0,46,0" Background="Transparent">
+                              <ToggleButton Name="DirectSendToggle" Style="{StaticResource DirectSendStyle}" Content="直接发送"
+                                            AutomationProperties.Name="直接发送" Click="ToggleDirectSend" ToolTipService.ShowOnDisabled="True"/>
+                            </Border>
+                          </Grid>
                         </Border>
                       </UniformGrid>
                       <Border Grid.Row="3" Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource AccentSoftBorder}" BorderThickness="1"
@@ -424,6 +431,7 @@
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                       </Grid.RowDefinitions>
                       <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal">
@@ -459,6 +467,12 @@
                                 Style="{StaticResource KeyPicker}" SelectionChanged="ChangeAreaKey"
                                 ToolTip="按一次直接框选当前屏幕聊天区域，游戏内和托盘状态均有效。选择「不绑定」关闭。"/>
                       <TextBlock Grid.Row="4" Grid.Column="3" Name="AreaKeyHint" Style="{StaticResource KeyWarning}"/>
+                      <TextBlock Grid.Row="7" Grid.ColumnSpan="2" Name="DirectSendGuide" Style="{StaticResource Note}" Margin="0,10,16,0"/>
+                      <TextBlock Grid.Row="7" Grid.Column="2" Name="DirectSendLabel" Text="直接发送" Foreground="{StaticResource InkSecondary}" Margin="0,10,0,0"/>
+                      <ComboBox Grid.Row="7" Grid.Column="3" Name="DirectSendButton" AutomationProperties.Name="直接发送快捷键"
+                                Style="{StaticResource KeyPicker}" SelectionChanged="OptionChanged" Margin="0,10,0,0"
+                                IsEnabled="{Binding IsEnabled, ElementName=Sources}" ToolTipService.ShowOnDisabled="True"/>
+                      <TextBlock Grid.Row="8" Grid.Column="2" Grid.ColumnSpan="2" Name="DirectSendHint" Style="{StaticResource KeyWarning}"/>
                     </Grid>
                   </Border>
                   <StackPanel IsEnabled="{Binding IsEnabled, ElementName=Sources}">

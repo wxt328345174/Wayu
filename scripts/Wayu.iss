@@ -57,6 +57,9 @@ Type: files; Name: "{app}\licenses\CsWinRT.txt"; Check: not Updating
 Type: files; Name: "{app}\licenses\WindowsSdk.rtf"; Check: not Updating
 
 [Files]
+; These are extracted only when missing, never installed into the app directory.
+Source: "{#DesktopFile}"; Flags: dontcopy nocompression
+Source: "{#VcFile}"; Flags: dontcopy nocompression
 #include FileList
 
 #ifndef WayuCheck
@@ -73,14 +76,12 @@ Filename: "{app}\Wayu.exe"; WorkingDir: "{app}"; Flags: nowait runascurrentuser;
 
 [Code]
 const
-  DesktopUrl = 'https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.16/windowsdesktop-runtime-10.0.16-win-x64.exe';
-  DesktopHash = 'CB64D47D25E65B95D9A33ACACABC8742BF432DB2CC687E0642765566FC3A3FD3';
-  VcUrl = 'https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe';
-  VcHash = '7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835';
+  DesktopHash = '{#DesktopHash}';
+  VcHash = '{#VcHash}';
   NetRoot = 'SOFTWARE\dotnet\Setup\InstalledVersions\x64';
   VcRoot = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
 var
-  Downloads: TDownloadWizardPage;
+  RuntimePage: TOutputProgressWizardPage;
   RestartPending: Boolean;
   Backup: String;
   Originals: TStringList;
@@ -238,7 +239,7 @@ end;
 
 procedure InitializeWizard;
 begin
-  Downloads := CreateDownloadPage('安装运行库', '正在从微软下载缺少的组件。', nil);
+  RuntimePage := CreateOutputProgressPage('安装运行库', '正在使用安装包自带的组件。');
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
@@ -251,68 +252,63 @@ begin
   if not HasVC then Missing := Missing + NewLine + Space + 'Visual C++ v14 x64 运行库';
   Result := MemoDirInfo + NewLine + NewLine;
   if Missing <> '' then
-    Result := Result + '点击「安装」后会从微软下载并安装以下组件。安装后可能需要重启电脑。' + Missing
+    Result := Result + '以下组件已包含在安装包中，无需联网下载。安装后可能需要重启电脑。' + Missing
   else
     Result := Result + '所需的运行库均已安装。';
   if MemoTasksInfo <> '' then Result := Result + NewLine + NewLine + MemoTasksInfo;
-  Result := Result + NewLine + NewLine + '云服务需要你自己的 API 密钥，默认使用腾讯云 TokenHub（广州）。翻译和语音转写可能产生费用。';
+  Result := Result + NewLine + NewLine + '安装完成后，云端翻译和语音识别需要网络和你自己的 API 密钥，可能产生费用。';
 end;
 
-{ The filename is a fixed literal. Do not put a user-supplied directory in the command. }
-function TrustedRuntime(const Folder, Name, SHA: String): Boolean;
-var
-  Code: Integer;
-  Args: String;
+function RuntimeResult(const Title: String; ExitCode: Integer; Detected: Boolean): String;
 begin
-  Result := False;
-  if (Name <> 'desktop.exe') and (Name <> 'vc.exe') then exit;
-  if CompareText(GetSHA256OfFile(AddBackslash(Folder) + Name), SHA) <> 0 then begin
-    Log('Hash mismatch for ' + Name);
-    exit;
-  end;
-  Args := '-NoLogo -NoProfile -NonInteractive -Command "' +
-    '$ErrorActionPreference = ''Stop''; $env:PSModulePath = $PSHOME + ''\Modules''; ' +
-    'Import-Module ($PSHOME + ''\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1''); ' +
-    '$s = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath ''.\' + Name + '''; ' +
-    'if ($s.Status -eq ''Valid'' -and $s.SignerCertificate.Subject -match ''(^|, )O=Microsoft Corporation(,|$)'') {exit 0}; exit 1"';
-  Result := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, Folder,
-                 SW_HIDE, ewWaitUntilTerminated, Code, nil);
-  Log('Publisher check: ' + Name + ', exit ' + IntToStr(Code));
-  Result := Result and (Code = 0);
-end;
-
-#ifndef WayuCheck
-function InstallRuntime(const Name, Title, SHA: String): String;
-var
-  ExitCode: Integer;
-  Folder: String;
-begin
-  Folder := ExpandConstant('{tmp}');
-  Result := Title + ' 的签名或文件校验失败，已停止安装。';
-  if not TrustedRuntime(Folder, Name, SHA) then exit;
-  Downloads.SetText('正在安装 ' + Title, '请稍候。');
-  Result := '无法启动 ' + Title + ' 安装程序。';
-  if not Exec(AddBackslash(Folder) + Name, '/install /passive /norestart', Folder,
-              SW_SHOW, ewWaitUntilTerminated, ExitCode) then exit;
   Result := '';
   if ExitCode = 3010 then RestartPending := True
   else if (ExitCode <> 0) and (ExitCode <> 1638) then
-    Result := Title + ' 安装未完成，返回代码 ' + IntToStr(ExitCode) + '。请按安装说明手动安装运行库后重试。'
-  else if ((Name = 'desktop.exe') and not HasDesktop) or ((Name = 'vc.exe') and not HasVC) then
+    Result := Title + ' 安装未完成，返回代码 ' + IntToStr(ExitCode) + '。请重启后重试，或用 ZIP 中 runtimes 文件夹内的安装程序修复。'
+  else if not Detected then
     Result := '未检测到 ' + Title + '，请重启电脑后重试。';
 end;
-#endif
 
-procedure QueueRuntimes(NeedDesktop, NeedVc: Boolean);
+function InstallRuntime(const Name, Title, SHA: String): String;
+var
+  Folder, Path: String;
+#ifndef WayuCheck
+  ExitCode: Integer;
+  Detected: Boolean;
+#endif
 begin
-  Downloads.Clear;
-  if NeedDesktop then Downloads.Add(DesktopUrl, 'desktop.exe', DesktopHash);
-  if NeedVc then Downloads.Add(VcUrl, 'vc.exe', VcHash);
+  Folder := ExpandConstant('{tmp}');
+  Path := AddBackslash(Folder) + Name;
+  RuntimePage.SetText('正在提取并校验 ' + Title, '');
+  { The build verifies the Microsoft signature. Check the exact signed bytes
+    locally, without querying certificate servers or invoking PowerShell. }
+  if not FileExists(Path) then ExtractTemporaryFile(Name);
+  Result := Title + ' 文件校验失败。请重新获取完整的瓦语安装包。';
+  if CompareText(GetSHA256OfFile(Path), SHA) <> 0 then begin
+    Log('Runtime hash mismatch: ' + Name);
+    exit;
+  end;
+  Log('Verified embedded runtime: ' + Name);
+#ifdef WayuCheck
+  { Exercise the production extraction path without changing the machine. }
+  Result := RuntimeResult(Title, 0, True);
+#else
+  RuntimePage.SetText('正在安装 ' + Title, '请稍候。');
+  Result := '无法启动 ' + Title + ' 安装程序。';
+  if not Exec(Path, '/install /passive /norestart', Folder,
+              SW_SHOW, ewWaitUntilTerminated, ExitCode) then exit;
+  Log('Runtime exit: ' + Name + ' ' + IntToStr(ExitCode));
+  if Name = 'desktop.exe' then Detected := HasDesktop else Detected := HasVC;
+  Result := RuntimeResult(Title, ExitCode, Detected);
+#endif
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   NeedDesktop, NeedVc: Boolean;
+#ifdef WayuCheck
+  Scenario: String;
+#endif
 begin
   Result := '';
   if Updating and ((CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{param:DIR}')), ExpandConstant('{app}')) <> 0)
@@ -326,38 +322,32 @@ begin
 #ifdef WayuCheck
   if not IsRelease10('10.0.0') or IsRelease10('10.0.1-preview') or IsRelease10('9.0.5') or
      not VcSupported(14,44,35211) or VcSupported(14,43,35000) or VcSupported(14,44,35210) then
-    Result := 'Runtime condition check failed';
-  if not TrustedRuntime('{#Prereqs}', 'desktop.exe', DesktopHash) or
-     not TrustedRuntime('{#Prereqs}', 'vc.exe', VcHash) or
-     TrustedRuntime('{#Prereqs}', 'desktop.exe', VcHash) then Result := 'Prerequisite trust check failed';
-#ifdef CheckDownloads
-  QueueRuntimes(True, True);
-  Downloads.Show;
-  try
-    Downloads.Download;
-    if not TrustedRuntime(ExpandConstant('{tmp}'), 'desktop.exe', DesktopHash) or
-       not TrustedRuntime(ExpandConstant('{tmp}'), 'vc.exe', VcHash) then
-      Result := 'Runtime download check failed';
-  finally
-    Downloads.Hide;
-  end;
+    RaiseException('Runtime condition check failed');
+  if (RuntimeResult('test', 0, False) = '') or (RuntimeResult('test', 1638, True) <> '') or
+     (RuntimeResult('test', 1638, False) = '') or (RuntimeResult('test', 1603, True) = '') or
+     (RuntimeResult('test', 3010, False) <> '') or not RestartPending then
+    RaiseException('Runtime exit code check failed');
+  RestartPending := False;
+  Scenario := ExpandConstant('{param:RUNTIMETEST|both}');
+  NeedDesktop := (Scenario = 'both') or (Scenario = 'desktop') or (Scenario = 'corrupt');
+  NeedVc := (Scenario = 'both') or (Scenario = 'vc') or (Scenario = 'corrupt');
+  if Scenario = 'corrupt' then
+    if not SaveStringToFile(ExpandConstant('{tmp}\desktop.exe'), 'invalid', False) then
+      RaiseException('Cannot prepare corrupt test fixture');
 #endif
-#else
   if not (NeedDesktop or NeedVc) then exit;
-  QueueRuntimes(NeedDesktop, NeedVc);
-  Downloads.Show;
+  RuntimePage.Show;
   try
     try
-      Downloads.Download;
       if NeedDesktop then Result := InstallRuntime('desktop.exe', '.NET 10 桌面运行时 x64', DesktopHash);
       if NeedVc and (Result = '') then Result := InstallRuntime('vc.exe', 'Visual C++ v14 x64', VcHash);
     except
-      Result := '运行库下载或校验未完成。请检查网络，或按安装说明手动安装运行库后重试。' + #13#10 + GetExceptionMessage;
+      Log('Runtime extraction or installation failed: ' + GetExceptionMessage);
+      Result := '无法读取或安装内置运行库，请检查磁盘空间和安装包完整性后重试。';
     end;
   finally
-    Downloads.Hide;
+    RuntimePage.Hide;
   end;
-#endif
 end;
 
 function NeedRestart: Boolean;

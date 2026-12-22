@@ -93,6 +93,14 @@ public partial class MainWindow : Window
         DictationToggle.IsChecked = settings.DictationEnabled;
         DictationButton.ItemsSource = TalkKey.Choices.Skip(1);
         DictationButton.SelectedItem = TalkKey.Choices.First(k => k.Code == settings.DictationKey);
+        if (!TalkKey.Valid(settings.DirectSendKey))
+        {
+            settings.DirectSendEnabled = false;
+            settings.DirectSendKey = TalkKey.Mouse5;
+        }
+        if (settings.DirectSendKey == settings.DictationKey) settings.DirectSendEnabled = false;
+        DirectSendButton.ItemsSource = TalkKey.Choices.Skip(1);
+        DirectSendButton.SelectedItem = TalkKey.Choices.First(k => k.Code == settings.DirectSendKey);
         PauseButton.ItemsSource = PauseShortcut.Choices;
         PauseButton.SelectedItem = PauseShortcut.Choices.FirstOrDefault(k => k.Code == settings.PauseKey) ?? PauseShortcut.Choices[0];
         settings.PauseKey = ((TalkKey)PauseButton.SelectedItem).Code;
@@ -590,9 +598,37 @@ public partial class MainWindow : Window
         Persist();
     }
     string DictationKeyLabel => ((TalkKey)DictationButton.SelectedItem).ShortLabel;
+    string DirectSendKeyLabel => ((TalkKey)DirectSendButton.SelectedItem).ShortLabel;
+    string DirectSendConflict => settings.DictationKey == settings.DirectSendKey
+        ? "与中译英键冲突，请为直接发送选择其他按键。" : "";
+    void ToggleDirectSend(object sender, RoutedEventArgs e)
+    {
+        bool enabled = DirectSendToggle.IsChecked == true;
+        if (!settings.JapanMode && settings.DictationEnabled && Sources.IsEnabled)
+        {
+            if (enabled && DirectSendConflict.Length > 0)
+                Feedback.Text = "请在「翻译设置」中为直接发送选择不同于中译英的按键。";
+            else if (TrySave(settings with { DirectSendEnabled = enabled }))
+            {
+                settings.DirectSendEnabled = enabled;
+                RefreshCaptionHints();
+                Feedback.Text = "";
+            }
+        }
+        RefreshAudioOptions();
+    }
     void RefreshAudioOptions()
     {
         Mic.IsEnabled = settings.NeedsMicrophone;
+        DirectSendToggle.IsEnabled = !settings.JapanMode && settings.DictationEnabled;
+        DirectSendToggle.IsChecked = settings.CanDirectSend;
+        DirectSendHint.Text = settings.JapanMode ? "" : DirectSendConflict;
+        DirectSendGuide.Text = settings.CanDirectSend ? "松开后向当前窗口发送按键，请保持游戏在前台。" :
+            "在主页的「中译英」一行开启直接发送。";
+        DirectSendButton.ToolTip = DirectSendToggle.ToolTip = settings.CanDirectSend
+            ? $"按住 {DirectSendKeyLabel} 说中文，松开后复制英文并向当前窗口发送按键。\n按住 {DictationKeyLabel} 仍只复制英文。"
+            : !settings.DictationEnabled ? "请先开启中译英。" : DirectSendConflict.Length > 0 ? DirectSendConflict :
+              $"开启后，按住 {DirectSendKeyLabel} 说中文，松开直接发送。\n按住 {DictationKeyLabel} 仍只复制英文。";
         if (settings.JapanMode)
         {
             Direction.Text = settings.TeamVoiceEnabled ? (JapaneseAsrUnavailable ? "英语 → 简体中文" : "日语 / 英语 → 简体中文") : settings.DictationEnabled ? "中文 → 日语" : "日服模式";
@@ -603,6 +639,7 @@ public partial class MainWindow : Window
         Direction.Text = !settings.DictationEnabled ? "英语  →  简体中文" :
             settings.TextEnabled || settings.TeamVoiceEnabled ? "英语  ↔  简体中文" : "中文  →  英语";
         DirectionHint.Text = !settings.DictationEnabled ? (settings.TextEnabled ? (settings.TeamVoiceEnabled ? "中文聊天和语音显示原文" : "中文聊天显示原文") : "中文语音显示原文") :
+            settings.CanDirectSend ? $"按住 {DictationKeyLabel} 仅复制\n按住 {DirectSendKeyLabel} 发送到当前窗口" :
             $"按住 {DictationKeyLabel} · 松开复制英文";
     }
     void OptionChanged(object sender, SelectionChangedEventArgs e)
@@ -611,6 +648,8 @@ public partial class MainWindow : Window
         if (Device.SelectedItem is AudioChoice d) settings.TeamInput = d.Id;
         if (Mic.SelectedItem is AudioChoice mic) settings.Microphone = mic.Id;
         if (DictationButton.SelectedItem is TalkKey dictation) settings.DictationKey = dictation.Code;
+        if (DirectSendButton.SelectedItem is TalkKey direct) settings.DirectSendKey = direct.Code;
+        if (settings.DirectSendKey == settings.DictationKey) settings.DirectSendEnabled = false;
         RefreshAudioOptions();
         if (sender == Device || sender == Mic)
         {
@@ -708,7 +747,8 @@ public partial class MainWindow : Window
         if (overlay != null) overlay.Board.Background = brush;
     }
     bool CaptionsActive => running is { IsCancellationRequested: false };
-    bool RecordingKey(int key) => key != 0 && settings.DictationEnabled && key == settings.DictationKey;
+    bool RecordingKey(int key) => key != 0 && settings.DictationEnabled &&
+        (key == settings.DictationKey || settings.CanDirectSend && key == settings.DirectSendKey);
     bool HistoryKeyInUse => settings.HistoryEnabled && RecordingKey(settings.HistoryKey);
     string LockKeyConflict => RecordingKey(settings.LockKey) ? "与录音键冲突" :
         settings.HistoryEnabled && settings.LockKey == settings.HistoryKey ? "与回看键冲突" : "";
@@ -808,6 +848,14 @@ public partial class MainWindow : Window
         if (overlay != null) overlay.Board.Reply = message;
         replyOpacity = 1;
         replyTimer.Stop();
+    }
+    internal void ShowSendResult(long id, bool complete)
+    {
+        // An old send must never bring a cleared or superseded reply back.
+        if (Preview.Reply is not { } reply || reply.Id != id) return;
+        Preview.Reply = reply with { SendKeysComplete = complete };
+        if (overlay != null) overlay.Board.Reply = Preview.Reply;
+        UpdateReply();
     }
     internal void PollReply(long now)
     {
@@ -1073,7 +1121,7 @@ public partial class MainWindow : Window
         SelectPage(NavHome);
         log.Info("session.start", $"text={config.TextEnabled} voice={config.TeamVoiceEnabled} cloud={services.Translation.Configured}" +
             $" teamVoice={config.TeamVoiceEnabled}" +
-            $" dictation={config.DictationEnabled} microphone={config.NeedsMicrophone} detailed={log.Detailed}");
+            $" dictation={config.DictationEnabled} direct={config.CanDirectSend} microphone={config.NeedsMicrophone} detailed={log.Detailed}");
         running = new();
         var ct = running.Token;
         timeline.Clear(); lastLatency = null;
@@ -1125,9 +1173,11 @@ public partial class MainWindow : Window
             Log = log,
             ChatAuthorChanged = author => PostCaption(author.Id, Source.Chat, () => RefreshChatAuthor(author)),
             ReplyClipboard = new WindowsReplyClipboard(owner),
+            ReplySender = config.CanDirectSend ? DirectSender.Windows : null,
+            ReplyKeysFinished = (id, complete) => Update(() => ShowSendResult(id, complete)),
             ListenForSideButton = () => Dispatcher.Invoke(() =>
                 !ct.IsCancellationRequested && HwndSource.FromHwnd(owner) is { } window
-                    ? SideButtonListener.Listen(window, config.DictationKey, log) : null),
+                    ? SideButtonListener.Listen(window, config, log) : null),
             ReplyPhaseChanged = (request, phase) => Update(() =>
             {
                 if (request.Current) SetReplyPhase(phase);

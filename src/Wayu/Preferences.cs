@@ -49,6 +49,11 @@ public sealed record Options
     public string Microphone { get; set; } = "";
     public bool DictationEnabled { get; set; }
     public int DictationKey { get; set; } = TalkKey.Mouse4;
+    public bool DirectSendEnabled { get; set; }
+    public int DirectSendKey { get; set; } = TalkKey.Mouse5;
+    [JsonIgnore]
+    internal bool CanDirectSend => !JapanMode && DictationEnabled && DirectSendEnabled &&
+        DirectSendKey != DictationKey && TalkKey.Valid(DirectSendKey) && TalkKey.Valid(DictationKey);
     public bool TextEnabled { get; set; } = true;
     public string ChatNickname { get; set; } = "";
     // Keep the existing cable preference. Legacy SelfVoiceEnabled and PushToTalk fields are ignored.

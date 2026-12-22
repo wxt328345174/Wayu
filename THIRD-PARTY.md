@@ -19,7 +19,12 @@
 
 [VB-CABLE](https://vb-audio.com/Cable/) 由用户自行下载安装，瓦语不包含驱动、安装程序或其他翻译器代码。
 
-安装版由 [Inno Setup](https://jrsoftware.org/) 6.7.3 制作，使用 [Tools.InnoSetup](https://www.nuget.org/packages/Tools.InnoSetup/6.7.3) 和 [简体中文语言文件](https://github.com/jrsoftware/issrc/blob/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl)。需要时从微软下载 [.NET 10 桌面运行时](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 和 [Visual C++ v14 x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170)。这两个安装文件不随瓦语分发。
+安装版由 [Inno Setup](https://jrsoftware.org/) 6.7.3 制作，使用 [Tools.InnoSetup](https://www.nuget.org/packages/Tools.InnoSetup/6.7.3) 和 [简体中文语言文件](https://github.com/jrsoftware/issrc/blob/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl)。
+
+离线安装版内置以下两个微软原版安装程序，按需安装。ZIP 的 `runtimes/` 目录包含相同文件，缺少运行库时可手动安装。两者保留原始签名并适用各自的许可条款。
+
+- [Microsoft Windows Desktop Runtime 10.0.16 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)　`windowsdesktop-runtime-10.0.16-win-x64.exe`，见 [.NET 许可说明](https://github.com/dotnet/core/blob/main/license-information.md)。
+- [Microsoft Visual C++ v14 Redistributable 14.52.37025 x64](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist?view=msvc-170)　`VC_redist.x64.exe`，见 [Visual C++ 再分发条款说明](https://learn.microsoft.com/zh-cn/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)。
 
 内置中英术语表整理自 [Valorant-API](https://valorant-api.com/) 的英文和简体中文名称及常用报点用语。运行时在本地匹配，不访问该站点。
 

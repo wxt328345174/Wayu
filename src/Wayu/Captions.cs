@@ -207,13 +207,15 @@ public sealed class CaptionBoard : Border
             status.Text = phase == ReplyPhase.Recording ? "录音中" :
                 phase == ReplyPhase.Translating ? "翻译中" : reply?.Copy switch
             {
+                CopyResult.Copied when reply.SendKeysComplete == true => "已执行发送按键",
+                CopyResult.Copied when reply.SendKeysComplete == false => "发送按键未完成",
                 CopyResult.Copied => reply.JapaneseOutput ? "日文已复制" : "英文已复制",
                 CopyResult.Changed => "未复制 · 已保留新的剪贴板内容",
                 CopyResult.Busy => "未复制 · 剪贴板被占用",
                 CopyResult.Failed => "未复制 · 剪贴板不可用",
                 _ => ""
             };
-            status.Foreground = reply?.Copy is null or CopyResult.Copied ? Speech : Warning;
+            status.Foreground = reply?.SendKeysComplete != false && reply?.Copy is null or CopyResult.Copied ? Speech : Warning;
             status.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             statusColumn.MaxWidth = status.Text.Length == 0 ? 0 : Math.Min(112, status.DesiredSize.Width + 1);
             Frame.Child.InvalidateMeasure();

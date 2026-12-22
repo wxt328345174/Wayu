@@ -1,4 +1,7 @@
-# This list is shared by the staging and ZIP checks. No recursive inclusion of a docs or media folder.
+. "$PSScriptRoot\SetupDependencies.ps1"
+
+# The installed and update payload contains only the application files.
+# The ZIP additionally carries the two pinned offline installers under runtimes/.
 $WayuGuides = @(
     'README.md', 'LICENSE', 'CHANGELOG.md', 'docs/start.md', 'docs/chat.md', 'docs/voice.md',
     'docs/dictation.md', 'docs/privacy.md', 'docs/faq.md', 'docs/images/captions.svg', 'docs/images/routing.svg',
@@ -35,19 +38,47 @@ function Assert-WayuPackage {
     })
     if (Compare-Object -CaseSensitive $WayuPackage $paths) { throw 'Package differs from the exact list in Package.ps1.' }
     if (!$Zip) { return }
+    $runtimeHashes = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    foreach ($runtime in $WayuRuntimes) {
+        $runtimeHashes.Add($runtime.ZipPath, $runtime.Hash)
+    }
     $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
     try {
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($entry in $archive.Entries) {
             $name = $entry.FullName
-            if (!$seen.Add($name) -or $name -cnotin $WayuPackage) { throw 'Unexpected or duplicate ZIP entry.' }
-            $original = Get-Item -LiteralPath (Join-Path $Folder $name)
-            if ($entry.Length -ne $original.Length) { throw "ZIP length mismatch for $name." }
+            if (!$seen.Add($name)) { throw 'Unexpected or duplicate ZIP entry.' }
+            if ($runtimeHashes.ContainsKey($name)) {
+                $expected = $runtimeHashes[$name]
+            } elseif ($name -cin $WayuPackage) {
+                $original = Get-Item -LiteralPath (Join-Path $Folder $name)
+                if ($entry.Length -ne $original.Length) { throw "ZIP length mismatch for $name." }
+                $expected = (Get-FileHash -LiteralPath $original.FullName).Hash
+            } else { throw 'Unexpected or duplicate ZIP entry.' }
             $stream = $entry.Open()
             try { $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
             finally { $stream.Dispose() }
-            if ($digest -cne (Get-FileHash -LiteralPath $original.FullName).Hash) { throw "ZIP content mismatch for $name." }
+            if ($digest -cne $expected) { throw "ZIP content mismatch for $name." }
         }
-        if ($seen.Count -ne $WayuPackage.Count) { throw 'The ZIP is incomplete.' }
+        if ($seen.Count -ne $WayuPackage.Count + $runtimeHashes.Count) { throw 'The ZIP is incomplete.' }
     } finally { $archive.Dispose() }
+}
+
+function New-WayuOfflineZip {
+    param([Parameter(Mandatory)][string] $Folder, [Parameter(Mandatory)][string] $Zip,
+          [Parameter(Mandatory)][hashtable] $Runtimes)
+    Assert-WayuPackage -Folder $Folder
+    $archive = [IO.Compression.ZipFile]::Open($Zip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($name in $WayuPackage) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $Folder $name), $name)
+        }
+        foreach ($runtime in $WayuRuntimes) {
+            $file = Get-Item -LiteralPath $Runtimes[$runtime.Kind]
+            if ($file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected runtime link.' }
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $file.FullName, $runtime.ZipPath, [IO.Compression.CompressionLevel]::NoCompression)
+        }
+    } finally { $archive.Dispose() }
+    Assert-WayuPackage -Folder $Folder -Zip $Zip
 }

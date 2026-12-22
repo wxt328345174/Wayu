@@ -87,12 +87,12 @@ try {
             throw "Missing or invalid $component license."
         }
     }
-    Assert-WayuPackage -Folder $staging
     if ((Resolve-Path -LiteralPath $staging).Path -ne $staging -or
         (Get-Item -LiteralPath $staging).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected staging path.' }
+    $cache = Get-WayuSetupCache -Artifacts $artifacts.FullName
+    $runtimeFiles = Get-WayuRuntimeFiles -Cache $cache
     $candidate = "$staging.zip"
-    [IO.Compression.ZipFile]::CreateFromDirectory($staging, $candidate)
-    Assert-WayuPackage -Folder $staging -Zip $candidate
+    New-WayuOfflineZip -Folder $staging -Zip $candidate -Runtimes $runtimeFiles
     Move-Item -LiteralPath $candidate -Destination $zip -Force
     $prior = $null
     if (Test-Path -LiteralPath $out) {

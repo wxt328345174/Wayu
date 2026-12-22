@@ -252,6 +252,8 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     internal bool ReadsMicrophone => settings.NeedsMicrophone;
     internal bool ReadsVoice => ReadsCable || ReadsMicrophone;
     internal IReplyClipboard ReplyClipboard { get; init; } = new WindowsReplyClipboard(0);
+    internal DirectSender? ReplySender { get; init; }
+    internal Action<long, bool>? ReplyKeysFinished { get; init; }
     internal Func<SideButtonListener?>? ListenForSideButton { get; init; }
     internal Action<DictationRequest, ReplyPhase>? ReplyPhaseChanged { get; init; }
     internal Func<AudioLane, CancellationToken, Task> RunAudio { get; init; } = (lane, token) => lane.RunAsync(token);
@@ -264,8 +266,37 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     {
         if (!request.Current) { Translator.CancelSegment(clip, request); return; }
         ReplyPhaseChanged?.Invoke(request, ReplyPhase.Translating);
-        try { await Translator.DictateAsync(clip, request); }
+        try
+        {
+            // Display the bilingual reply immediately, independently of the key sequence.
+            long? copied = null;
+            await Translator.DictateAsync(clip, request, id => copied = id);
+            if (copied is long id && request.DirectSend && settings.CanDirectSend && ReplySender != null)
+                await SendReplyAsync(id, request);
+        }
         finally { ReplyPhaseChanged?.Invoke(request, ReplyPhase.Idle); }
+    }
+
+    async Task SendReplyAsync(long id, DictationRequest request)
+    {
+        string trace = $"msg={id} source=Dictation press={request.Press}";
+        long start = Environment.TickCount64;
+        bool complete;
+        try { complete = await ReplySender!.SendAsync(request.Token); }
+        catch (OperationCanceledException) when (!request.Current)
+        {
+            Log.Info("direct.canceled", $"{trace} reason={request.CancelReason}");
+            return;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("direct.error", ex, trace);
+            complete = false;
+        }
+        string fields = $"{trace} ms={Environment.TickCount64 - start}";
+        if (complete) Log.Info("direct.keys", fields);
+        else Log.Warn("direct.incomplete", fields);
+        if (request.Current) ReplyKeysFinished?.Invoke(id, complete);
     }
 
     internal Task SubmitSegment(Clip clip, DictationRequest? request, CancellationToken ct)

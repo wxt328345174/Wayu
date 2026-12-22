@@ -222,8 +222,9 @@ public sealed class DiagnosticTests : IDisposable
         using var writer = new LogWriter(folder.FullName) { Detailed = true };
         var log = writer.NewSession();
         var side = new SideButtonState(TalkKey.Mouse4);
-        var options = new Options { DictationEnabled = true };
-        var keys = new MicrophoneKeys(options, _ => false, side, log);
+        var options = new Options { DictationEnabled = true, DirectSendEnabled = true };
+        var direct = new SideButtonState(TalkKey.Mouse5);
+        var keys = new MicrophoneKeys(options, _ => false, side, log, direct);
         side.Update(0x40, Environment.TickCount);
         Assert.Null(keys.Next());
         Assert.Null(keys.Next());
@@ -231,10 +232,16 @@ public sealed class DiagnosticTests : IDisposable
         Assert.Null(keys.Next());
         side.Update(0x40, Environment.TickCount);
         Assert.Equal(Source.Dictation, keys.Next());
+        side.Update(0x80, Environment.TickCount);
+        Assert.Equal(Permit.Released, keys.Check());
+        Assert.Null(keys.Next());
+        direct.Update(0x100, Environment.TickCount);
+        Assert.Equal(Source.Dictation, keys.Next());
         var events = writer.Recent().Where(e => e.Session == log.Session).ToArray();
-        Assert.Equal(new[] { "hotkey.blocked", "hotkey.down" }, events.Select(e => e.Code));
+        Assert.Equal(new[] { "hotkey.blocked", "hotkey.down", "hotkey.down" }, events.Select(e => e.Code));
         Assert.Equal(new[] { "source=Dictation reason=held",
-            "source=Dictation raw=True press=1" }, events.Select(e => e.Fields));
+            "source=Dictation raw=True press=1 direct=False",
+            "source=Dictation raw=True press=2 direct=True" }, events.Select(e => e.Fields));
     }
 
     [Fact]

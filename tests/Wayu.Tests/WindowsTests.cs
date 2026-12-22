@@ -313,15 +313,16 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                             Assert.True(window.SettingsPanel.IsAncestorOf(window.ShortcutCard));
                             Assert.True(window.ShortcutCard.IsAncestorOf(window.HistoryToggle));
                             Assert.True(window.ShortcutCard.TranslatePoint(new Point(0, window.ShortcutCard.ActualHeight), window.ChatCard).Y < 0);
-                            foreach (var key in new[] { window.PauseButton, window.LockButton, window.HistoryButton, window.AreaButton, window.DictationButton })
+                            foreach (var key in new[] { window.PauseButton, window.LockButton, window.HistoryButton, window.AreaButton, window.DictationButton, window.DirectSendButton })
                             {
                                 Assert.True(window.ShortcutCard.IsAncestorOf(key));
                                 var end = key.TranslatePoint(new Point(key.ActualWidth, key.ActualHeight), window.Scroller);
                                 Assert.InRange(end.X, key.ActualWidth, window.Scroller.ViewportWidth);
                                 Assert.InRange(end.Y, key.ActualHeight, window.Scroller.ViewportHeight);
-                                if (key != window.DictationButton) Assert.InRange(key.ActualWidth, 60, 78);
+                                if (key == window.DictationButton || key == window.DirectSendButton)
+                                    Assert.InRange(key.ActualWidth, 84, 110);
+                                else Assert.InRange(key.ActualWidth, 60, 78);
                             }
-                            Assert.InRange(window.DictationButton.ActualWidth, 84, 110);
                             Assert.True(window.HistoryButton.TranslatePoint(new Point(window.HistoryButton.ActualWidth, 0), window.HistoryToggle).X < 0);
                             Assert.True(window.HistoryToggle.TranslatePoint(new Point(window.HistoryToggle.ActualWidth, 0), window.DictationLabel).X <= -16);
                             window.Scroller.ScrollToVerticalOffset(window.Device.TranslatePoint(new Point(), window.SettingsPanel).Y - 62);
@@ -530,6 +531,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 Assert.True(window.PauseButton.IsEnabled && window.LockButton.IsEnabled && window.HistoryButton.IsEnabled);
                 Assert.True(window.HistoryToggle.IsEnabled);
                 Assert.False(window.DictationButton.IsEnabled);
+                Assert.False(window.DirectSendButton.IsEnabled);
                 window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
                 for (int i = 0; i < 2; i++)
                 {
@@ -638,8 +640,9 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             main.DictationToggle, main.HistoryToggle, main.LockToggle }) Assert.True(toggle.IsChecked);
         Assert.Equal("15%", main.OpacityText.Text);
         Assert.Equal(18, main.FontSlider.Value);
-        Assert.Equal(new[] { "F3", "F2", "F1", "F4", "Mouse4" },
-            new[] { main.PauseButton, main.LockButton, main.HistoryButton, main.AreaButton, main.DictationButton }
+        Assert.False(main.DirectSendToggle.IsChecked);
+        Assert.Equal(new[] { "F3", "F2", "F1", "F4", "Mouse4", "Mouse5" },
+            new[] { main.PauseButton, main.LockButton, main.HistoryButton, main.AreaButton, main.DictationButton, main.DirectSendButton }
                 .Select(key => Assert.IsType<TalkKey>(key.SelectedItem).ShortLabel));
         main.ToggleTranslation();
         Assert.Equal("配置翻译服务", main.CloudStatus.Content);
@@ -1578,6 +1581,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         }
         Assert.Equal("开始翻译", window.StartButton.Content);
         Assert.True(window.DictationButton.IsEnabled);
+        Assert.True(window.DirectSendButton.IsEnabled);
         Assert.Empty(Application.Current.Windows.OfType<Overlay>());
     }
 
@@ -2305,6 +2309,14 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Equal(fixedText, ReplyTexts(overlay.Board));
         Assert.True(fixedText[^1].PointToScreen(new Point(0, 0)).Y <= statusPosition);
         RenderPanel((FrameworkElement)window.Content, 1040, 695, "Dictation");
+        window.ShowSendResult(reply.Id - 1, true);
+        Assert.Equal("英文已复制", ReplyTexts(window.Preview)[^1].Text);
+        foreach (bool complete in new[] { true, false })
+        {
+            window.ShowSendResult(reply.Id, complete);
+            foreach (var board in new[] { window.Preview, overlay.Board })
+                Assert.Equal(complete ? "已执行发送按键" : "发送按键未完成", ReplyTexts(board)[^1].Text);
+        }
         long now = Environment.TickCount64;
         window.DisplayMessage(reply with { Copy = CopyResult.Copied });
         long shown = Environment.TickCount64;
@@ -2314,6 +2326,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.InRange(overlay.Board.ReplyLine!.Opacity, 0.001, 0.5);
         Assert.Equal(overlay.Board.ReplyLine.Opacity, window.Preview.ReplyLine.Opacity);
         CheckRecordingPlacement(window, overlay, ReplyPhase.Recording);
+        window.ShowSendResult(reply.Id, true);
         window.PollReply(shown + 5250);
         Assert.Null(overlay.Board.Reply);
         Assert.Null(window.Preview.Reply);
@@ -2884,6 +2897,91 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             Assert.DoesNotContain("50%", win.DirectionHint.Text);
             Assert.Equal(!japan, win.ChatJump.IsEnabled);
             Assert.True(win.Device.IsEnabled && win.Mic.IsEnabled);
+        }
+        finally { win.Close(); }
+    }, 35);
+
+    [Fact]
+    public Task DirectSendHasASeparateHongKongShortcutAndNeverReplacesCopy() => ui.RunAsync(_ =>
+    {
+        var settings = new Options { DictationEnabled = true, TeamVoiceEnabled = true };
+        Options? saved = null;
+        bool fail = true;
+        var win = new MainWindow(settings, value =>
+        {
+            if (fail) throw new IOException();
+            saved = value with { };
+        }, new MemoryVault(), () => [], supportFiles: new SupportFiles("empty", _ => { }));
+        void Set(ToggleButton toggle, bool value)
+        {
+            toggle.IsChecked = value;
+            ClickUi(toggle);
+        }
+        void Bind(int key) => win.DirectSendButton.SelectedItem = TalkKey.Choices.Single(k => k.Code == key);
+        try
+        {
+            Assert.Equal("直接发送", win.DirectSendToggle.Content);
+            Assert.Equal("直接发送快捷键", AutomationProperties.GetName(win.DirectSendButton));
+            Assert.DoesNotContain("当前窗口", win.DirectionHint.Text);
+            Set(win.DirectSendToggle, true);
+            Assert.False(settings.DirectSendEnabled);
+            Assert.False(win.DirectSendToggle.IsChecked);
+            fail = false;
+            Set(win.DirectSendToggle, true);
+            Assert.True(saved!.CanDirectSend);
+            Assert.True(win.DictationToggle.IsChecked);
+            Assert.Contains("Mouse4", win.DirectionHint.Text);
+            Assert.Contains("Mouse5", win.DirectionHint.Text);
+            Assert.Contains("当前窗口", win.DirectionHint.Text);
+            Assert.Contains("当前窗口", win.DirectSendGuide.Text);
+            var root = (FrameworkElement)win.Content;
+            foreach (var (width, height) in new[] { (778, 535), (1040, 695) })
+            {
+                ClickUi(win.NavHome);
+                RenderPanel(root, width, height, "DirectSendHome");
+                var master = (Border)win.DictationToggle.Template.FindName("Toggle", win.DictationToggle);
+                Assert.True(win.DirectSendToggle.TranslatePoint(new Point(), win.DictationToggle).X >= 44);
+                Assert.True(win.DirectSendToggle.TranslatePoint(new Point(win.DirectSendToggle.ActualWidth, 0), master).X < 0);
+                ClickUi(win.NavSettings);
+                RenderPanel(root, width, height, "DirectSendSettings");
+                Assert.True(win.DirectSendButton.TranslatePoint(new Point(0, win.DirectSendButton.ActualHeight), win.Scroller).Y
+                    <= win.Scroller.ViewportHeight);
+            }
+            Bind(settings.HistoryKey);
+            Assert.Contains("冲突", win.HistoryHint.Text);
+            Bind(settings.LockKey);
+            Assert.Contains("冲突", win.LockKeyHint.Text);
+            Bind('P');
+            Assert.Equal((int)'P', saved!.DirectSendKey);
+            Assert.Equal(TalkKey.Mouse4, settings.DictationKey);
+            Assert.Contains("按住 P", win.DirectionHint.Text);
+            ClickUi(win.NavHome);
+            ClickUi(win.JapanMode);
+            Assert.False(settings.CanDirectSend);
+            Assert.True(settings.DirectSendEnabled);
+            Assert.Equal(Visibility.Collapsed, win.DirectSendToggle.Visibility);
+            Assert.Equal(Visibility.Collapsed, win.DirectSendButton.Visibility);
+            Assert.DoesNotContain("当前窗口", win.DirectionHint.Text);
+            ClickUi(win.HongKongMode);
+            Assert.True(win.DirectSendToggle.IsChecked);
+            Set(win.DictationToggle, false);
+            Assert.False(win.DirectSendToggle.IsEnabled);
+            Assert.False(settings.CanDirectSend);
+            Set(win.DictationToggle, true);
+            Assert.True(settings.CanDirectSend);
+            Bind(settings.DictationKey);
+            Assert.Contains("冲突", win.DirectSendHint.Text);
+            Assert.False(saved!.DirectSendEnabled);
+            Set(win.DirectSendToggle, true);
+            Assert.False(win.DirectSendToggle.IsChecked);
+            Assert.True(settings.DictationEnabled);
+            Bind(TalkKey.Mouse5);
+            Assert.False(settings.CanDirectSend);
+            Set(win.DirectSendToggle, true);
+            Assert.True(settings.CanDirectSend);
+            Set(win.DirectSendToggle, false);
+            Assert.False(saved!.DirectSendEnabled);
+            Assert.True(settings.DictationEnabled);
         }
         finally { win.Close(); }
     }, 35);
