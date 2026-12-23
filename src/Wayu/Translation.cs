@@ -314,13 +314,14 @@ public sealed partial class Translator
                 if (stats != null) Interlocked.Increment(ref stats.Ignored);
                 if (filtered) Log.Info("message.ignored", $"{trace} reason=filtered");
                 else Log.Info("message.ignored", $"{trace} reason={reason}", LogEntry.FormatContent(original: body));
-                if (dictation != null) error("未识别到中文，未复制。");
+                if (dictation != null) error("未识别到有效短句，未复制。");
                 return;
             }
             string translation;
             string route;
             if (action == ActionKind.ShowOriginal)
             {
+                ReleaseSlot();
                 translation = body;
                 route = "original";
             }
@@ -381,7 +382,8 @@ public sealed partial class Translator
             {
                 stage = "clipboard";
                 long copying = Environment.TickCount64;
-                copy = await dictation.CopyAsync(output);
+                copy = action == ActionKind.ShowOriginal && TranslationPlan.ContainsCommand(body.Normalize(System.Text.NormalizationForm.FormKC))
+                    ? CopyResult.Command : await dictation.CopyAsync(output);
                 dictation.CheckCurrent();
                 // Timestamp the temporary reply when the clipboard result is ready.
                 at = Environment.TickCount64;
@@ -403,7 +405,7 @@ public sealed partial class Translator
                 Channel = channel,
                 TeamColor = teamColor,
                 Copy = copy,
-                JapaneseOutput = Plan.Japan && dictation != null,
+                JapaneseOutput = Plan.Japan && dictation != null && action == ActionKind.Translate,
                 OriginalOnly = action == ActionKind.ShowOriginal,
                 OriginalLanguage = originalLanguage,
                 TranslationLanguage = outputLanguage

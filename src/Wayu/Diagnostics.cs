@@ -154,7 +154,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "pack" => value is "builtin" or "updated" or "older" or "invalid" or "signature" or "oversize" or "unreadable",
             "decision" => value is "Translate" or "Ignore" or "ShowOriginal",
             "source" => value is "Chat" or "Voice" or "Dictation",
-            "copy" => value is "Copied" or "Changed" or "Busy" or "Failed",
+            "copy" => value is "Copied" or "Changed" or "Busy" or "Failed" or "Command",
             "input" => value is "cable" or "microphone",
             "trigger" => value is "change" or "timer" or "retry",
             "align" => value is "empty" or "latest" or "history" or "recent" or "pending",

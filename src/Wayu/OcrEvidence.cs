@@ -7,6 +7,8 @@ namespace Wayu;
 internal readonly record struct OcrRow(string Text, SKRectI? Bounds = null, ChatInk Ink = default,
     float[]? Scores = null, long Sample = 0)
 {
+    internal HeaderInk HeaderInk { get; init; }
+
     // RapidOcrNet scores dictionary entries. The parser indexes UTF-16 in trimmed text.
     internal static OcrRow Decode(string[]? chars, float[]? scores)
     {
@@ -74,6 +76,7 @@ internal sealed record ChatEvidence(float[] Body, float[] Speaker, bool Explicit
     // The same raster reused after scrolling is still one observation. A wrapped
     // line can change while the other part of the message remains pixel-identical.
     internal long SpeakerSample { get; init; }
+    internal HeaderInk HeaderInk { get; init; }
     long[]? BodySamples { get; init; }
     internal long BodySample(int offset) => (uint)offset < (uint)Body.Length
         ? BodySamples?[offset] ?? SpeakerSample : 0;
@@ -84,7 +87,7 @@ internal sealed record ChatEvidence(float[] Body, float[] Speaker, bool Explicit
         if (scores.IsEmpty) return hasChannel ? null : new([], [], false);
         float[] speaker = Trimmed(text, scores, start, colon);
         float[] body = Trimmed(text, scores, colon + 1, end);
-        return new(body, speaker, hasChannel) { SpeakerSample = row.Sample };
+        return new(body, speaker, hasChannel) { SpeakerSample = row.Sample, HeaderInk = row.HeaderInk };
     }
 
     static float[] Trimmed(string text, ReadOnlySpan<float> scores, int start, int end)
@@ -109,7 +112,7 @@ internal sealed record ChatEvidence(float[] Body, float[] Speaker, bool Explicit
     }
 
     public bool Equals(ChatEvidence? other) => other is not null && ExplicitChannel == other.ExplicitChannel &&
-        SpeakerSample == other.SpeakerSample && Body.AsSpan().SequenceEqual(other.Body) &&
+        SpeakerSample == other.SpeakerSample && HeaderInk == other.HeaderInk && Body.AsSpan().SequenceEqual(other.Body) &&
         Speaker.AsSpan().SequenceEqual(other.Speaker) && BodySamples.AsSpan().SequenceEqual(other.BodySamples);
-    public override int GetHashCode() => HashCode.Combine(Body.Length, Speaker.Length, ExplicitChannel, SpeakerSample);
+    public override int GetHashCode() => HashCode.Combine(Body.Length, Speaker.Length, ExplicitChannel, SpeakerSample, HeaderInk);
 }

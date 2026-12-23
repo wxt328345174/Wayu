@@ -89,6 +89,49 @@ public class OcrEvidenceTests
         return engine.RefineTail(scan, ChatParser.Parse(scan.Rows), nickname, default);
     }
 
+    [Theory]
+    [InlineData(Blue, "队伍")]
+    [InlineData(Blue, "所有玩家")]
+    [InlineData(Red, "所有玩家")]
+    public void BarSuffixRereadsRequireTheSamePrintedHeader(string color, string channel)
+    {
+        var tracker = new ChatTracker();
+        ChatLine Player(string name, int glyphs)
+        {
+            using var frame = Frame();
+            PaintHeader(frame, color, glyphs: glyphs);
+            using var engine = new LocalOcr((_, _) => Read($"({channel}) {name}: ok"));
+            var line = Assert.Single(Scan(engine, frame).Parsed);
+            Assert.True(line.Evidence!.HeaderInk.Width > 0);
+            return line;
+        }
+        var first = Player("Cometll", 8);
+        var reread = Player("Cometllll", 8);
+        var other = Player("Cometllll", 9);
+        Assert.Equal(first.Evidence!.HeaderInk, reread.Evidence!.HeaderInk);
+        Assert.NotEqual(first.Evidence.HeaderInk, other.Evidence!.HeaderInk);
+        Assert.Single(tracker.Advance([first]));
+        Assert.Empty(tracker.Advance([reread]));
+        Assert.Same(other, Assert.Single(tracker.Advance([other])));
+    }
+
+    [Fact]
+    public void HeaderAtLeftEdgeCanCorroborateAReadingButNeverSupplyAMissingChannel()
+    {
+        using var frame = Frame();
+        PaintHeader(frame, Blue);
+        using var edge = new SKBitmap();
+        Assert.True(frame.ExtractSubset(edge, new(12, 0, frame.Width, frame.Height)));
+        using var engine = new LocalOcr((_, _) => Read("(队伍) Cometll: ok"));
+        var original = Assert.Single(Scan(engine, frame).Parsed);
+        var scan = engine.ReadDetailed(edge, default);
+        var row = Assert.Single(scan.Rows);
+        Assert.Equal(ChatHeader.Unknown, row.Ink.Header);
+        Assert.True(row.HeaderInk.Width > 0);
+        Assert.Equal(original.Evidence!.HeaderInk, row.HeaderInk);
+        Assert.Empty(ChatParser.Parse([row with { Text = "Cometll: ok" }]));
+    }
+
     [Fact]
     public void AScrolledSubsetReusesOnlyTheVisiblePixelsInTheSameFormat()
     {
@@ -372,6 +415,7 @@ public class OcrEvidenceTests
         Assert.Equal(body, player.Body);
         Assert.Equal(self, player.ColorSelf);
         Assert.Equal(scan.Rows[0].Sample, player.Evidence!.SpeakerSample);
+        if (!self) Assert.True(player.Evidence.HeaderInk.Width > 0);
         var again = Scan(engine, frame);
         Assert.Equal((1, 0, 0, 2), (again.Scan.Reused, again.Scan.Inferred, again.Scan.Rejected, calls));
         Assert.Equal(player, Assert.Single(again.Parsed));

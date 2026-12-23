@@ -394,8 +394,36 @@ public partial class VoiceTests
     }
 
     [Theory]
-    [InlineData("Go B", "Go B", 1)]
-    [InlineData("123", "one two three", 1)]
+    [InlineData(false, "Go B")]
+    [InlineData(false, "117")]
+    [InlineData(true, "117")]
+    [InlineData(true, "Go B 123")]
+    [InlineData(true, "待って！")]
+    public async Task DictationShowsAndCopiesOriginalWithoutTranslation(bool japan, string input)
+    {
+        var clipboard = new MemoryClipboard();
+        using var presses = new DictationPresses(clipboard, default);
+        using var http = new HttpClient(new Fake((_, root, _) =>
+        {
+            Assert.True(root.TryGetProperty("data", out _));
+            return Task.FromResult(Transcript(input));
+        }));
+        List<Message> messages = [];
+        var t = new LiveSession(new Options { JapanMode = japan, DictationEnabled = true },
+            new("demo", client: http), messages.Add, _ => { }, Assert.Fail, default).Translator;
+        await t.DictateAsync(Spoken(), presses.Begin());
+        var reply = Assert.Single(messages);
+        Assert.True(reply.OriginalOnly);
+        Assert.Equal(input, reply.Original);
+        Assert.Equal(input, reply.Translation);
+        Assert.Equal(CopyResult.Copied, reply.Copy);
+        Assert.Equal(input, Assert.Single(clipboard.Writes));
+        Assert.Equal(1, t.Stats.Calls);
+    }
+
+    [Theory]
+    [InlineData("...", "Empty", 1)]
+    [InlineData("[SILENCE]", "Empty", 1)]
     [InlineData("", "Empty", 1)]
     [InlineData("谢谢", "", 2)]
     [InlineData("等等", "等一下", 2)]
@@ -403,7 +431,7 @@ public partial class VoiceTests
     [InlineData("等等", "/all wait", 2)]
     [InlineData("等等", "Wait\0please", 2)]
     [InlineData("等等", "Wait", 2, "length")]
-    public async Task DictationRejectsNonChineseInputOrInvalidOutput(string input, string output, int calls,
+    public async Task DictationRejectsNonSpeechOrInvalidOutput(string input, string output, int calls,
         string finish = "stop")
     {
         var clipboard = new MemoryClipboard();

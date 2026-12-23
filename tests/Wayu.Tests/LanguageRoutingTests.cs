@@ -91,7 +91,7 @@ public class LanguageRoutingTests
         Assert.True(TranslationPlan.ValidDictation("Don't peek", "别探头", false));
         Assert.Equal(ActionKind.Translate, Language.Classify("别 push now", Source.Dictation));
         Assert.Equal(ActionKind.Ignore, Language.Classify("别 push now", Source.Voice));
-        Assert.Equal(ActionKind.Ignore, Language.Classify("go B", Source.Dictation));
+        Assert.Equal(ActionKind.ShowOriginal, Language.Classify("go B", Source.Dictation));
         Assert.Equal(ActionKind.Translate, Language.Classify("go B", Source.Voice));
     }
 

@@ -157,19 +157,22 @@ public static class Language
         if (source == Source.Chat) return ClassifyIncoming(body, source, null, out reason, out _, out _);
 
         // Dictation input and English clipboard validation never use the incoming language threshold.
-        bool han = false, latin = false;
+        bool han = false, latin = false, digit = false;
         reason = "unsupported";
         foreach (var c in body.Normalize(NormalizationForm.FormKC).EnumerateRunes())
         {
             if (Han(c)) han = true;
             else if (c.IsAscii && Rune.IsLetter(c)) latin = true;
-            else if (Rune.IsLetter(c)) return ActionKind.Ignore;
+            else if (Rune.IsLetter(c)) return source == Source.Dictation ? ActionKind.ShowOriginal : ActionKind.Ignore;
+            else if (Rune.IsDigit(c)) digit = true;
         }
         if (source == Source.Dictation)
         {
             // Site letters, agent names and terms such as "peek" can occur in a Chinese call.
-            reason = han ? "chinese" : "no_chinese";
-            return han ? ActionKind.Translate : ActionKind.Ignore;
+            if (han) { reason = "chinese"; return ActionKind.Translate; }
+            if (latin || digit) { reason = "no_chinese"; return ActionKind.ShowOriginal; }
+            reason = "no_words";
+            return ActionKind.Ignore;
         }
         if (latin && !han) { reason = "english"; return ActionKind.Translate; }
         reason = latin ? "mixed" : han ? "chinese" : "no_words";

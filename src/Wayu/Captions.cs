@@ -199,9 +199,12 @@ public sealed class CaptionBoard : Border
             if (displayed != reply) View.ScrollToTop();
             displayed = reply;
             Container.Visibility = phase == ReplyPhase.Idle && reply == null ? Visibility.Hidden : Visibility.Visible;
-            AutomationProperties.SetHelpText(label, reply == null ? "" : reply.JapaneseOutput ? "中译日" : "中译英");
+            bool originalOnly = reply?.OriginalOnly == true;
+            label.Text = originalOnly ? "原文" : "转译";
+            AutomationProperties.SetHelpText(label, reply == null || originalOnly ? "" : reply.JapaneseOutput ? "中译日" : "中译英");
             translated.Text = reply?.Translation ?? "";
-            original.Text = reply?.Original ?? "";
+            original.Text = originalOnly ? "" : reply?.Original ?? "";
+            original.Visibility = originalOnly ? Visibility.Collapsed : Visibility.Visible;
             ApplyLanguage(translated, reply?.TranslationLanguage ?? CaptionLanguage.Neutral);
             ApplyLanguage(original, reply?.OriginalLanguage ?? CaptionLanguage.Neutral);
             status.Text = phase == ReplyPhase.Preparing ? "准备中" :
@@ -210,7 +213,9 @@ public sealed class CaptionBoard : Border
             {
                 CopyResult.Copied when reply.SendKeysComplete == true => "已执行发送按键",
                 CopyResult.Copied when reply.SendKeysComplete == false => "发送按键未完成",
+                CopyResult.Copied when originalOnly => "原文已复制",
                 CopyResult.Copied => reply.JapaneseOutput ? "日文已复制" : "英文已复制",
+                CopyResult.Command => "未复制 · 含斜杠指令",
                 CopyResult.Changed => "未复制 · 已保留新的剪贴板内容",
                 CopyResult.Busy => "未复制 · 剪贴板被占用",
                 CopyResult.Failed => "未复制 · 剪贴板不可用",

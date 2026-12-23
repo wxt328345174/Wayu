@@ -4,7 +4,7 @@ using System.Text;
 namespace Wayu;
 
 internal enum ReplyPhase { Idle, Preparing, Recording, Translating }
-internal enum CopyResult { Copied, Changed, Busy, Failed }
+internal enum CopyResult { Copied, Changed, Busy, Failed, Command }
 
 internal interface IReplyClipboard
 {
@@ -57,13 +57,13 @@ internal sealed class DictationRequest(IReplyClipboard clipboard, CancellationTo
         if (!Current) throw new OperationCanceledException(token);
     }
 
-    public async Task<CopyResult> CopyAsync(string english)
+    public async Task<CopyResult> CopyAsync(string text)
     {
         for (int attempt = 0; ; attempt++)
         {
             CheckCurrent();
             CopyAttempts++;
-            var result = clipboard.TryWrite(english, sequence, CheckCurrent);
+            var result = clipboard.TryWrite(text, sequence, CheckCurrent);
             if (result != CopyResult.Busy || attempt == 4) return result;
             await Task.Delay(40, token);
         }

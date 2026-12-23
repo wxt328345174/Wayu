@@ -9,8 +9,11 @@ public partial class VoiceTests
     static string KeyBatch(KeyInput[] keys) =>
         string.Join(' ', keys.Select(key => $"{key.Key:X2}/{key.Flags}"));
 
-    [Fact]
-    public async Task DirectSendStartsAfterCopyAndDisplayAndNormalPressStillOnlyCopies()
+    [Theory]
+    [InlineData("等我", "Wait for me", false)]
+    [InlineData("117。", "117", true)]
+    [InlineData("Go B", "Go B", true)]
+    public async Task DirectSendStartsAfterCopyAndDisplayAndNormalPressStillOnlyCopies(string input, string output, bool originalOnly)
     {
         Assert.Equal(40, Marshal.SizeOf<KeyInput>());
         Assert.Equal(8, Marshal.OffsetOf<KeyInput>(nameof(KeyInput.Key)));
@@ -18,7 +21,7 @@ public partial class VoiceTests
         var clipboard = new MemoryClipboard();
         using var presses = new DictationPresses(clipboard, default);
         using var http = new HttpClient(new Fake((_, root, _) => Task.FromResult(
-            root.TryGetProperty("data", out _) ? Transcript("等我") : Translated("Wait for me."))));
+            root.TryGetProperty("data", out _) ? Transcript(input) : Translated("Wait for me."))));
         List<string> trace = [];
         List<Message> messages = [];
         var options = new Options { TextEnabled = false, DictationEnabled = true, DirectSendEnabled = true };
@@ -46,11 +49,12 @@ public partial class VoiceTests
         Assert.All(messages, m =>
         {
             Assert.Equal(CopyResult.Copied, m.Copy);
-            Assert.Equal("等我", m.Original);
-            Assert.Equal("Wait for me", m.Translation);
+            Assert.Equal(originalOnly, m.OriginalOnly);
+            Assert.Equal(originalOnly ? output : input, m.Original);
+            Assert.Equal(output, m.Translation);
         });
-        Assert.All(clipboard.Writes, text => Assert.Equal("Wait for me", text));
-        Assert.Equal(4, session.Translator.Stats.Calls); // Three ASR calls, one translation request.
+        Assert.All(clipboard.Writes, text => Assert.Equal(output, text));
+        Assert.Equal(originalOnly ? 3 : 4, session.Translator.Stats.Calls);
     }
 
     [Theory]
@@ -172,14 +176,18 @@ public partial class VoiceTests
     [InlineData("japan")]
     [InlineData("changed")]
     [InlineData("busy")]
-    [InlineData("no_chinese")]
+    [InlineData("disabled", "hello")]
+    [InlineData("japan", "117")]
+    [InlineData("changed", "117")]
+    [InlineData("busy", "hello")]
+    [InlineData("command", "／all wait")]
     [InlineData("error")]
-    public async Task NoKeysUnlessDirectEnglishCopySucceeds(string scenario)
+    public async Task NoKeysUnlessDirectCopySucceeds(string scenario, string input = "等等")
     {
         var clipboard = new MemoryClipboard { Busy = scenario == "busy" ? 5 : 0 };
         using var presses = new DictationPresses(clipboard, default);
         using var http = new HttpClient(new Fake((_, root, _) => Task.FromResult(
-            root.TryGetProperty("data", out _) ? Transcript(scenario == "no_chinese" ? "hello" : "等等") :
+            root.TryGetProperty("data", out _) ? Transcript(input) :
             scenario == "error" ? new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests) :
             Translated(scenario == "japan" ? "待って" : "Wait."))));
         var options = new Options
@@ -197,13 +205,15 @@ public partial class VoiceTests
         if (scenario == "changed") clipboard.Sequence++;
         await session.TranslateReplyAsync(Spoken(), request);
         Assert.Equal((0, 0), (batches, results));
-        if (scenario is "no_chinese" or "error") Assert.Empty(messages);
+        if (scenario == "error") Assert.Empty(messages);
         else Assert.Equal(scenario switch
         {
+            "command" => CopyResult.Command,
             "busy" => CopyResult.Busy,
             "changed" => CopyResult.Changed,
             _ => CopyResult.Copied
         }, Assert.Single(messages).Copy);
+        if (scenario is "busy" or "changed" or "command") Assert.Empty(clipboard.Writes);
     }
 
     [Theory]

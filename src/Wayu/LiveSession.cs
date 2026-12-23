@@ -297,7 +297,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         ReplyPhaseChanged?.Invoke(request, ReplyPhase.Translating);
         try
         {
-            // Display the bilingual reply immediately, independently of the key sequence.
+            // Display the reply immediately, independently of the key sequence.
             long? copied = null;
             var reply = Translator.DictateAsync(clip, request, id => copied = id);
             clip = null!; // Only the recognizer still needs the waveform.

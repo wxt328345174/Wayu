@@ -8,6 +8,7 @@ namespace Wayu;
 
 internal enum ChatHeader { Unknown, Broadcast, System, Party, Team, All }
 internal readonly record struct ChatInk(ChatHeader Header, bool Self = false, bool BodyOnly = false);
+internal readonly record struct HeaderInk(int Width, bool Red);
 internal enum OcrReview { None, Kept, Body, Author, Failed }
 internal readonly record struct OcrScan(OcrRow[] Rows, int Candidates, int Reused, int Inferred, int Filtered,
     int Rejected, OcrReview Review = OcrReview.None);
@@ -246,11 +247,12 @@ public sealed class LocalOcr : IDisposable
     // One color analysis for this row frame. Confidence comes from several columns
     // of contrasting strokes and their order, never from a free-floating pixel.
     internal static ChatInk AnalyzeInk(SKBitmap image, SKRectI box)
-        => AnalyzeInk(image, box, out _);
+        => AnalyzeInk(image, box, out _, out _);
 
-    static ChatInk AnalyzeInk(SKBitmap image, SKRectI box, out bool playerBody)
+    static ChatInk AnalyzeInk(SKBitmap image, SKRectI box, out bool playerBody, out HeaderInk headerInk)
     {
         playerBody = false;
+        headerInk = default;
         if (box.Width < 3 || box.Height < 5) return default;
         int width = image.Width, height = image.Height, stride = image.RowBytes / 4;
         bool packed = image.ColorType == SKColorType.Bgra8888 && image.AlphaType == SKAlphaType.Opaque;
@@ -298,8 +300,31 @@ public sealed class LocalOcr : IDisposable
         if (strong[0].Color == Ink.White && strong.All(run => run.Color == Ink.White))
             return new(ChatHeader.Unknown, BodyOnly: true);
         var first = strong[0];
-        if (foregroundStart <= 0 || first.Start - foregroundStart > Math.Max(2,box.Height / 4))
+        if (foregroundStart < 0 || first.Start - foregroundStart > Math.Max(2,box.Height / 4))
             return default; // Missing or ambiguous beginning.
+        // Reconstructing a failed line needs more than a colored label. Require
+        // room for both label and sender before an adjacent white body.
+        if (first.Color is Ink.Blue or Ink.Red)
+        {
+            int body = 1;
+            while (body < strong.Length && (strong[body].Color == first.Color ||
+                first.Color == Ink.Blue && strong[body].Color == Ink.Yellow) &&
+                strong[body].Start - strong[body - 1].End <= box.Height) body++;
+            int span = strong[body - 1].End - first.Start;
+            if (body < strong.Length && strong[body].Color == Ink.White &&
+                span >= 3 * (first.Bottom - first.Top + 1))
+            {
+                int space = strong[body].Start - strong[body - 1].End;
+                playerBody = space <= box.Height;
+                // A tight crop can lose a couple of padding pixels. The colored
+                // span is independent of that margin and of the white body.
+                if (space <= box.Height + 2 && strong[body - 1].Color == first.Color)
+                    headerInk = new(span, first.Color == Ink.Red);
+            }
+        }
+        // At the left edge only corroborate an explicitly parsed label. Never
+        // infer a channel or exclude a row from possibly clipped color alone.
+        if (foregroundStart == 0) return default;
         if (first.Color is Ink.Gold or Ink.Violet or Ink.Purple)
         {
             // A second, conflicting notice color before the body is ambiguous.
@@ -312,18 +337,6 @@ public sealed class LocalOcr : IDisposable
                 Ink.Violet => ChatHeader.System,
                 _ => ChatHeader.Party
             });
-        }
-        // Reconstructing a failed line needs more than a colored label. Require
-        // room for both label and sender before an adjacent white body.
-        if (first.Color is Ink.Blue or Ink.Red)
-        {
-            int body = 1;
-            while (body < strong.Length && (strong[body].Color == first.Color ||
-                first.Color == Ink.Blue && strong[body].Color == Ink.Yellow) &&
-                strong[body].Start - strong[body - 1].End <= box.Height) body++;
-            playerBody = body < strong.Length && strong[body].Color == Ink.White &&
-                strong[body].Start - strong[body - 1].End <= box.Height &&
-                strong[body - 1].End - first.Start >= 3 * (first.Bottom - first.Top + 1);
         }
         // Color only describes the header if it begins at the first glyph. The next
         // reliable run must be a nearby speaker before any reliable white body.
@@ -413,7 +426,8 @@ public sealed class LocalOcr : IDisposable
                 {
                     token.ThrowIfCancellationRequested();
                     bool playerBody = false;
-                    var ink = useColor ? AnalyzeInk(image, box, out playerBody) : default;
+                    HeaderInk headerInk = default;
+                    var ink = useColor ? AnalyzeInk(image, box, out playerBody, out headerInk) : default;
                     if (ink.Header is ChatHeader.Broadcast or ChatHeader.System or ChatHeader.Party)
                     {
                         filtered++;
@@ -438,7 +452,7 @@ public sealed class LocalOcr : IDisposable
                         line.PlayerBody = playerBody && (ink.Self || ink.Header is ChatHeader.Team or ChatHeader.All);
                     }
                     if (line.Reading.Text.Length == 0) rejected++;
-                    lines.Add(line.Reading with { Bounds = box, Ink = ink });
+                    lines.Add(line.Reading with { Bounds = box, Ink = ink, HeaderInk = headerInk });
                 }
                 token.ThrowIfCancellationRequested();
                 var result = new OcrScan(lines.ToArray(), candidates, reused, inferred, filtered, rejected);
@@ -493,7 +507,8 @@ public sealed class LocalOcr : IDisposable
             if (second.Text == cached.Reading.Text) return (scan, rows);
 
             var alternative = (OcrRow[])scan.Rows.Clone();
-            alternative[index] = second with { Bounds = alternative[index].Bounds, Ink = alternative[index].Ink };
+            var original = alternative[index];
+            alternative[index] = second with { Bounds = original.Bounds, Ink = original.Ink, HeaderInk = original.HeaderInk };
             var parsed = ChatParser.Parse(alternative);
             if (parsed.Count != (recover ? tail + 1 : rows.Count)) return (scan, rows);
             var next = parsed[tail];

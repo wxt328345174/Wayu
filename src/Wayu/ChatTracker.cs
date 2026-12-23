@@ -356,6 +356,39 @@ public sealed partial class ChatTracker
         return at > 0 && shared[at - 1] == id - 1;
     }
 
+    // OCR can drop several adjacent vertical strokes, even with high scores on
+    // the letters it kept. Use the printed width only to check a reread of one
+    // pending/recent occurrence. Never generalize the spelling to other messages.
+    static bool SameBarSuffixReading(IReadOnlyList<ChatMatchKey> prior, int id, ChatMatchKey[] keys, int index)
+    {
+        var old = prior[id];
+        var seen = keys[index];
+        if (old.Channel != seen.Channel || old.Channel is not ("队伍" or "全体") ||
+            old.Evidence != SpeakerEvidence.Unknown || seen.Evidence != SpeakerEvidence.Unknown ||
+            old.Speaker == seen.Speaker || Math.Abs(old.Speaker.Length - seen.Speaker.Length) > 4 ||
+            old.Speaker.Contains('#') || seen.Speaker.Contains('#') ||
+            old.Reading is not { Evidence: { ExplicitChannel: true, HeaderInk.Width: > 0 } x } a ||
+            seen.Reading is not { Evidence: { ExplicitChannel: true } y } b ||
+            a.Body != b.Body || x.HeaderInk != y.HeaderInk)
+            return false;
+
+        // The model can also return Greek capital iota for a vertical stroke.
+        static ReadOnlySpan<char> Stem(string speaker) => speaker.AsSpan().TrimEnd("|IL\u0399");
+        var prefix = Stem(old.Speaker);
+        if (prefix.Length < 3 || Math.Max(old.Speaker.Length, seen.Speaker.Length) - prefix.Length < 2 ||
+            !prefix.SequenceEqual(Stem(seen.Speaker))) return false;
+
+        // Two matching stems make the occurrence ambiguous. An unrelated
+        // sender using the same short phrase is not a competing match.
+        bool Competes(ChatMatchKey other, ReadOnlySpan<char> stem) =>
+            other.Channel == seen.Channel && SameBody(other, seen) && stem.SequenceEqual(Stem(other.Speaker));
+        for (int i = 0; i < keys.Length; i++)
+            if (i != index && Competes(keys[i], prefix)) return false;
+        for (int i = Math.Max(0, prior.Count - RecentLimit); i < prior.Count; i++)
+            if (i != id && Competes(prior[i], prefix)) return false;
+        return true;
+    }
+
     List<Revision>? Reconcile(ChatMatchKey[] keys, ChatLine[] players, ChatMatchKey[]? pending, string? nickname)
     {
         List<Revision>? revisions = null;
@@ -367,7 +400,8 @@ public sealed partial class ChatTracker
             if (pending is { Length: > 0 })
             {
                 var prior = pending[^1];
-                if (PreferReading(pending, pending.Length - 1, keys, i, nickname, out bool useNew))
+                if (PreferReading(pending, pending.Length - 1, keys, i, nickname, out bool useNew) ||
+                    SameBarSuffixReading(pending, pending.Length - 1, keys, i))
                 {
                     var best = useNew ? seen : prior;
                     if (!SameBody(prior, seen)) best = best with { Alternate = useNew ? prior.Body : seen.Body };
@@ -398,6 +432,11 @@ public sealed partial class ChatTracker
                     break;
                 }
                 if (old.Speaker == seen.Speaker && old.Evidence == seen.Evidence) break;
+                if (SameBarSuffixReading(conversation, id, keys, i))
+                {
+                    keys[i] = seen with { Speaker = old.Speaker };
+                    break;
+                }
                 if (old.Speaker != seen.Speaker && !HasSharedPredecessor(id)) continue;
                 if (!SameOccurrence(conversation, id, keys, i)) continue;
                 // Align against the original record. A speculative scan must not mutate

@@ -73,6 +73,123 @@ public sealed class ChatCorrectionTests
         Assert.Empty(r.Changed);
     }
 
+    static ChatLine BarSuffix(string name, long sample)
+    {
+        var row = Read("ok", sample: sample, name: name, weakName: name.Length - 1);
+        return row with { ColorTeam = true, Evidence = row.Evidence! with { HeaderInk = new(124, false) } };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PendingBarSuffixDriftPreservesFirstSampleAndConfirmsOnce(bool append)
+    {
+        using var r = new Replay();
+        var first = BarSuffix("Cometll", 1);
+        var reread = BarSuffix("Cometllll", 2);
+        var next = Read("收到");
+        r.Frame(first);
+        Assert.Empty(r.Shown);
+        if (append) r.Frame(reread, next);
+        else r.Frame(reread);
+        var shown = Assert.Single(r.Shown);
+        Assert.Equal(("ok", 10L), (shown.Original, shown.At));
+        if (append)
+        {
+            r.Frame(first, next);
+            Assert.Equal(("收到", 230L), (r.Shown[1].Original, r.Shown[1].At));
+        }
+        r.Frame(reread);
+        r.Frame(reread);
+        Assert.Equal(append ? 2 : 1, r.Session.ChatRows);
+        Assert.Equal(r.Session.ChatRows, r.Tracker.Count);
+        Assert.Single(r.Api.Prompts);
+        Assert.Empty(r.Changed);
+    }
+
+    [Fact]
+    public void TwoVisibleBarSuffixNamesSendingTheSameBodyKeepBothMessages()
+    {
+        using var r = new Replay();
+        var first = BarSuffix("Cometll", 1);
+        var second = BarSuffix("Cometllll", 2);
+        r.Frame(first);
+        r.Frame(first, second);
+        Assert.Equal(10L, Assert.Single(r.Shown).At);
+        r.Frame(first, second);
+        r.Frame(first, second);
+        Assert.Equal(new[] { 10L, 230L }, r.Shown.Select(m => m.At));
+        Assert.Equal(2, r.Tracker.Count);
+        Assert.Single(r.Api.Prompts);
+    }
+
+    [Fact]
+    public void AnotherPlayerUsingTheSamePhraseDoesNotCauseABarSuffixReplay()
+    {
+        using var r = new Replay();
+        var peer = Read("ok", name: "Quartz");
+        var first = BarSuffix("Cometll", 1);
+        var reread = BarSuffix("Cometlll", 2);
+        r.Scan(peer);
+        r.Scan(peer, first);
+        r.Scan(peer, reread);
+        r.Scan(reread);
+        Assert.Equal(2, r.Tracker.Count);
+        Assert.Equal(new[] { 10L, 230L }, r.Shown.Select(m => m.At));
+    }
+
+    [Fact]
+    public void BarSuffixVariantsStayLocalToOneRecentOccurrence()
+    {
+        using var r = new Replay();
+        var first = BarSuffix("Cometll", 1);
+        var shortName = BarSuffix("Comet", 2);
+        var longName = BarSuffix("CometI|ll", 3);
+        r.Scan(first);
+        r.Scan(shortName);
+        r.Scan(longName);
+        Assert.Equal(1, r.Tracker.Count);
+        r.Scan(Anchor);
+        r.Scan(Read("再等等"));
+        r.Scan(longName);
+        Assert.Equal(3, r.Tracker.Count);
+        var next = Read("出发");
+        r.Scan(next);
+        r.Scan(next, longName);
+        r.Scan(BarSuffix("Cometll\u0399l", 4));
+        r.Scan(next, shortName);
+        r.Scan(first);
+        Assert.Equal(5, r.Tracker.Count);
+        Assert.Equal(2, r.Shown.Count(m => m.Original == "ok"));
+        Assert.Single(r.Api.Prompts);
+    }
+
+    [Fact]
+    public void ABarSuffixAloneCannotBridgeDifferentPlayersOrMessages()
+    {
+        var a = BarSuffix("Cometll", 1);
+        var b = BarSuffix("Cometllll", 2);
+        void Separate(ChatLine first, ChatLine second)
+        {
+            var tracker = new ChatTracker();
+            Assert.Single(tracker.Advance([first]));
+            Assert.Same(second, Assert.Single(tracker.Advance([second])));
+        }
+        Separate(a, b with { Evidence = null });
+        Separate(a with { Evidence = a.Evidence! with { HeaderInk = default } },
+            b with { Evidence = b.Evidence! with { HeaderInk = default } });
+        Separate(a, b with { Evidence = b.Evidence! with { HeaderInk = new(130, false) } });
+        Separate(a, b with { Evidence = b.Evidence! with { ExplicitChannel = false } });
+        Separate(a, b with { Channel = "全体" });
+        Separate(a, b with { ColorTeam = false, ColorAll = true, Evidence = b.Evidence! with { HeaderInk = new(124, true) } });
+        Separate(a, b with { ColorSelf = true });
+        Separate(a, b with { Body = "ok?" });
+        Separate(a, BarSuffix("Comet1ll", 2));
+        Separate(a, BarSuffix("CometllX", 2));
+        Separate(BarSuffix("Comet#ll", 1), BarSuffix("Comet#llll", 2));
+        Separate(BarSuffix("Xll", 1), BarSuffix("Xllll", 2));
+    }
+
     [Fact]
     public void FilteredTailStillAnchorsHistoryAndDoesNotReplayAfterSwitchingOff()
     {

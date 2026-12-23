@@ -61,14 +61,20 @@ internal sealed class TranslationPlan
         return (prompt.ToString(), hits);
     }
 
+    internal static bool ContainsCommand(string text)
+    {
+        foreach (var line in text.AsSpan().EnumerateLines())
+            if (line.TrimStart().StartsWith("/", StringComparison.Ordinal)) return true;
+        return false;
+    }
+
     internal static bool ValidDictation(string result, string original, bool japan,
         IReadOnlyList<(string Source, string Target)>? hits = null)
     {
         string text = result.Normalize(NormalizationForm.FormKC).Trim();
         if (text.Length == 0 || Regex.IsMatch(text, @"^(?:翻译|日语|日文|訳文|日本語|翻訳|Translation)\s*:|^(?:以下是|翻译结果|译文|翻訳結果|こちらが訳)", RegexOptions.IgnoreCase))
             return false;
-        foreach (var line in text.AsSpan().EnumerateLines())
-            if (line.TrimStart().StartsWith("/", StringComparison.Ordinal)) return false;
+        if (ContainsCommand(text)) return false;
         if (!japan)
             return !text.Any(c => char.IsControl(c) && !char.IsWhiteSpace(c)) &&
                 Language.Classify(text, Source.Voice) == ActionKind.Translate;
