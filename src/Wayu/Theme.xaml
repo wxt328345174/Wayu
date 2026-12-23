@@ -315,13 +315,16 @@
         <Setter Property="Tag" Value="&#xE768;"/>
         <Setter Property="MinHeight" Value="44"/>
         <Setter Property="MinWidth" Value="152"/>
-        <Setter Property="Padding" Value="16,8"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Padding" Value="15,7"/>
         <Setter Property="FontSize" Value="14"/>
         <Style.Triggers>
+            <Trigger Property="Content" Value="取消检测">
+                <Setter Property="Tag" Value="&#xE711;"/>
+            </Trigger>
             <Trigger Property="Content" Value="暂停翻译">
                 <Setter Property="Tag" Value="&#xE769;"/>
-                <Setter Property="BorderThickness" Value="1"/>
-                <Setter Property="Padding" Value="15,7"/>
                 <Setter Property="Background" Value="{DynamicResource WarningBg}"/>
                 <Setter Property="BorderBrush" Value="{DynamicResource WarningBorder}"/>
                 <Setter Property="Foreground" Value="{DynamicResource WarningInk}"/>

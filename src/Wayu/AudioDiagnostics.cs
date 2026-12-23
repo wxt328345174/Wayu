@@ -77,12 +77,17 @@ internal struct AudioLevels
 }
 
 internal readonly record struct AudioSnapshot(VoiceStats Stats, bool FirstGap, long FirstPacketMs, AudioLevels Levels,
-    int DiscardedOnGap, int RejectedSegment, AudioLevels Window)
+    int DiscardedOnGap, int RejectedSegment, AudioLevels Window, long? MaxPacketGapMs, long? ReleaseGapMs,
+    int PeakBufferedMs, int Overruns, long DroppedSamples)
 {
     internal string Fields(bool detailed, bool includeWindow = false)
     {
         string fields = $"{Stats.Fields} firstGap={FirstGap}";
         if (Stats.Packets > 0) fields += $" firstPacketMs={FirstPacketMs}";
+        if (MaxPacketGapMs != null) fields += $" maxPacketGapMs={MaxPacketGapMs}";
+        if (ReleaseGapMs != null) fields += $" releaseGapMs={ReleaseGapMs}";
+        if (PeakBufferedMs != 0 || Overruns != 0)
+            fields += $" peakBufferedMs={PeakBufferedMs} overruns={Overruns} droppedSamples={DroppedSamples}";
         if (detailed) fields += $" {Levels.Fields}";
         if (detailed && includeWindow) fields += $" {Window.WindowFields}";
         return fields;
@@ -106,7 +111,8 @@ internal sealed class AudioReports(LogScope log, string trace, bool microphone)
     internal void Poll(VoiceGate gate)
     {
         if (microphone || gate.Gaps == reportedGaps || Environment.TickCount64 < nextGap) return;
-        ReportGaps(gate.Snapshot);
+        if (!gate.TryReadStats(false, out var snapshot)) return;
+        ReportGaps(snapshot);
         nextGap = Environment.TickCount64 + 1000;
     }
 

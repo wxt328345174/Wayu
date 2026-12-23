@@ -220,14 +220,16 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 var options = new Options { TextEnabled = true };
                 Options? saved = null;
                 int heldKey = 0;
-                var window = new MainWindow(options, o => saved = o with { }, new MemoryVault(), () => [
+                var window = new MainWindow(options, o => saved = o with { }, TranslationVault(options), () => [
                     new("team", "CABLE Output (VB-Audio Virtual Cable)", true), new("mic", "测试麦克风")
                 ], new(writer), supportFiles: syntheticSupport)
                 {
                     // The tests never touch capture devices or register live shortcuts.
-                    RunSession = (_, ct) => Task.Delay(Timeout.Infinite, ct),
+                    PrepareSession = _ => new(),
+                    RunSession = (_, _, ct) => Task.Delay(Timeout.Infinite, ct),
                     CaptionKeyHeld = key => key == heldKey
                 };
+                UseOfflineProbes(window);
                 var frame = Assert.IsAssignableFrom<BitmapFrame>(window.Icon);
                 var decoder = Assert.IsType<IconBitmapDecoder>(frame.Decoder);
                 Assert.Equal(new[] { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 }, decoder.Frames.Select(f => f.PixelWidth).Order());
@@ -419,7 +421,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 CheckHistory(window, options, Press);
                 CheckDictation(window, options);
                 window.StartButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Assert.Equal("暂停翻译", window.StartButton.Content);
+                WaitUntilStarted(window);
                 Assert.False(window.SelectArea.IsEnabled);
                 Assert.Contains(writer.Recent(), entry => entry.Code == "session.start" &&
                     entry.Matches("teamVoice=False") && !entry.Matches("selfVoice=") && entry.Matches("microphone=False"));
@@ -638,7 +640,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         var preset = Options.Load(Path.Combine(folder, "missing", "settings.json"));
         var main = new MainWindow(preset, _ => { }, new MemoryVault(), () => [], supportFiles: syntheticSupport)
         {
-            RunSession = (_, _) => throw new InvalidOperationException("Unexpected session")
+            PrepareSession = _ => throw new InvalidOperationException("Unexpected startup"),
+            RunSession = (_, _, _) => throw new InvalidOperationException("Unexpected session")
         };
         Assert.Equal("开始翻译", main.StartButton.Content);
         foreach (var toggle in new[] { main.ChatToggle, main.TeamVoiceToggle,
@@ -651,6 +654,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 .Select(key => Assert.IsType<TalkKey>(key.SelectedItem).ShortLabel));
         main.ToggleTranslation();
         Assert.Equal("配置翻译服务", main.CloudStatus.Content);
+        Assert.Contains("DeepSeek API 密钥", main.TranslationCard.Result.Text);
+        Assert.Contains("业务空间 ID 和 API 密钥", main.SpeechCard.Result.Text);
         Assert.True(main.NavModels.IsChecked);
         Assert.Contains("DeepSeek API 密钥", main.Feedback.Text);
         Assert.DoesNotContain("业务空间", main.Feedback.Text);
@@ -741,11 +746,13 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             saves++;
             if (fail) throw new IOException();
             saved = o with { };
-        }, new MemoryVault(), () => [], supportFiles: syntheticSupport)
+        }, TranslationVault(options), () => [], supportFiles: syntheticSupport)
         {
-            RunSession = (_, ct) => Task.Delay(Timeout.Infinite, ct),
+            PrepareSession = _ => new(),
+            RunSession = (_, _, ct) => Task.Delay(Timeout.Infinite, ct),
             CaptionKeyHeld = key => history && key == 'T'
         };
+        UseOfflineProbes(window);
         void Reset()
         {
             int before = saves;
@@ -775,6 +782,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Empty(Application.Current.Windows.OfType<Overlay>());
 
         window.ToggleTranslation();
+        WaitUntilStarted(window);
         var overlay = Assert.Single(Application.Current.Windows.OfType<Overlay>());
         overlay.Opacity = 0;
         overlay.UpdateLayout();
@@ -1571,6 +1579,30 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         }
     }
 
+    static MemoryVault TranslationVault(Options options)
+    {
+        var vault = new MemoryVault();
+        var store = new ModelStore(options, vault, _ => { });
+        store.Save(ModelEndpoint.Resolve(store.Current.Translation, false), "mock", false);
+        return vault;
+    }
+
+    static void UseOfflineProbes(MainWindow window) =>
+        window.TranslationCard.Probe = window.SpeechCard.Probe = (_, _) => Task.FromResult(("测试", 1L));
+
+    static TeamListenReport WorkingAudio(string id, bool available, string mic, bool team, bool microphone)
+    {
+        var speakers = new PlaybackEndpoint("out", "耳机", false);
+        return TeamListenCheck.Evaluate(id, available, new(true, true, "", [speakers, new("input", "CABLE Input", true)],
+            speakers, speakers, MicrophoneAvailable: mic == "mic"), team, microphone);
+    }
+
+    static void WaitUntilStarted(MainWindow window)
+    {
+        WaitFor(() => !Equals(window.StartButton.Content, "取消检测"));
+        Assert.True(Equals(window.StartButton.Content, "暂停翻译"), window.Feedback.Text);
+    }
+
     static void WaitUntilStopped(MainWindow window)
     {
         if (!window.StartButton.IsEnabled)
@@ -1664,7 +1696,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
 
             // 点击「检测」未通过（侦听未开）：展开提示卡片、隐藏权限按钮、记录告警日志
             window.CheckTeamListenButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert.Equal("mic", inspectedMic);
+            Assert.Equal("", inspectedMic); // The saved microphone is disabled for this start.
             Assert.Equal(Visibility.Visible, window.TeamListenCard.Visibility);
             Assert.Equal(Visibility.Collapsed, window.TeamListenPassHint.Visibility);
             Assert.Equal(Visibility.Collapsed, window.OpenMicPrivacyButton.Visibility);
@@ -1737,7 +1769,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Bind(0);
         Assert.Equal(0, registered);
         Assert.Empty(AutomationProperties.GetHelpText(window.StartButton));
-        Assert.Equal("切换窗口后仍会采集\n选区内英语占一半或以上的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
+        Assert.Equal("首次使用或更改配置后会自动测试所需接口，可能计费。\n切换窗口后仍会采集\n选区内英语占一半或以上的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
         Assert.False(Send(stale));
         Assert.Equal(0, settings.PauseKey);
         Assert.Equal(0, saved());
@@ -1754,7 +1786,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Contains("占用", window.PauseHint.Text);
         Assert.Equal(Visibility.Visible, window.PauseWarning.Visibility);
         Assert.Empty(AutomationProperties.GetHelpText(window.StartButton));
-        Assert.Equal("切换窗口后仍会采集\n选区内英语占一半或以上的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
+        Assert.Equal("首次使用或更改配置后会自动测试所需接口，可能计费。\n切换窗口后仍会采集\n选区内英语占一半或以上的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
         window.PauseWarning.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         window.UpdateLayout();
         Assert.True(window.NavSettings.IsChecked);
@@ -1777,6 +1809,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         window.Close();
         Assert.False(window.IsVisible);
         Assert.True(Send(id));
+        WaitUntilStarted(window);
         Assert.False(window.IsVisible);
         Assert.Equal("暂停翻译", window.StartButton.Content);
         Assert.Single(Application.Current.Windows.OfType<Overlay>()).Opacity = 0;
@@ -1791,19 +1824,21 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
     {
         var areaOptions = new Options();
         int areaId = 0, areaRegistered = 0, areaModifiers = 0, pickedCount = 0, sessionStarts = 0;
-        var areaWindow = new MainWindow(areaOptions, _ => { }, new MemoryVault(), () => [], new(writer), supportFiles: syntheticSupport)
+        var areaWindow = new MainWindow(areaOptions, _ => { }, TranslationVault(areaOptions), () => [], new(writer), supportFiles: syntheticSupport)
         {
             PickChatAreaFromHotkey = (_, _) =>
             {
                 pickedCount++;
                 return (ChatFixture.Chat, 1280, 720, "display-hotkey");
             },
-            RunSession = async (_, ct) =>
+            PrepareSession = _ => new(),
+            RunSession = async (_, _, ct) =>
             {
                 Interlocked.Increment(ref sessionStarts);
                 try { await Task.Delay(Timeout.Infinite, ct); } catch (OperationCanceledException) { }
             }
         };
+        UseOfflineProbes(areaWindow);
         var areaBinding = new PauseShortcut((next, flags, code) =>
         {
             if (code == 0x79) return false;
@@ -2001,6 +2036,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         press(f2);
         Assert.True(options.Locked);
         window.ToggleTranslation();
+        WaitUntilStarted(window);
         var overlay = Assert.Single(Application.Current.Windows.OfType<Overlay>());
         overlay.Opacity = 0;
         void Check(bool locked)
@@ -2070,6 +2106,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Contains("按住 F1 回看", window.PreviewHint.Text);
         Assert.Equal("按住回看最近 8 条字幕，默认 F1", window.HistoryButton.ToolTip);
         window.ToggleTranslation();
+        WaitUntilStarted(window);
         window.DisplayMessage(new(1, 1, Source.Chat, "队友", "wait", "等等"));
         var overlay = Assert.Single(Application.Current.Windows.OfType<Overlay>());
         overlay.Opacity = 0;
@@ -2275,6 +2312,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
         Toggle(false);
         window.ToggleTranslation();
+        WaitUntilStarted(window);
         window.ReserveReplyArea(true);
         window.DisplayMessage(new(101, 101, Source.Chat, "队友", "wait", "等等"));
         var overlay = Assert.Single(Application.Current.Windows.OfType<Overlay>());
@@ -2282,6 +2320,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         var reply = new Message(103, 103, Source.Dictation, "我", "先别转点，等我去 B。", "Don't rotate yet. Wait for me to go B.");
         window.DisplayMessage(new(102, 102, Source.Chat, "队友", "Two mid", "中路两个"));
         var beforeRecording = overlay.RestoreBounds;
+        CheckRecordingPlacement(window, overlay, ReplyPhase.Preparing);
+        Assert.Equal("准备中", ReplyTexts(overlay.Board)[^1].Text);
         CheckRecordingPlacement(window, overlay, ReplyPhase.Recording);
         var fixedLine = overlay.Board.ReplyLine;
         var fixedText = ReplyTexts(overlay.Board);
@@ -3052,15 +3092,17 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             if (fail) throw new IOException();
             saved = o with { };
         }, vault, () => [new("team", "CABLE Output (VB-Audio Virtual Cable)", true)],
-            supportFiles: new SupportFiles("empty", _ => { }))
+            supportFiles: new SupportFiles("empty", _ => { }), inspectTeamListen: WorkingAudio)
         {
             CaptionKeyHeld = _ => false,
-            RunSession = (session, ct) =>
+            PrepareSession = _ => new(),
+            RunSession = (session, _, ct) =>
             {
                 Volatile.Write(ref active, session);
                 return Task.Delay(Timeout.Infinite, ct);
             }
         };
+        UseOfflineProbes(win);
         void Set(ToggleButton button, bool value)
         {
             Assert.True(button.IsEnabled);
@@ -3097,7 +3139,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             Assert.True(win.TeamVoiceFilterToggle.IsChecked);
             Set(win.TeamVoiceToggle, true);
             win.ToggleTranslation();
-            Assert.Equal("暂停翻译", win.StartButton.Content);
+            WaitUntilStarted(win);
             WaitFor(() => Volatile.Read(ref active) != null);
             var plan = active!.Translator.Plan;
             Assert.False(plan.ChatChineseFilter);
@@ -3229,11 +3271,12 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         List<bool> saved = [];
         LiveSession? active = null;
         var win = new MainWindow(settings, o => saved.Add(o.DirectSendEnabled), vault,
-            () => [new("mic", "测试麦克风")], supportFiles: new SupportFiles("empty", _ => { }))
+            () => [new("mic", "测试麦克风")], supportFiles: new SupportFiles("empty", _ => { }), inspectTeamListen: WorkingAudio)
         {
             CaptionKeyHeld = _ => false,
             PickChatAreaFromHotkey = (_, _) => null,
-            RunSession = (session, ct) =>
+            PrepareSession = _ => new(),
+            RunSession = (session, _, ct) =>
             {
                 Volatile.Write(ref active, session);
                 return Task.Delay(Timeout.Infinite, ct);
@@ -3241,9 +3284,10 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         };
         try
         {
+            UseOfflineProbes(win);
             Assert.Equal(initial, win.DirectSendToggle.IsChecked);
             win.ToggleTranslation();
-            Assert.Equal("暂停翻译", win.StartButton.Content);
+            WaitUntilStarted(win);
             var overlay = Assert.Single(app.Windows.OfType<Overlay>());
             overlay.Opacity = 0;
             Assert.Null(win.Preview.Reply);

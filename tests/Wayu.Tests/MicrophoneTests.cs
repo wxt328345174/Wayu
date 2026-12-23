@@ -1,9 +1,127 @@
 using System.Runtime.InteropServices;
+using NAudio.CoreAudioApi;
 
 namespace Wayu.Tests;
 
 public partial class VoiceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MicrophoneGapVetoesReleaseEvenWhenPollWins(bool pollFirst)
+    {
+        var state = Permit.Capture;
+        var gate = new VoiceGate(new Marker(), _ => Assert.Fail("Partial press"), () => state,
+            onRelease: true, waitForStop: true);
+        var bytes = MemoryMarshal.AsBytes(Sound(192).AsSpan());
+        gate.Samples(bytes, 0, 0, 0);
+        state = Permit.Released;
+        if (pollFirst)
+        {
+            Assert.False(gate.Poll());
+            Assert.True(gate.AwaitingStop);
+        }
+        gate.Samples(bytes, AudioClientBufferFlags.DataDiscontinuity, 0, 0);
+        gate.CompleteRelease();
+        Assert.False(gate.AwaitingStop);
+        Assert.False(gate.Poll());
+        Assert.Equal(new VoiceStats(1, 192, 0, 6, 0, 1, 1, Permit.Gap), gate.Stats);
+    }
+
+    [Theory]
+    [InlineData("released")]
+    [InlineData("canceled")]
+    [InlineData("invalid")]
+    [InlineData("newPress")]
+    public void StoppingMicrophoneNeverAcceptsLateSamplesOrInvalidPress(string end)
+    {
+        List<Clip> clips = [];
+        long now = 150;
+        var state = Permit.Capture;
+        var gate = new VoiceGate(new Marker(), clips.Add, () => state, onRelease: true,
+            pressedAt: 100, waitForStop: true, clock: () => now);
+        Assert.False(gate.HasPackets);
+        gate.Samples([], 0, 0, 0);
+        Assert.False(gate.HasPackets);
+        gate.Samples(MemoryMarshal.AsBytes(Sound(96).AsSpan()), AudioClientBufferFlags.DataDiscontinuity, 0, 0);
+        Assert.True(gate.HasPackets);
+        Assert.Equal(50, gate.Snapshot.FirstPacketMs);
+        Assert.True(gate.Snapshot.FirstGap);
+        now += 10;
+        state = Permit.Released;
+        Assert.False(gate.Poll());
+        gate.Samples(MemoryMarshal.AsBytes(Sound(64, 9999).AsSpan()), 0, 0, 0);
+        Assert.Empty(clips);
+        if (end == "canceled") gate.Discard();
+        if (end == "invalid") state = Permit.Invalid;
+        if (end == "newPress") state = Permit.Capture;
+        gate.CompleteRelease();
+        gate.CompleteRelease();
+        Assert.False(gate.AwaitingStop);
+        if (end != "released")
+        {
+            Assert.Empty(clips);
+            Assert.Equal(Permit.Invalid, gate.Stats.End);
+        }
+        else Assert.Equal(Clip.EncodeWave(Sound(96)), Assert.Single(clips).Wav);
+    }
+
+    [Theory]
+    [InlineData("clockGap", false)]
+    [InlineData("backwards", false)]
+    [InlineData("missingClock", false)]
+    [InlineData("releaseAfterStall", false)]
+    [InlineData("clockError", true)]
+    [InlineData("deliveryJitter", true)]
+    [InlineData("silentPackets", true)]
+    public void MicrophoneSeparatesSampleLossFromSilenceAndDeliveryJitter(string scenario, bool valid)
+    {
+        long now = 1000;
+        var state = Permit.Capture;
+        List<Clip> clips = [];
+        var gate = new VoiceGate(new Marker(), clips.Add, () => state, onRelease: true,
+            waitForStop: true, clock: () => now);
+        var packet = MemoryMarshal.AsBytes(Sound(96).AsSpan());
+        gate.Samples(packet, 0, 4800, 1_000_000);
+        now += scenario is "clockError" or "backwards" or "clockGap" ? 96 : 500;
+        switch (scenario)
+        {
+            case "clockGap": gate.Samples(packet, 0, 48000, 10_000_000); break;
+            case "backwards": gate.Samples(packet, 0, 500, 1_960_000); break;
+            case "clockError": gate.Samples(packet, AudioClientBufferFlags.TimestampError, 500, 10_000_000); break;
+            case "deliveryJitter": gate.Samples(packet, 0, 9408, 1_960_000); break;
+            case "missingClock": gate.Samples(packet, 0, 0, 0); break;
+            case "silentPackets":
+                gate.Samples(MemoryMarshal.AsBytes(Sound(640).AsSpan()), AudioClientBufferFlags.Silent, 9408, 1_960_000);
+                now += 96;
+                gate.Samples(packet, 0, 40128, 8_360_000);
+                break;
+        }
+        state = Permit.Released;
+        Assert.False(gate.Poll());
+        gate.CompleteRelease();
+        Assert.Equal(valid ? Permit.Released : Permit.Gap, gate.Stats.End);
+        if (!valid) Assert.Empty(clips);
+        else Assert.Equal(scenario == "silentPackets" ? 832 : 192, Assert.Single(clips).DurationMs);
+    }
+
+    [Fact]
+    public void NewPressDuringFinalFrameCannotAuthorizeThePreviousClip()
+    {
+        var state = Permit.Capture;
+        int checks = 0;
+        Permit Check() => state == Permit.Released && ++checks > 2 ? Permit.Capture : state;
+        var gate = new VoiceGate(new Marker(), _ => Assert.Fail("Old clip submitted"), Check,
+            onRelease: true, waitForStop: true);
+        gate.Samples(MemoryMarshal.AsBytes(Sound(91).AsSpan()), 0, 0, 0);
+        state = Permit.Released;
+        Assert.False(gate.Poll());
+        gate.CompleteRelease();
+        Assert.Equal(Permit.Invalid, gate.Stats.End);
+        Assert.Equal(1, gate.Stats.Discarded);
+        Assert.Equal(0, gate.Stats.Segments);
+    }
+
     // Generate an actual WAV through both capture modes without opening an endpoint.
     internal static Clip SyntheticClip(bool dictate)
     {

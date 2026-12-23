@@ -24,6 +24,7 @@ internal sealed class ChatAuthor(string name)
     internal long Id, At;
     internal bool Started, Delivered;
     internal ChatLine? Improved;
+    internal CancellationTokenSource? QueueWait;
 }
 
 internal readonly record struct ChatMatchKey(string Channel, string Speaker, string Body, SpeakerEvidence Evidence,

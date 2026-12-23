@@ -471,14 +471,14 @@ public sealed class ChatCorrectionTests
         Assert.Equal(2, r.Changed.Count);
     }
 
-    sealed class Deferred(bool failSecond = false, bool failFirst = false) : HttpMessageHandler
+    sealed class Deferred(bool failSecond = false, bool failFirst = false, int hold = 1) : HttpMessageHandler
     {
         internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Calls;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             int call = Interlocked.Increment(ref Calls);
-            if (call == 1) await Release.Task.WaitAsync(token);
+            if (call <= hold) await Release.Task.WaitAsync(token);
             if (failFirst && call == 1) return new(HttpStatusCode.TooManyRequests);
             if (failSecond && call == 2) return new(HttpStatusCode.TooManyRequests);
             return new() { Content = JsonContent.Create(new { choices = new[] {
@@ -515,25 +515,25 @@ public sealed class ChatCorrectionTests
     [Fact]
     public async Task AQueueUsesTheBetterBodyBeforeStartingAndAnExtraRepairCannotCrowdItOut()
     {
-        using var handler = new Deferred();
+        using var handler = new Deferred(hold: 4);
         using var http = new HttpClient(handler);
         ConcurrentQueue<Message> shown = new();
         var tx = new Translator(new("test", client: http), shown.Enqueue, Assert.Fail, default);
         var authors = Enumerable.Range(0, 5).Select(i => new ChatAuthor("Peer" + i)).ToArray();
-        var tasks = authors.Select((author, i) => tx.ChatAsync(Read(i < 4 ? "hell0" : "walt") with
+        var tasks = authors.Select((author, i) => tx.ChatAsync(Read(i == 0 ? "hell0" : i < 4 ? $"watch mid {i}" : "walt") with
             { Author = author }, i)).ToArray();
         try
         {
-            Assert.Equal(1, handler.Calls);
+            Assert.Equal(4, handler.Calls);
             await tx.CorrectChatAsync(authors[0], Read("hello"), 1, null).WaitAsync(TimeSpan.FromSeconds(2));
             await tx.CorrectChatAsync(authors[4], Read("wait"), 2, null);
-            Assert.Equal(1, handler.Calls);
+            Assert.Equal(4, handler.Calls);
         }
         finally { handler.Release.TrySetResult(); }
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal(5, shown.Count);
         Assert.Equal("wait", shown.Single(m => m.At == 4).Original);
-        Assert.Equal(2, handler.Calls);
+        Assert.Equal(5, handler.Calls);
         Assert.Equal(0, tx.Stats.Dropped);
     }
 }

@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Wayu;
 
-internal enum ReplyPhase { Idle, Recording, Translating }
+internal enum ReplyPhase { Idle, Preparing, Recording, Translating }
 internal enum CopyResult { Copied, Changed, Busy, Failed }
 
 internal interface IReplyClipboard

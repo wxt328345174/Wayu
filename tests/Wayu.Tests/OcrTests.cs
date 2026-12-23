@@ -508,6 +508,41 @@ public class OcrTests(ITestOutputHelper output)
         Assert.Equal(0, reused);
     }
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    public void StaticScansKeepTheSamePackedInputsUntilEviction(int lines)
+    {
+        using var frame = new SKBitmap(480, 360, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        frame.Erase(SKColors.Black);
+        using (var canvas = new SKCanvas(frame))
+        using (var paint = new SKPaint { Color = SKColors.White })
+            for (int i = 0; i < lines; i++)
+                for (int x = 0; x < 30 + i; x++)
+                    canvas.DrawRect(8 + 9 * x, 4 + 22 * i, 3, 12, paint);
+
+        List<SKBitmap> inputs = [];
+        using var engine = new LocalOcr((crop, _) => { inputs.Add(crop); return new(""); });
+        Assert.Equal(lines, engine.ReadDetailed(frame, default).Inferred);
+        int cropBytes = inputs.Sum(crop => crop.ByteCount);
+        for (int i = 0; i < 50; i++) engine.ReadDetailed(frame, default);
+        const int scans = 256;
+        int reused = 0;
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < scans; i++) reused += engine.ReadDetailed(frame, default).Reused;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        timer.Stop();
+        output.WriteLine($"static scans={scans} reused={reused} packed bytes/scan={cropBytes} " +
+            $"managed bytes/scan={allocated / scans} ms/scan={timer.Elapsed.TotalMilliseconds / scans:F4} " +
+            $"original inputs retained={inputs.Count(crop => crop.Handle != 0)}");
+        Assert.Equal(lines * scans, reused);
+        Assert.Equal(lines, inputs.Count);
+        Assert.All(inputs, crop => Assert.NotEqual(0, crop.Handle));
+        engine.ClearCache();
+        Assert.All(inputs, crop => Assert.Equal(0, crop.Handle));
+    }
+
     [Fact]
     public void EmptyScanEvictsAllCropsAndOnlyTheLastSixteenAreTried()
     {

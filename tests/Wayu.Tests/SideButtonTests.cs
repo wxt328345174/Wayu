@@ -175,6 +175,72 @@ public partial class VoiceTests
     }
 
     [Theory]
+    [InlineData(TalkKey.Mouse4, 0x0040, 0x0080)]
+    [InlineData(TalkKey.Mouse5, 0x0100, 0x0200)]
+    public void PollingFirstCannotJoinTwoRawPressesBetweenChecks(int key, ushort down, ushort up)
+    {
+        bool held = false;
+        var config = new Options { DictationEnabled = true, DirectSendEnabled = true };
+        var copy = new SideButtonState(config.DictationKey);
+        var send = new SideButtonState(config.DirectSendKey);
+        var side = key == config.DictationKey ? copy : send;
+        var keys = new MicrophoneKeys(config, k => k == key && held, copy, directSide: send);
+        Assert.Null(keys.Next());
+        held = true;
+        Assert.Equal(Source.Dictation, keys.Next());
+        Assert.Equal(key == config.DirectSendKey, keys.DirectSend);
+        Assert.Null(side.Current);
+        List<Clip> clips = [];
+        var gate = new VoiceGate(new Marker(), clips.Add, keys.Check, onRelease: true);
+        var packet = MemoryMarshal.AsBytes(Sound(96).AsSpan());
+        gate.Samples(packet, 0, 0, 0);
+
+        int now = Environment.TickCount;
+        side.Update(down, now);
+        side.Update(up, now);
+        side.Update(down, now);
+        gate.Samples(packet, 0, 0, 0);
+        Assert.False(gate.Poll());
+        Assert.Equal(Permit.Released, gate.Stats.End);
+        Assert.Equal(96, Assert.Single(clips).DurationMs);
+        Assert.Contains("via=raw", keys.EndFields);
+        Assert.Null(keys.Next());
+        side.Update(up, now);
+        held = false;
+        Assert.Null(keys.Next());
+        held = true;
+        Assert.Equal(Source.Dictation, keys.Next());
+        Assert.Equal(2, keys.Number);
+    }
+
+    [Theory]
+    [InlineData("removed", false)]
+    [InlineData("removed", true)]
+    [InlineData("canceled", false)]
+    [InlineData("expired", true)]
+    public void PollingFirstInvalidationDiscardsAudioEvenAfterAnotherRawDown(string reason, bool rawDown)
+    {
+        bool held = false;
+        var side = new SideButtonState(TalkKey.Mouse4);
+        var keys = new MicrophoneKeys(new() { DictationEnabled = true }, _ => held, side);
+        Assert.Null(keys.Next());
+        held = true;
+        Assert.Equal(Source.Dictation, keys.Next());
+        var gate = new VoiceGate(new Marker(), _ => Assert.Fail("Unexpected submission"), keys.Check, onRelease: true);
+        gate.Samples(MemoryMarshal.AsBytes(Sound(96).AsSpan()), 0, 0, 0);
+        int now = Environment.TickCount;
+        if (rawDown) side.Update(0x40, now);
+        if (reason == "expired") side.Pump(unchecked(now + SideButtonState.MaxLagMs + 1));
+        else side.Cancel(reason);
+        side.Update(0x40, Environment.TickCount);
+        Assert.False(gate.Poll());
+        Assert.Equal(Permit.Invalid, gate.Stats.End);
+        Assert.Equal(1, gate.Stats.Discarded);
+        Assert.Contains($"via={reason}", keys.EndFields);
+        Assert.Null(keys.Next());
+    }
+
+    [Theory]
     [InlineData("disconnect")]
     [InlineData("canceled")]
     [InlineData("stalled")]

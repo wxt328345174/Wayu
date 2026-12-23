@@ -16,48 +16,55 @@ internal sealed class SideButtonState(int key)
         _ => throw new ArgumentOutOfRangeException(nameof(key))
     };
 
-    internal sealed class Press(int started)
+    internal sealed class Press
     {
         internal volatile Permit State = Permit.Capture;
-        internal volatile int LastPump = started;
+        internal volatile int LastPump;
+        internal volatile bool RawDown;
         // A polling check can detect an expired pump before the window wakes up.
         internal string InvalidReason = "expired";
 
         // A stalled window can have an unread button-up. Fail closed instead
         // of continuing to capture until the normal 15-second utterance limit.
-        internal Permit Check(int now) => State == Permit.Capture && unchecked(now - LastPump) > MaxLagMs
+        internal Permit Check(int now) => State == Permit.Capture && RawDown && unchecked(now - LastPump) > MaxLagMs
             ? Permit.Invalid : State;
     }
 
-    // The window thread is the only writer. The audio worker and WASAPI
-    // callback read the same press without ever waiting for the dispatcher.
-    volatile Press? current;
-    public Press? Current => current;
+    // Reserve the next press before its raw down arrives. Even a polling-first
+    // recording then sees the original up or cancellation between two polls.
+    // Only the window thread writes. Raw down starts the pump timeout.
+    volatile Press currentOrNext = new();
+    internal Press CurrentOrNext => currentOrNext;
+    public Press? Current => currentOrNext is { RawDown: true } press ? press : null;
     public bool Matches(ushort flags) => (flags & (down | down << 1)) != 0;
 
     public void Update(ushort flags, int now)
     {
         if ((flags & (down << 1)) != 0)
-            End(current?.Check(now) == Permit.Invalid ? Permit.Invalid : Permit.Released);
-        else if ((flags & down) != 0) current ??= new(now);
+            End(currentOrNext.Check(now) == Permit.Invalid ? Permit.Invalid : Permit.Released);
+        else if ((flags & down) != 0 && !currentOrNext.RawDown)
+        {
+            currentOrNext.LastPump = now;
+            currentOrNext.RawDown = true;
+        }
     }
 
     public void Pump(int now)
     {
-        if (current is not { } press) return;
+        if (Current is not { } press) return;
         if (press.Check(now) == Permit.Invalid) Cancel("expired");
         else press.LastPump = now;
     }
 
     public void Cancel(string reason = "canceled")
     {
-        if (current is { } press) press.InvalidReason = reason;
+        currentOrNext.InvalidReason = reason;
         End(Permit.Invalid);
     }
     void End(Permit reason)
     {
-        if (current is { } press) press.State = reason;
-        current = null;
+        currentOrNext.State = reason;
+        currentOrNext = new();
     }
 }
 

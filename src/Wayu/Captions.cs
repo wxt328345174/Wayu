@@ -204,7 +204,8 @@ public sealed class CaptionBoard : Border
             original.Text = reply?.Original ?? "";
             ApplyLanguage(translated, reply?.TranslationLanguage ?? CaptionLanguage.Neutral);
             ApplyLanguage(original, reply?.OriginalLanguage ?? CaptionLanguage.Neutral);
-            status.Text = phase == ReplyPhase.Recording ? "录音中" :
+            status.Text = phase == ReplyPhase.Preparing ? "准备中" :
+                phase == ReplyPhase.Recording ? "录音中" :
                 phase == ReplyPhase.Translating ? "翻译中" : reply?.Copy switch
             {
                 CopyResult.Copied when reply.SendKeysComplete == true => "已执行发送按键",

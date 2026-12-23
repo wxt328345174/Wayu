@@ -39,27 +39,36 @@ internal sealed class SessionDiagnostics
 
     internal void TranslationStarted(Source source) => Interlocked.Increment(ref this[source].Mt);
     internal void TranslationFinished(Source source, long ms) => this[source].MtTime.Add(ms);
-    internal void Cache(Source source, bool joined)
-    {
-        if (joined) Interlocked.Increment(ref this[source].Joined);
-        else Interlocked.Increment(ref this[source].Cached);
-    }
 
     internal sealed class SourceStats
     {
         internal int Messages, Revisions, Asr, Mt, Cached, Joined, Ready, Ignored, Failed, Canceled, BeforeQueue, Overflow;
         internal int AsrFailed, MtFailed, Copied, Rendered, Outside, Skipped, Corrected, Deferred;
+        internal int CrossSession, CrossSource, JoinOk, JoinFailed, JoinCanceled;
         internal readonly Timing Preparation = new(), Queue = new(), AsrTime = new(), MtTime = new(),
+            WorkerQueue = new(), AsrQueue = new(), TranslationQueue = new(), CancelExit = new(),
+            CacheQueue = new(), CloudQueue = new(), JoinQueue = new(), JoinTime = new(),
             Language = new(), Clipboard = new(), Dispatch = new(), Latency = new();
 
         internal void Report(LogScope log, Source source)
         {
+            long lookups = (long)Mt + Cached + Joined;
             log.Info("session.source", $"source={source} messages={Messages} revisions={Revisions} asr={Asr} mt={Mt}" +
                 $" cached={Cached} joined={Joined} ready={Ready} ignored={Ignored} failed={Failed} canceled={Canceled}" +
                 $" overflow={Overflow} asrFailed={AsrFailed} mtFailed={MtFailed} copied={Copied} rendered={Rendered}" +
-                $" outside={Outside} skipped={Skipped} corrected={Corrected} deferred={Deferred} beforeQueue={BeforeQueue}");
+                $" outside={Outside} skipped={Skipped} corrected={Corrected} deferred={Deferred} beforeQueue={BeforeQueue}" +
+                $" crossSession={CrossSession} crossSource={CrossSource} joinOk={JoinOk} joinFailed={JoinFailed} joinCanceled={JoinCanceled}" +
+                (lookups == 0 ? "" : $" hitPermille={(1000L * Cached + lookups / 2) / lookups}"));
             Preparation.Report(log, source, "prepare");
             Queue.Report(log, source, "queue");
+            WorkerQueue.Report(log, source, "queue_worker");
+            AsrQueue.Report(log, source, "queue_asr");
+            TranslationQueue.Report(log, source, "queue_translation");
+            CancelExit.Report(log, source, "cancel_exit");
+            CacheQueue.Report(log, source, "queue_cache");
+            CloudQueue.Report(log, source, "queue_cloud");
+            JoinQueue.Report(log, source, "queue_join");
+            JoinTime.Report(log, source, "join");
             AsrTime.Report(log, source, "asr");
             Language.Report(log, source, "language");
             MtTime.Report(log, source, "translation");

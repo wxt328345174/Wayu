@@ -24,6 +24,7 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add("退出瓦语", null, async (_, _) => await exit());
         tray = new Forms.NotifyIcon { Icon = icon, ContextMenuStrip = menu, Text = "瓦语 · 已暂停" };
         tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) restore(); };
+        tray.BalloonTipClicked += (_, _) => restore();
         tray.Visible = true;
     }
 
@@ -34,6 +35,9 @@ internal sealed class TrayIcon : IDisposable
         if (stopAction != null) pause.Text = stopAction;
         pause.Visible = stopAction != null;
     }
+
+    public void ReportBlocked(string page) =>
+        tray.ShowBalloonTip(4000, "瓦语 · 未开始翻译", $"请打开瓦语，在「{page}」查看原因并修复。", Forms.ToolTipIcon.Warning);
 
     public void Dispose()
     {

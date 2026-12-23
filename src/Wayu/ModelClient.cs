@@ -1,6 +1,8 @@
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -69,6 +71,12 @@ internal sealed partial class ModelClient
     ModelProfile Profile => Target.Profile;
     public bool Voice => voice;
     public bool Configured => endpoint != null && key.Length != 0;
+    internal void ValidateCredential() => Target.ValidateCredential(key);
+    // The vault value can change without a new credential slot. This stamp is
+    // only for in-memory equality, never for diagnostics or persistence.
+    internal (ModelProfile Profile, string Stamp) ConnectionIdentity =>
+        (Target.Profile, Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(key.AsSpan()))));
+    internal ModelEndpoint? TranslationEndpoint => !Voice && Configured ? endpoint : null;
     internal string DiagnosticModel => SafeModel(endpoint?.Profile, voice);
 
     async Task<JsonDocument> SendAsync(Uri uri, HttpContent? payload, CancellationToken ct,

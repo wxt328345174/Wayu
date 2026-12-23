@@ -39,3 +39,85 @@ internal static class ConnectionTest
         return (text, timer.ElapsedMilliseconds);
     }
 }
+
+// One window remembers at most the last successful check of each service.
+// Do not retain clients, test replies or user credentials between sessions.
+internal sealed class StartupConnections(TimeSpan? timeout = null)
+{
+    internal sealed record Failure(string? Translation, string? Speech)
+    {
+        internal bool Voice => Translation == null;
+        internal string Message => Translation == null ? Speech! :
+            Speech == null ? Translation : Translation + "\n" + Speech;
+    }
+    sealed record Passed(bool Japan, ModelProfile Profile, string Stamp);
+    Passed? translation, speech;
+
+    internal async Task<Failure?> CheckAsync(ModelServices services, bool japan,
+        Func<ModelClient, CancellationToken, Task<(string Text, long Ms)>> probe,
+        ModelScheduler scheduler, LogScope log, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout ?? TimeSpan.FromSeconds(21));
+        var token = limit.Token;
+        var results = await Task.WhenAll(CheckOne(services.Translation, translation), CheckOne(services.Speech, speech));
+        // A canceled start must never publish a late result. A failed sibling
+        // leaves the successful service ready for the user's next attempt.
+        ct.ThrowIfCancellationRequested();
+        (translation, var mt) = results[0];
+        (speech, var asr) = results[1];
+        return mt == null && asr == null ? null : new(mt, asr);
+
+        async Task<(Passed? Match, string? Error)> CheckOne(ModelClient? service, Passed? previous)
+        {
+            if (service == null) return (previous, null);
+            string stage = service.Voice ? "stage=asr" : "stage=translation";
+            try
+            {
+                service.ValidateCredential();
+                var (profile, stamp) = service.ConnectionIdentity;
+                var current = new Passed(japan, profile, stamp);
+                if (previous == current)
+                {
+                    log.Info("connection.reused", stage);
+                    return (previous, null);
+                }
+                var (ms, error) = await RunProbe(service, stage).WaitAsync(token);
+                token.ThrowIfCancellationRequested();
+                if (error != null) return Failed(error);
+                log.Info("connection.ok", $"{stage} ms={ms}");
+                return (current, null);
+            }
+            catch (Exception ex)
+            {
+                ct.ThrowIfCancellationRequested();
+                return Failed(ex);
+            }
+
+            (Passed?, string) Failed(Exception error)
+            {
+                log.Error("connection.failed", error, stage);
+                string kind = service.Voice ? "语音识别" : "翻译服务";
+                return (null, $"{kind}检测失败，{ModelClient.Explain(error)}");
+            }
+        }
+
+        // Bound the wait even for a slow cancellation. The real request owns
+        // its slot until it exits, and any late exception is observed here.
+        async Task<(long Ms, Exception? Error)> RunProbe(ModelClient service, string stage)
+        {
+            await scheduler.WaitAsync(service.Voice ? Source.Voice : Source.Chat, token);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                log.Info("connection.test", stage);
+                var (text, ms) = await probe(service, token).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(text)) throw new HubException("服务没有返回测试结果。", reason: "empty");
+                return (ms, null);
+            }
+            catch (Exception ex) { return (0, ex); }
+            finally { scheduler.Release(); }
+        }
+    }
+}

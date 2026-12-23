@@ -336,7 +336,9 @@ public sealed class DiagnosticTests : IDisposable
     {
         foreach (string fields in new[] { "identity=PrivatePlayer", "channel=PrivatePlayer", "oldChannel=PrivatePlayer",
             "review=secret", "change=candidate", "confirm=unknown", "tail=secret", "build=bad", "oldSelf=yes",
-            "chatCloud=-1", "correctionLimit=private", "cached=1.2", "joined=-5", "pendingScan=-7" })
+            "chatCloud=-1", "correctionLimit=private", "cached=1.2", "joined=-5", "pendingScan=-7",
+            "ocrRetries=-1", "ocrInferred=private", "requestSession=-1", "crossSession=foo", "inPeak=1.2",
+            "joinOk=-1", "joinFailed=secret", "joinCanceled=0.1", "hitPermille=foo", "outEvicted=bad" })
         {
             var entry = LogEntry.Create("test", 1, "INFO", "chat.corrected", fields);
             Assert.Equal("log.invalid", entry.Code);
@@ -618,6 +620,7 @@ public sealed class DiagnosticTests : IDisposable
         Assert.DoesNotContain(entries, e => e.Level == "ERROR" || e.Code == "log.invalid");
         Assert.Equal(1, tx.Stats.Calls);
         Assert.Contains("canceled=2 pending=0", tx.Summary);
+        Assert.Equal(1, tx.Diagnostics![Source.Chat].JoinCanceled);
     }
 
     [Fact]

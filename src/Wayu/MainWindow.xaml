@@ -266,7 +266,7 @@
           </Grid>
         </Border>
 
-        <Grid Grid.Column="1" MaxWidth="1140" Margin="16,0,16,12">
+        <Grid Name="WorkspaceBody" Grid.Column="1" MaxWidth="1140" Margin="16,0,16,12">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
           <DockPanel MinHeight="64">
             <Border DockPanel.Dock="Right" Visibility="{Binding Visibility, ElementName=Home}" VerticalAlignment="Center"
@@ -292,7 +292,8 @@
           </DockPanel>
           <Grid Grid.Row="1">
             <local:LogPanel x:Name="Logs" Visibility="Collapsed"/>
-            <ScrollViewer Name="Scroller" SizeChanged="HomeResized" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <!-- Reserve the scrollbar gutter even when a page just fits. -->
+            <ScrollViewer Name="Scroller" SizeChanged="HomeResized" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
               <Grid>
                 <Grid Name="Home" VerticalAlignment="Top">
                   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -408,7 +409,7 @@
                             </Grid>
                           </Border>
                         </UniformGrid>
-                        <Border Grid.Row="2" Name="IntentBar" CornerRadius="8" Padding="12,8" Margin="0,4,0,0">
+                        <Border Grid.Row="2" Name="IntentBar" CornerRadius="8" Padding="12,0" MinHeight="60" Margin="0,4,0,0">
                           <Border.Style>
                             <Style TargetType="Border">
                               <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
@@ -418,20 +419,17 @@
                                   <Setter Property="Background" Value="{DynamicResource WarningBg}"/>
                                   <Setter Property="TextElement.Foreground" Value="{DynamicResource WarningInk}"/>
                                 </DataTrigger>
-                                <DataTrigger Binding="{Binding Text, ElementName=DirectionHint}" Value="">
-                                  <Setter Property="Visibility" Value="Collapsed"/>
-                                </DataTrigger>
                               </Style.Triggers>
                             </Style>
                           </Border.Style>
                           <DockPanel>
                             <TextBlock Text="&#xE765;" FontFamily="{StaticResource Symbols}" FontSize="16" Margin="0,0,8,0"
                                        Foreground="{Binding Path=(TextElement.Foreground), ElementName=IntentBar}"/>
-                            <StackPanel>
-                              <TextBlock Name="DirectionHint" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" LineHeight="20"
+                            <StackPanel VerticalAlignment="Center">
+                              <TextBlock Name="DirectionHint" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" LineHeight="18"
                                          Foreground="{Binding Path=(TextElement.Foreground), ElementName=IntentBar}"/>
-                              <TextBlock Name="TemporarySend" Visibility="Collapsed" Text="本次切换仅在当前翻译中生效，暂停后恢复。" FontSize="12"
-                                         TextWrapping="Wrap" Margin="0,4,0,0" Foreground="{DynamicResource InkSecondary}"/>
+                              <TextBlock Name="TemporarySend" Visibility="Collapsed" Text="仅本次生效，暂停后恢复。" FontSize="12"
+                                         LineHeight="16" Margin="0,2,0,0" Foreground="{DynamicResource InkSecondary}"/>
                             </StackPanel>
                           </DockPanel>
                         </Border>
@@ -461,20 +459,20 @@
                   <Border Name="PreviewColumn" Grid.Column="1" Style="{StaticResource Card}" Padding="16,12" Margin="12,0,0,0">
                     <Grid>
                       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                      <DockPanel Margin="0,0,0,12" MinHeight="28">
+                      <DockPanel Margin="0,0,0,8" MinHeight="28">
                         <TextBlock Name="PreviewTitle" Style="{StaticResource Label}" Text="字幕预览 · 示例"/>
                         <TextBlock Name="PreviewHint" Style="{StaticResource SmallLabel}" HorizontalAlignment="Right" Margin="8,0,0,0"/>
                       </DockPanel>
                       <Border Grid.Row="1" Name="PreviewBackdrop" CornerRadius="14" Padding="8"
                               HorizontalAlignment="Center" Background="{DynamicResource PreviewScenery}">
-                        <Grid Name="PreviewArea" Width="405" MinHeight="196" HorizontalAlignment="Center" VerticalAlignment="Bottom">
-                          <ScrollViewer Name="PreviewScroll" MaxHeight="246" VerticalAlignment="Bottom" Focusable="False"
+                        <Grid Name="PreviewArea" Width="405" HorizontalAlignment="Center" VerticalAlignment="Bottom">
+                          <ScrollViewer Name="PreviewScroll" VerticalAlignment="Bottom" Focusable="False"
                                         HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Hidden">
                             <local:CaptionBoard x:Name="Preview" VerticalAlignment="Bottom"/>
                           </ScrollViewer>
                         </Grid>
                       </Border>
-                      <Border Name="CaptionSettings" Grid.Row="2" Margin="0,12,0,0">
+                      <Border Name="CaptionSettings" Grid.Row="2" Margin="0,8,0,0">
                         <Grid>
                           <Grid.ColumnDefinitions><ColumnDefinition Width="78"/><ColumnDefinition/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
                           <Grid.RowDefinitions>
@@ -566,7 +564,7 @@
                     </DockPanel>
                   </Border>
                   <!-- 底部：赞赏与交流横向布局 -->
-                  <Border Grid.Row="3" Grid.ColumnSpan="2" Margin="0,12,0,0" Padding="4,0,4,8">
+                  <Border Grid.Row="3" Grid.ColumnSpan="2" Margin="0,8,0,0" Padding="4,0">
                     <StackPanel>
                       <DockPanel>
                         <Button DockPanel.Dock="Right" Name="FoldSupport" Style="{StaticResource SubtleButton}" Click="ToggleSupport" MinHeight="26" Width="28"
@@ -781,38 +779,76 @@
         <Border Name="SessionBar" Grid.Column="1" Grid.Row="1" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="16,12">
           <Grid MaxWidth="1140">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center">
+            <Grid Height="44">
               <Border Name="DiscardPanel" Visibility="Collapsed" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningBorder}"
-                      BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,8">
+                      BorderThickness="1" CornerRadius="6" Padding="10,6">
                 <DockPanel>
                   <Button DockPanel.Dock="Right" Content="继续编辑" Click="KeepDraft" MinHeight="28" Padding="10,3" FontSize="12" Margin="6,0,0,0"/>
                   <Button DockPanel.Dock="Right" Content="放弃改动" Click="DiscardDraft" MinHeight="28" Padding="10,3" FontSize="12"/>
                   <TextBlock Style="{StaticResource Note}" FontSize="12" FontWeight="SemiBold" Text="模型配置尚未保存。" Foreground="{DynamicResource WarningInk}"/>
                 </DockPanel>
               </Border>
-              <DockPanel>
-                <Border DockPanel.Dock="Left" Name="StatePill" HorizontalAlignment="Left" CornerRadius="11" Padding="12,4" Background="{DynamicResource SurfacePressed}">
-                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse Name="Light" Fill="{DynamicResource Muted}" Width="7" Height="7" Margin="0,0,6,0"/>
-                    <TextBlock Name="StateText" Text="已暂停" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource InkSecondary}"
-                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                  </StackPanel>
-                </Border>
-                <Button Name="PauseWarning" HorizontalAlignment="Left" Visibility="Collapsed" Margin="8,0,0,0"
-                        Click="OpenSettings" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningBorder}"
-                        Foreground="{DynamicResource WarningInk}" ToolTip="更改启停快捷键" Padding="8,2" MinHeight="22" FontSize="12"/>
-              </DockPanel>
-              <TextBlock Name="Feedback" FontSize="12" LineHeight="17" Margin="0,4,0,0" TextWrapping="Wrap">
-                <TextBlock.Style>
-                  <Style TargetType="TextBlock" BasedOn="{StaticResource Note}">
+              <DockPanel VerticalAlignment="Center">
+                <DockPanel.Style>
+                  <Style TargetType="DockPanel">
                     <Style.Triggers>
-                      <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                      <DataTrigger Binding="{Binding Visibility, ElementName=DiscardPanel}" Value="Visible">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                      </DataTrigger>
                     </Style.Triggers>
                   </Style>
-                </TextBlock.Style>
-              </TextBlock>
-              <TextBlock Name="Timings" Style="{StaticResource Note}" FontFamily="Consolas" FontSize="12" Visibility="Collapsed" Margin="0,2,0,0"/>
-            </StackPanel>
+                </DockPanel.Style>
+                <Border Name="StatePill" MinWidth="94" MaxWidth="226" CornerRadius="11" Padding="12,4"
+                        VerticalAlignment="Center" Background="{DynamicResource SurfacePressed}">
+                  <DockPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <Ellipse Name="Light" Fill="{DynamicResource Muted}" Width="7" Height="7" Margin="0,0,6,0"/>
+                    <TextBlock Name="StateText" Text="已暂停" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource InkSecondary}"
+                               TextWrapping="Wrap" LineHeight="17" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                  </DockPanel>
+                </Border>
+                <Button Name="PauseWarning" VerticalAlignment="Center" Visibility="Collapsed" Margin="8,0,0,0"
+                        Click="OpenSettings" Background="{DynamicResource WarningBg}" BorderBrush="{DynamicResource WarningBorder}"
+                        Foreground="{DynamicResource WarningInk}" ToolTip="更改启停快捷键" Padding="8,2" MinHeight="22" FontSize="12"/>
+                <Grid Margin="12,0,0,0" VerticalAlignment="Center">
+                  <StackPanel>
+                    <StackPanel.Style>
+                      <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding Visibility, ElementName=Feedback}" Value="Visible">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </StackPanel.Style>
+                    <TextBlock Text="首次使用或更改配置后会自动测试接口，可能计费" ToolTip="{Binding ToolTip, ElementName=StartButton}">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource SmallLabel}">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Content, ElementName=StartButton}" Value="开始翻译">
+                              <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Name="Timings" Style="{StaticResource Note}" FontFamily="Consolas" FontSize="12" Visibility="Collapsed"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                  </StackPanel>
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <TextBlock Name="Feedback" LineHeight="17" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Note}">
+                          <Style.Triggers>
+                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </ScrollViewer>
+                </Grid>
+              </DockPanel>
+            </Grid>
             <Button Name="StartButton" Grid.Column="1" VerticalAlignment="Center" Margin="16,0,0,0"
                     Content="开始翻译" Style="{StaticResource StartAction}" Click="StartOrStop"/>
           </Grid>

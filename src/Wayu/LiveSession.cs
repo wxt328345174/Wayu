@@ -13,9 +13,10 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     public long OcrMs { get; private set; }
     public int Scans { get; private set; }
     public int ChatRows { get; private set; }
-    readonly long started = Environment.TickCount64;
+    long started = Environment.TickCount64;
     int frames, stale, rendered, outside, duplicates, noFrame, unchanged, captureErrors, ocrErrors, stopped;
-    bool black;
+    int ocrReused, ocrInferred, ocrColored, ocrRetries;
+    bool black, retryOcr;
     readonly ChatTailRecovery recovery = new();
     int segments, cableSegments, micSegments;
     public int VoiceSegments => Volatile.Read(ref segments);
@@ -65,16 +66,25 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                 case "群组": party++; break;
             }
         }
+        // Count completed scans, including quiet ones omitted at normal log level.
+        // An idle confirmation reuses the scan and never enters LogScan again.
+        if (candidates is int count)
+        {
+            inferred ??= Math.Min(LocalOcr.MaxLines, count) - reused - colored;
+            ocrReused += reused;
+            ocrInferred += inferred.Value;
+            ocrColored += colored;
+        }
         var snapshot = (lines, rows.Count, eligible);
         // Report changes immediately and periodically summarize identical OCR snapshots.
-        bool report = Scans == 1 || added != 0 || snapshot != lastScan || now >= nextScanLog ||
+        bool report = Scans == 1 || retryOcr || added != 0 || snapshot != lastScan || now >= nextScanLog ||
             review is OcrReview.Body or OcrReview.Author;
         if (report || Log.Detailed)
         {
             string fields = $"scan={Scans} ms={OcrMs} lines={lines} parsed={rows.Count} eligible={eligible} suppressed={eligible - added} new={added}" +
                 $" align={match.Kind} matched={match.Matched} retained={match.Retained} history={match.History} recent={match.Recent} registered={match.Registered} broadcast={broadcast} system={system} party={party} invalid={rows.Count - eligible - broadcast - system - party}";
             if (candidates is int boxes)
-                fields += $" frame={frames} trigger={(changed ? "change" : "timer")} boxes={boxes} rejected={rejected ?? (Math.Min(LocalOcr.MaxLines, boxes) - lines)} reused={reused} colored={colored} inferred={inferred ?? (Math.Min(LocalOcr.MaxLines, boxes) - reused - colored)}";
+                fields += $" frame={frames} trigger={(retryOcr ? "retry" : changed ? "change" : "timer")} boxes={boxes} rejected={rejected ?? (Math.Min(LocalOcr.MaxLines, boxes) - lines)} reused={reused} colored={colored} inferred={inferred}";
             fields += $" tail={tail}";
             if (Log.Detailed) fields += LogScope.Confidence(tailEvidence);
             if (review != OcrReview.None) fields += $" review={review}";
@@ -242,9 +252,14 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         var metrics = Translator.Stats;
         Log.Info("session.stop", $"scans={Scans} chat={ChatRows} voice={VoiceSegments} requests={metrics.Calls} audioMs={metrics.AudioMs} dropped={metrics.Dropped}" +
             $" durationMs={Environment.TickCount64 - started} frames={frames} stale={stale} rendered={rendered} outside={outside} duplicates={duplicates} {Translator.Summary}" +
-            $" cableSegments={cableSegments} micSegments={micSegments} noFrame={noFrame} unchanged={unchanged} captureErrors={captureErrors} ocrErrors={ocrErrors} {Translator.ModelSummary}");
-        Translator.Diagnostics!.Finish(Log, () => Log.Info("session.complete",
-            $"durationMs={Environment.TickCount64 - started} {Translator.Summary} {Translator.ModelSummary}"));
+            $" cableSegments={cableSegments} micSegments={micSegments} noFrame={noFrame} unchanged={unchanged} captureErrors={captureErrors} ocrErrors={ocrErrors}" +
+            $" ocrReused={ocrReused} ocrInferred={ocrInferred} ocrColored={ocrColored} ocrRetries={ocrRetries} {Translator.ModelSummary}");
+        Translator.Diagnostics!.Finish(Log, () =>
+        {
+            Log.Info("session.scheduler", Translator.SchedulerSummary);
+            Log.Info("session.complete",
+                $"durationMs={Environment.TickCount64 - started} {Translator.Summary} {Translator.ModelSummary}");
+        });
     }
 
     internal bool ReadsChat => settings.ReadsChat;
@@ -274,6 +289,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     internal Func<CaptureScreen, Region, ICaptureFeed> OpenCapture { get; init; } =
         (screen, box) => new DxgiCapture(screen, box);
     internal Func<LocalOcr> CreateOcr { get; init; } = () => new LocalOcr();
+    internal Func<SileroModel> CreateVoice { get; init; } = () => new SileroModel();
 
     internal async Task TranslateReplyAsync(Clip clip, DictationRequest request)
     {
@@ -283,7 +299,9 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         {
             // Display the bilingual reply immediately, independently of the key sequence.
             long? copied = null;
-            await Translator.DictateAsync(clip, request, id => copied = id);
+            var reply = Translator.DictateAsync(clip, request, id => copied = id);
+            clip = null!; // Only the recognizer still needs the waveform.
+            await reply;
             if (copied is long id && request.DirectSend && !request.SendToken.IsCancellationRequested &&
                 DirectSendEnabled && ReplySender != null)
                 await SendReplyAsync(id, request);
@@ -325,25 +343,129 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         Interlocked.Increment(ref segments);
         if (request == null) Interlocked.Increment(ref cableSegments);
         else Interlocked.Increment(ref micSegments);
-        var work = Translator.Diagnostics?.Track();
+        var diagnostics = Translator.Diagnostics;
+        var work = diagnostics?.Track();
         // Always let the scheduled worker observe cancellation, even before a
         // message ID exists. No formatting or log writes on the WASAPI thread.
+        long queued = diagnostics == null ? 0 : Stopwatch.GetTimestamp();
         return Task.Run(async () =>
         {
             using (work)
             {
+                diagnostics?[request == null ? Source.Voice : Source.Dictation]
+                    .WorkerQueue.Add((long)Stopwatch.GetElapsedTime(queued).TotalMilliseconds);
                 clip.LogSegment(Log);
                 if (ct.IsCancellationRequested || request is { Current: false })
                     Translator.CancelSegment(clip, request);
-                else if (request == null) await Translator.VoiceAsync(clip);
-                else await TranslateReplyAsync(clip, request);
+                else
+                {
+                    var pending = request == null ? Translator.VoiceAsync(clip) : TranslateReplyAsync(clip, request);
+                    clip = null!; // Do not retain another reference in the dispatch closure.
+                    await pending;
+                }
             }
         });
+    }
+
+    internal sealed class InputException(bool chat, string message) : Exception(message)
+    {
+        internal bool Chat { get; } = chat;
+    }
+
+    // One owner from the first successful allocation until all workers have exited.
+    // The chat loop can replace a lost feed without leaving a second owner behind.
+    internal sealed class PreparedInputs(LogScope log = default) : IDisposable, IAsyncDisposable
+    {
+        internal long LoadMs;
+        internal SileroModel? Voice;
+        internal LocalOcr? Ocr;
+        internal (CaptureScreen Screen, Region Box)? Geometry;
+        internal ICaptureFeed? Feed;
+
+        internal void CloseFeed()
+        {
+            var old = Feed;
+            Feed = null;
+            try { old?.Dispose(); }
+            catch (Exception ex) { log.Error("capture.close_failed", ex); }
+        }
+
+        public void Dispose()
+        {
+            CloseFeed();
+            try { Interlocked.Exchange(ref Ocr, null)?.Dispose(); }
+            finally { Interlocked.Exchange(ref Voice, null)?.Dispose(); }
+        }
+
+        public ValueTask DisposeAsync() => new(Task.Run(Dispose));
+    }
+
+    internal PreparedInputs PrepareInputs() => LoadInputs(preflight: true);
+
+    PreparedInputs LoadInputs(bool preflight)
+    {
+        long loading = Environment.TickCount64;
+        var inputs = new PreparedInputs(Log);
+        try
+        {
+            stop.ThrowIfCancellationRequested();
+            inputs.Voice = LoadVoice(preflight);
+            stop.ThrowIfCancellationRequested();
+            inputs.Ocr = LoadOcr(preflight);
+            stop.ThrowIfCancellationRequested();
+            if (preflight && ReadsChat)
+            {
+                PrepareCapture(inputs);
+                stop.ThrowIfCancellationRequested();
+            }
+            inputs.LoadMs = Environment.TickCount64 - loading;
+            return inputs;
+        }
+        catch
+        {
+            inputs.Dispose();
+            throw;
+        }
+    }
+
+    void PrepareCapture(PreparedInputs inputs)
+    {
+        try
+        {
+            var screen = FindScreen(settings.ChatDisplay) ?? throw new CaptureUnavailableException("target_missing");
+            if (screen.Resolve(settings) is not { } box)
+            {
+                Log.Warn("capture.mismatch", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH}");
+                throw new CaptureUnavailableException("size_changed");
+            }
+            // Opening duplication validates the device. Leave the first frame to the live session.
+            inputs.Feed = OpenCapture(screen, box);
+            inputs.Geometry = (screen, box);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("capture.failed", ex);
+            throw new InputException(true, (ex as CaptureUnavailableException)?.DiagnosticReason switch
+            {
+                "target_missing" => "找不到聊天区域所在的显示器。请连接显示器，或在「文字聊天」中重新框选。",
+                "size_changed" => "聊天区域与当前分辨率不符。请在「文字聊天」中重新框选或恢复预设。",
+                "unsupported" => "当前显示器不支持文字采集。请换用横向显示器重新框选，或关闭文字聊天。",
+                _ => "无法启动屏幕采集。请检查显示器连接后重试，或关闭文字聊天。"
+            });
+        }
     }
 
     public async Task RunAsync()
     {
         State("loading", "正在加载本地模块");
+        using var inputs = LoadInputs(preflight: false);
+        await RunAsync(inputs);
+    }
+
+    internal async Task RunAsync(PreparedInputs prepared)
+    {
+        stop.ThrowIfCancellationRequested();
+        started = Environment.TickCount64;
         var plan = Translator.Plan;
         var data = plan.Resources.Data;
         string resource = $"pack={plan.State} revision={data.Revision} feishu={data.Feishu} japan={plan.Japan} terms={data.Rows.Length}";
@@ -351,9 +473,9 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         else Log.Warn("language.fallback", resource);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var ct = lifetime.Token;
-        using var model = LoadVoice();
-        using var ocr = LoadOcr();
-        Log.Info("session.loaded", $"ocr={ocr != null} vad={model != null} ms={Environment.TickCount64 - started}");
+        var model = prepared.Voice;
+        var ocr = prepared.Ocr;
+        Log.Info("session.loaded", $"ocr={ocr != null} vad={model != null} ms={prepared.LoadMs}");
         var tasks = new List<Task>();
         if (model != null)
         {
@@ -365,7 +487,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
             if (ReadsCable) tasks.Add(RunAudio(Lane(false), ct));
             if (ReadsMicrophone) tasks.Add(RunAudio(Lane(true), ct));
         }
-        if (ocr != null) tasks.Add(ReadChatAsync(ocr, ct));
+        if (ocr != null) tasks.Add(ReadChatAsync(ocr, prepared, ct));
         if (tasks.Count == 0) return;
         // Join the capture workers before disposing either inference session.
         await Task.WhenAny(tasks);
@@ -373,53 +495,59 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         await Task.WhenAll(tasks);
     }
 
-    SileroModel? LoadVoice()
+    SileroModel? LoadVoice(bool preflight)
     {
         if (!ReadsVoice) return null;
-        try { return new SileroModel(); }
+        try { return CreateVoice(); }
         catch (Exception ex)
         {
             Log.Error("vad.load_failed", ex);
+            if (preflight) throw new InputException(false, "本地语音模型加载失败。请重新安装瓦语或完整解压安装包。");
             throw;
         }
     }
 
-    LocalOcr? LoadOcr()
+    LocalOcr? LoadOcr(bool preflight)
     {
         if (!ReadsChat) return null;
         try { return CreateOcr(); }
         catch (Exception ex)
         {
             Log.Error("ocr.load_failed", ex);
+            if (preflight) throw new InputException(true, "本地文字模型加载失败。请重新安装瓦语或完整解压安装包。");
             if (!ReadsVoice) throw;
             warn("本地文字模型加载失败，语音仍可使用。");
             return null;
         }
     }
 
-    async Task ReadChatAsync(LocalOcr ocr, CancellationToken ct)
+    async Task ReadChatAsync(LocalOcr ocr, PreparedInputs inputs, CancellationToken ct)
     {
-        (CaptureScreen Screen, Region Box)? geometry = null;
-        ICaptureFeed? feed = null;
+        var geometry = inputs.Geometry;
         var changes = new FrameChanges();
         var tracker = new ChatTracker();
         long lastRead = 0, reportAt = started + 5000;
         PendingChat? pending = null;
 
+        void DiscardPending(string reason)
+        {
+            if (pending != null && Log.Detailed)
+                Log.Debug("ocr.discard", $"scan={pending.Scan} reason={reason}");
+            pending = null;
+        }
+
         void CloseCapture()
         {
             recovery.Reset();
-            if (pending != null && Log.Detailed)
-                Log.Debug("ocr.discard", $"scan={pending.Scan} reason={(ct.IsCancellationRequested ? "canceled" : "reset")}");
-            pending = null;
-            var old = feed;
-            feed = null;
-            try { old?.Dispose(); }
-            catch (Exception ex) { Log.Error("capture.close_failed", ex); }
+            retryOcr = false;
+            DiscardPending(ct.IsCancellationRequested ? "canceled" : "reset");
+            if (inputs.Feed != null) ocr.ClearCache();
+            inputs.CloseFeed();
         }
 
         try
         {
+            if (geometry is { } initial) LogGeometry(initial.Screen, initial.Box);
             while (!ct.IsCancellationRequested)
             {
                 long now = Environment.TickCount64;
@@ -443,23 +571,25 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                     {
                         CloseCapture();
                         geometry = (screen, box);
-                        Log.Info("capture.geometry", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH} chat={box.X},{box.Y},{box.Width},{box.Height}");
+                        LogGeometry(screen, box);
                     }
 
-                    if (feed == null)
+                    if (inputs.Feed == null)
                     {
-                        feed = OpenCapture(screen, box);
-                        State("reading", ReadsVoice ? "文字与语音翻译中" : "文字翻译中");
+                        inputs.Feed = OpenCapture(screen, box);
                         changes = new();
-                        ocr.ClearCache();
                         lastRead = 0;
                     }
 
+                    State("reading", ReadsVoice ? "文字与语音翻译中" : "文字翻译中");
                     recovery.Expire(now);
-                    using var image = feed.Read();
+                    using var image = inputs.Feed.Read();
+                    ct.ThrowIfCancellationRequested();
                     if (image == null)
                     {
                         noFrame++;
+                        // Silence after an unreadable frame cannot confirm its predecessor.
+                        if (retryOcr) { DiscardPending("unconfirmed"); continue; }
                         // DXGI goes quiet on an unchanged display; confirm a pending tail
                         // after one polling cycle without needing another frame or OCR scan.
                         if (pending != null && now - pending.At >= 180)
@@ -467,16 +597,16 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                         continue;
                     }
 
-                    State("reading", ReadsVoice ? "文字与语音翻译中" : "文字翻译中");
                     TrackFrame(image, now);
                     bool changed = changes.Changed(image);
-                    if (changed || now - lastRead > 1800)
+                    if (changed || retryOcr || now - lastRead > 1800)
                     {
                         lastRead = now;
                         string stage = "recognize";
                         try
                         {
                             var timer = Stopwatch.StartNew();
+                            if (retryOcr) ocrRetries++;
                             var scan = ocr.ReadDetailed(image, ct);
                             stage = "parse";
                             var rows = ChatParser.Parse(scan.Rows);
@@ -495,12 +625,19 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
                             else
                             {
                                 ProcessChatScan(tracker, ref pending, scan, rows, now, changed, image);
+                                retryOcr = false;
                             }
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                         catch (Exception ex)
                         {
+                            ct.ThrowIfCancellationRequested();
                             recovery.Reset();
+                            // Changed() already consumed the new outline. Force one scan on
+                            // the next actual frame, then use normal change/timer polling if
+                            // it also fails. Only that next frame can still prove an append.
+                            if (retryOcr || black || stage == "align") DiscardPending("unconfirmed");
+                            retryOcr = !retryOcr;
                             ocrErrors++;
                             if (now >= nextOcrError)
                             {
@@ -545,4 +682,7 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
         }
         finally { CloseCapture(); }
     }
+
+    void LogGeometry(CaptureScreen screen, Region box) =>
+        Log.Info("capture.geometry", $"screen={screen.Width}x{screen.Height} calibrated={settings.ScreenW}x{settings.ScreenH} chat={box.X},{box.Y},{box.Width},{box.Height}");
 }

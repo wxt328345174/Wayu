@@ -102,18 +102,25 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
 {
     internal const int Frame = 512; // 32 ms
     internal const int MaxPressMs = 15000;
-    internal const int PauseMs = 450;
-    const int MaxSamples = 6000 * 16 / Frame * Frame;
+    internal const int PauseMs = 416; // 13 full frames
+    // Only a missing-packet decision needs a delivery allowance. Actual silent
+    // PCM still closes a team clip after exactly 13 frames.
+    internal const int DeliveryGraceMs = 40;
+    const int PreRoll = 10 * Frame, Tail = 60 * 16;
+    readonly TeamEndpoint? team = onRelease ? null : new();
+    PacketClock clock;
     readonly short[] frame = new short[Frame];
     // Ten frames of pre-roll plus the first positive frame while confirming the second.
-    readonly short[] history = new short[11 * Frame];
-    readonly short[] speech = new short[onRelease ? MaxPressMs * 16 : MaxSamples];
+    readonly short[] history = new short[PreRoll + Frame];
+    readonly short[] speech = new short[onRelease ? MaxPressMs * 16 : TeamEndpoint.MaxSamples];
     int buffered, stored, length, silent, preRoll;
-    bool candidate;
+    bool candidate, continuing;
     long start, last, received;
     public bool Open { get; private set; }
     public bool HasSpeech => length > 0;
     public int VoicedFrames { get; private set; }
+    internal int ClockGaps { get; private set; }
+    internal int ClockDrops { get; private set; }
     internal bool Detailed;
     internal AudioLevels Levels, Window;
 
@@ -121,34 +128,81 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
     {
         if (on == Open) return;
         Open = on;
-        if (!on) Finish(SegmentEnd.Released);
+        if (!on)
+        {
+            clock = default;
+            Finish(SegmentEnd.Released);
+        }
     }
 
     public void Discard()
     {
         Open = false;
+        clock = default;
         Reset();
     }
 
+    // Delivered packets have a sample timeline and a separate arrival clock.
+    // Decide continuity before scoring any part of the next packet.
+    internal void FeedPacket(ReadOnlySpan<short> samples, long arrivedAt, long devicePosition, long qpc)
+    {
+        if (!Open || samples.IsEmpty) return;
+        long gap = clock.Advance(samples.Length, arrivedAt, devicePosition, qpc, out bool broken);
+        bool ended = gap > 0 && FinishIfDue(gap);
+        // The press gate owns microphone continuity and can veto the entire press.
+        if (team != null && broken && !ended)
+        {
+            ClockGaps++;
+            if (HasSpeech) ClockDrops++;
+            Reset();
+        }
+        Append(samples, clock.EndSample);
+    }
+
+    // Called only after the consumer has drained all available packets.
+    internal void PollAt(long now)
+    {
+        if (clock.Active && FinishIfDue(now - clock.ArrivedAt - DeliveryGraceMs))
+            clock = default;
+    }
+
+    // Exact timeline for callers that already know the audio end time.
     public void Feed(ReadOnlySpan<short> samples, long end)
     {
         if (!Open || samples.IsEmpty) return;
         CheckPause(end - samples.Length / 16);
-        received = end;
+        Append(samples, end * 16 + 15); // Round frame ends up as in end - remaining / 16.
+    }
+
+    void Append(ReadOnlySpan<short> samples, long endSample)
+    {
+        // Floor at 16 samples/ms even if a replay starts before its time origin.
+        static long Milliseconds(long sample) => sample >> 4;
+        received = Milliseconds(endSample);
         while (!samples.IsEmpty)
         {
             int n = Math.Min(Frame - buffered, samples.Length);
             samples[..n].CopyTo(frame.AsSpan(buffered));
             samples = samples[n..];
             buffered += n;
-            if (buffered == Frame) ProcessFrame(end - samples.Length / 16);
+            if (buffered == Frame) ProcessFrame(Milliseconds(endSample - samples.Length));
         }
     }
 
-    public void CheckPause(long now)
+    public void CheckPause(long now) => FinishIfDue(now - received);
+
+    bool FinishIfDue(long gap)
     {
-        if (!onRelease && Open && now - received >= PauseMs && (length + stored + buffered > 0))
-            Finish(SegmentEnd.NoPackets);
+        if (team == null || !Open) return false;
+        if (!continuing && length + stored + buffered == 0) return gap >= PauseMs;
+        // The packet gap and the quiet samples before it share one deadline.
+        // A partial frame might still contain speech. Check it before committing.
+        int quiet = length > 0 || continuing ? silent + buffered : 0;
+        if (gap < PauseMs - quiet / 16) return false;
+        if (buffered > 0) ProcessFrame(received);
+        if (gap < PauseMs - silent / 16) return false;
+        Flush(SegmentEnd.NoPackets);
+        return true;
     }
 
     void Finish(SegmentEnd reason)
@@ -162,6 +216,8 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
     {
         int n = buffered;
         buffered = 0;
+        // A retained suffix or a partial frame can leave less than a full frame free.
+        if (team != null && length + n > speech.Length) SplitAtLimit(team);
         frame.AsSpan(n).Clear();
         float probability = detector.Probability(frame);
         bool voiced = probability >= .5f;
@@ -170,12 +226,17 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
             var metrics = FrameLevels.Measure(frame.AsSpan(0, n), probability);
             bool rejected = length == 0 && candidate && !voiced;
             Levels.Observe(in metrics, voiced, rejected);
-            if (!onRelease) Window.Observe(in metrics, voiced, rejected);
+            if (team != null) Window.Observe(in metrics, voiced, rejected);
         }
         if (voiced) VoicedFrames++;
         if (length == 0)
         {
-            if (!voiced || !candidate)
+            if (continuing && !voiced && (silent += n) >= PauseMs * 16)
+            {
+                Reset();
+                return;
+            }
+            if (!voiced || (!candidate && !continuing))
             {
                 candidate = voiced;
                 if (stored + n > history.Length)
@@ -187,44 +248,153 @@ internal sealed class Utterances(IVoiceDetector detector, Action<Clip> emit, boo
                 stored += n;
                 return;
             }
-            start = end - (stored + n) / 16;
-            preRoll = Math.Max(0, stored - Frame);
-            history.AsSpan(0, stored).CopyTo(speech);
-            length = stored;
+            length = continuing ? Math.Min(stored, PreRoll) : stored;
+            start = end - (length + n) / 16;
+            preRoll = continuing ? length : Math.Max(0, length - Frame);
+            history.AsSpan(stored - length, length).CopyTo(speech);
+            history.AsSpan(0, stored).Clear();
+            stored = silent = 0;
+            candidate = continuing = false;
         }
+        if (voiced) team?.ObservePause(length, silent, last, end - n / 16);
         frame.AsSpan(0, n).CopyTo(speech.AsSpan(length));
         length += n;
         if (voiced) { silent = 0; last = end; }
         else silent += n;
         // A dictation is one bounded press, including pauses between clauses.
-        if (!onRelease && (silent >= PauseMs * 16 || length >= MaxSamples))
-            Flush(silent >= PauseMs * 16 ? SegmentEnd.Silence : SegmentEnd.Limit);
+        if (team == null) return;
+        switch (team.Decide(length, silent))
+        {
+            case SegmentEnd.Silence: Flush(SegmentEnd.Silence); break;
+            case SegmentEnd.Limit: SplitAtLimit(team); break;
+        }
+    }
+
+    void SplitAtLimit(TeamEndpoint endpoint)
+    {
+        var split = endpoint.Split;
+        endpoint.Split = default;
+        // A size limit ends only the WAV. Keep the detector state and never
+        // rescore or duplicate samples that already belong to the next WAV.
+        if (split.Position == 0)
+        {
+            Emit(length, silent, last, SegmentEnd.Limit);
+            speech.AsSpan(0, length).Clear();
+            length = preRoll = 0;
+            continuing = true; // One more voiced frame suffices, but silence alone cannot start a clip.
+            return;
+        }
+        int leading = Math.Min(PreRoll, split.Silence - Tail);
+        int cut = split.Position - leading;
+        Emit(cut, split.Silence - leading, split.LastSound, SegmentEnd.Limit);
+        length -= cut;
+        speech.AsSpan(cut, length).CopyTo(speech);
+        speech.AsSpan(length, cut).Clear();
+        start = split.Resume - leading / 16;
+        preRoll = leading;
+    }
+
+    void Emit(int samples, int quiet, long lastSound, SegmentEnd reason)
+    {
+        if (samples == 0) return;
+        int trimmed = Math.Max(0, quiet - Tail);
+        var pcm = speech.AsSpan(0, samples - trimmed);
+        // After a limit the recurrent detector can still score digital silence as voice.
+        if (!pcm.ContainsAnyExcept((short)0)) return;
+        emit(new(start, lastSound, Clip.EncodeWave(pcm))
+        {
+            Press = press, Segment = counter?.Next() ?? 0,
+            Boundary = new(reason, preRoll / 16, (quiet - trimmed) / 16, trimmed / 16)
+        });
     }
 
     void Flush(SegmentEnd reason)
     {
-        int trimmed = Math.Max(0, silent - 60 * 16);
-        int count = length - trimmed;
-        if (count > 0) emit(new(start, last, Clip.EncodeWave(speech.AsSpan(0, count)))
-        {
-            Press = press, Segment = counter?.Next() ?? 0,
-            Boundary = new(reason, preRoll / 16, (silent - trimmed) / 16, trimmed / 16)
-        });
-        Reset();
+        Emit(length, silent, last, reason);
+        // The next word can start in the last two negative frames. Keep only
+        // trimmed, non-empty audio for its pre-roll, never any part of the WAV.
+        int keep = reason == SegmentEnd.Silence ? 2 * Frame : 0;
+        if (keep > 0 && !speech.AsSpan(length - keep, keep).ContainsAnyExcept((short)0)) keep = 0;
+        Reset(keep);
     }
 
-    void Reset()
+    void Reset(int keep = 0)
     {
-        speech.AsSpan(0, length).Clear();
         Array.Clear(history);
+        speech.AsSpan(length - keep, keep).CopyTo(history);
+        speech.AsSpan(0, length).Clear();
         Array.Clear(frame);
         if (Detailed)
         {
             Levels.EndRun(length == 0 && candidate);
             Window.EndRun(false);
         }
-        candidate = false;
-        length = silent = buffered = stored = preRoll = 0;
+        if (team != null) team.Split = default;
+        candidate = continuing = false;
+        stored = keep;
+        length = silent = buffered = preRoll = 0;
         detector.Reset();
+    }
+
+    // Automatic endpoint decisions belong only to the team stream.
+    sealed class TeamEndpoint
+    {
+        internal const int MaxSamples = 6000 * 16 / Frame * Frame;
+        const int LookBack = 1000 * 16, ShortPause = 4 * Frame;
+        internal (int Position, int Silence, long LastSound, long Resume) Split;
+
+        internal void ObservePause(int samples, int quiet, long last, long resume)
+        {
+            // Prefer the latest longest completed pause in the last second.
+            if (samples >= MaxSamples - LookBack && quiet >= ShortPause && quiet >= Split.Silence)
+                Split = (samples, quiet, last, resume);
+        }
+
+        internal SegmentEnd? Decide(int samples, int quiet) =>
+            quiet >= PauseMs * 16 ? SegmentEnd.Silence :
+            samples >= MaxSamples ? SegmentEnd.Limit : null;
+    }
+
+    // One per capture. QPC is the time of the first sample, in 100 ns units.
+    // Its epoch and the endpoint's native position rate need not match ours.
+    struct PacketClock
+    {
+        const long SampleTicks = TimeSpan.TicksPerSecond / 16000;
+        const long Tolerance = 40 * TimeSpan.TicksPerMillisecond;
+        long expectedQpc, position;
+        internal bool Active;
+        internal long EndSample, ArrivedAt;
+
+        internal long Advance(int count, long arrival, long devicePosition, long qpc, out bool broken)
+        {
+            long gap = 0;
+            bool trusted = qpc > 0 && expectedQpc > 0;
+            broken = devicePosition > 0 && devicePosition < position;
+            if (!broken && trusted)
+            {
+                long delta = qpc - expectedQpc;
+                broken = delta < -Tolerance || delta > Tolerance;
+                if (broken) gap = delta / TimeSpan.TicksPerMillisecond;
+            }
+            else if (!broken && Active)
+            {
+                // Unknown timestamps cannot prove a loss. A long arrival gap
+                // can still settle an old endpoint, as a poll would have done.
+                gap = arrival - ArrivedAt - (count + 15) / 16 - DeliveryGraceMs;
+            }
+
+            // Use sample counts through delivery jitter, including fractional-ms
+            // packets. Re-anchor after a gap or a clock outage. A burst of early
+            // packets may tighten the initial wall-clock estimate.
+            EndSample += count;
+            if (!Active || broken || EndSample / 16 > arrival ||
+                (!trusted && arrival - EndSample / 16 > DeliveryGraceMs))
+                EndSample = arrival * 16;
+            Active = true;
+            ArrivedAt = arrival;
+            position = devicePosition;
+            expectedQpc = qpc > 0 ? qpc + count * SampleTicks : 0;
+            return gap;
+        }
     }
 }

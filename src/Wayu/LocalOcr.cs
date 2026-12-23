@@ -353,13 +353,35 @@ public sealed class LocalOcr : IDisposable
         public bool CanReview, PlayerBody;
         readonly SKImageInfo info = crop.Info;
         readonly int stride = crop.RowBytes;
+        // Each list slot owns a reference. Two identical rows can both match
+        // the same old input, and the previous list must survive a failed scan.
+        int owners = 1;
 
-        public OcrRow? FindReading(List<CachedLine> rows)
+        public static CachedLine? Reuse(List<CachedLine> rows, ReadOnlySpan<byte> pixels,
+            SKImageInfo frame, int pitch, SKRectI box)
         {
+            var region = frame.WithSize(box.Width, box.Height);
+            int start = box.Top * pitch + box.Left * frame.BytesPerPixel;
+            int width = region.RowBytes;
             foreach (var old in rows)
-                if (old.info == info && old.stride == stride && old.Crop.GetPixelSpan().SequenceEqual(Crop.GetPixelSpan()))
-                    return old.Reading;
+            {
+                if (old.info != region) continue;
+                // A moved row or a subset can have a different pitch. Compare
+                // just the model input, excluding padding and adjacent pixels.
+                var packed = old.Crop.GetPixelSpan();
+                int y = 0;
+                while (y < box.Height && pixels.Slice(start + pitch * y, width)
+                    .SequenceEqual(packed.Slice(old.stride * y, width))) y++;
+                if (y != box.Height) continue;
+                old.owners++;
+                return old;
+            }
             return null;
+        }
+
+        public void Release()
+        {
+            if (--owners == 0) Crop.Dispose();
         }
     }
 
@@ -384,6 +406,9 @@ public sealed class LocalOcr : IDisposable
             try
             {
                 var lines = new List<OcrRow>();
+                var info = image.Info;
+                int pitch = image.RowBytes;
+                var pixels = image.GetPixelSpan();
                 foreach (var box in boxes.TakeLast(MaxLines))
                 {
                     token.ThrowIfCancellationRequested();
@@ -395,17 +420,18 @@ public sealed class LocalOcr : IDisposable
                         lines.Add(new("", box, ink));
                         continue;
                     }
-                    using var row = new SKBitmap();
-                    if (!image.ExtractSubset(row, box)) { rejected++; lines.Add(new("", box)); continue; }
-                    var line = new CachedLine(row.Copy() ?? throw new InvalidOperationException());
-                    next.Add(line);
-                    if (line.FindReading(previous) is { } cached)
+                    var line = CachedLine.Reuse(previous, pixels, info, pitch, box);
+                    if (line != null)
                     {
+                        next.Add(line);
                         reused++;
-                        line.Reading = cached;
                     }
                     else
                     {
+                        using var row = new SKBitmap();
+                        if (!image.ExtractSubset(row, box)) { rejected++; lines.Add(new("", box)); continue; }
+                        line = new CachedLine(row.Copy() ?? throw new InvalidOperationException());
+                        next.Add(line);
                         inferred++;
                         line.Reading = recognize(line.Crop, token) with { Sample = ++sample };
                         line.CanReview = true;
@@ -415,11 +441,15 @@ public sealed class LocalOcr : IDisposable
                     lines.Add(line.Reading with { Bounds = box, Ink = ink });
                 }
                 token.ThrowIfCancellationRequested();
+                var result = new OcrScan(lines.ToArray(), candidates, reused, inferred, filtered, rejected);
+                // Only a fresh inference from this completed scan can be reviewed.
+                foreach (var old in previous) old.CanReview = old.PlayerBody = false;
                 (previous, next) = (next, previous);
-                return new(lines.ToArray(),candidates,reused,inferred,filtered,rejected);
+                return result;
             }
             finally
             {
+                GC.KeepAlive(image);
                 // On failure discard the partial scan instead of replacing the last complete one.
                 Release(next);
             }
@@ -583,7 +613,7 @@ public sealed class LocalOcr : IDisposable
 
     static void Release(List<CachedLine> rows)
     {
-        foreach (var line in rows) line.Crop.Dispose();
+        foreach (var line in rows) line.Release();
         rows.Clear();
     }
 

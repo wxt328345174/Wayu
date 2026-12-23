@@ -286,7 +286,7 @@ public partial class ModelCard : UserControl
         Result.Text = "";
     }
 
-    void Report(string text, bool error = false)
+    internal void Report(string text, bool error = false)
     {
         Result.SetResourceReference(TextBlock.ForegroundProperty, error ? "ErrorInk" : "AccentInk");
         Result.Text = text;

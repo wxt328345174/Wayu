@@ -1,12 +1,28 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using Choice = Wayu.TranslationJobs.Choice;
+using Entry = Wayu.TranslationMemory.Entry;
 
 namespace Wayu;
 
 public record Metrics(int Calls, int AudioMs, int Dropped, long LastAsrMs, long LastMtMs, long LastQueueMs);
 
-public sealed partial class Translator(ModelServices services, Action<Message> display, Action<string> error, CancellationToken session)
+public sealed partial class Translator
 {
+    readonly ModelServices services;
+    readonly Action<Message> display;
+    readonly Action<string> error;
+    readonly CancellationToken session;
+
+    public Translator(ModelServices services, Action<Message> display, Action<string> error, CancellationToken session)
+    {
+        this.services = services;
+        this.display = display;
+        this.error = error;
+        this.session = session;
+        jobs = new(Memory.Incoming, session, traffic, FetchIncomingAsync);
+    }
+
     internal SessionDiagnostics? Diagnostics { get; private set; }
     internal LogScope Log
     {
@@ -28,12 +44,41 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
         return LazyInitializer.EnsureInitialized(ref hints, () => Plan.Speech(dictate));
     }
 
-    const int MaxParallel = 4;
-    readonly SemaphoreSlim parallel = new(MaxParallel);
+    const int TeamAsrWaitMs = 2000;
+    int replyDropped;
     long id, asrMs, mtMs, queueMs;
     int asrCalls, mtCalls, audioMs, failed, overflow, pending, ignored, canceled, ready;
+    int Pending => Volatile.Read(ref pending);
     public Metrics Stats => new(asrCalls + mtCalls, audioMs, failed + overflow, asrMs, mtMs, queueMs);
-    internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Volatile.Read(ref pending)} {IncomingSummary}";
+    internal string Summary => $"asr={asrCalls} mt={mtCalls} ready={ready} ignored={ignored} failed={failed} overflow={overflow} canceled={canceled} pending={Pending} {IncomingSummary}";
+
+    // Measure cancellation to actual slot release, including transports that
+    // finish late. No registration for cache hits or followers of another call.
+    sealed class CancellationWatch : IDisposable
+    {
+        readonly SessionDiagnostics.Timing timing;
+        readonly CancellationTokenRegistration registration;
+        long canceledAt;
+
+        internal CancellationWatch(SessionDiagnostics.Timing timing, CancellationToken token)
+        {
+            this.timing = timing;
+            registration = token.UnsafeRegister(static state =>
+                Volatile.Write(ref ((CancellationWatch)state!).canceledAt, Stopwatch.GetTimestamp()), this);
+        }
+
+        public void Dispose()
+        {
+            bool canceled = registration.Token.IsCancellationRequested;
+            registration.Dispose();
+            if (!canceled) return;
+            long at = Volatile.Read(ref canceledAt);
+            timing.Add(at == 0 ? 0 : (long)Stopwatch.GetElapsedTime(at).TotalMilliseconds);
+        }
+    }
+
+    CancellationWatch? TrackCancellation(Source source, CancellationToken token) =>
+        Diagnostics != null && token.CanBeCanceled ? new(Diagnostics[source].CancelExit, token) : null;
 
     public Task ChatAsync(ChatLine line, long at, int scan = 0) => Plan.Japan || !line.Eligible ? Task.CompletedTask :
         RunAsync(Source.Chat, line.Speaker, line.Body, null, at, scan, channel: line.Channel, teamColor: line.ColorTeam,
@@ -42,12 +87,24 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
     internal Task CorrectChatAsync(ChatAuthor author, ChatLine line, int scan, Action<ChatAuthor>? refresh)
     {
         if (Plan.Japan || !line.Eligible || session.IsCancellationRequested) return Task.CompletedTask;
+        CancellationTokenSource? wake = null;
         lock (author)
         {
             if (author.Improved != null || author.Id == 0) return Task.CompletedTask;
             author.Improved = line;
-            // A queued request can still use the better reading at no extra cost.
-            if (!author.Started) return Task.CompletedTask;
+            if (!author.Started)
+            {
+                wake = author.QueueWait;
+                if (wake == null) return Task.CompletedTask;
+                author.QueueWait = null;
+            }
+        }
+        // Interrupt only this occurrence's queue wait. The corrected body may
+        // already be cached, even when all model permits are occupied.
+        if (wake != null)
+        {
+            using (wake) wake.Cancel();
+            return Task.CompletedTask;
         }
         return RunAsync(Source.Chat, line.Speaker, line.Body, null, author.At, scan,
             channel: line.Channel, teamColor: line.ColorTeam, author: author, displayBody: line.DisplayBody,
@@ -118,56 +175,80 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
                 stats.Preparation.Add(prepareMs);
             }
         }
-        int depth = Interlocked.Increment(ref pending);
-        // Never queue speculative work ahead of a new callout.
-        if (correction && depth > MaxParallel)
+        Interlocked.Increment(ref pending);
+        bool held = false, admitted = true, speechJob = false;
+        CancellationWatch? exit = null;
+        long? soundEnd = clip?.LastSound;
+        void ReleaseSlot()
         {
-            Interlocked.Decrement(ref pending);
-            if (stats != null) Interlocked.Increment(ref stats.Deferred);
-            Log.Info("correction.deferred", $"{trace} reason=queue_full pending={depth - 1}");
-            return;
+            if (!held) return;
+            held = false;
+            jobs.Scheduler.Release(jobs.Usage);
+            exit?.Dispose();
         }
-        if (depth > 16)
+        long queued = Stopwatch.GetTimestamp();
+        long Elapsed() => (long)Stopwatch.GetElapsedTime(queued).TotalMilliseconds;
+        long wait = 0, requestId = 0;
+        int requestSession = Log.Session;
+        string stage = "queue";
+        string RequestField() => requestId == 0 ? "" : $" request={requestId}" +
+            (requestSession == Log.Session ? "" : $" requestSession={requestSession}");
+        void Overflow(string? limit = null, bool timedOut = false)
         {
-            Log.Warn("message.dropped", $"{trace} reason=queue_full pending={depth - 1}");
-            Interlocked.Decrement(ref pending);
+            admitted = false;
+            string Full() => $"{trace} reason=queue_full pending={Pending - 1} limit={limit}" +
+                $" freeSlots={ModelScheduler.MaxParallel - jobs.Scheduler.Active}";
+            if (correction)
+            {
+                if (stats != null) Interlocked.Increment(ref stats.Deferred);
+                Log.Info("correction.deferred", Full());
+                return;
+            }
+            if (timedOut)
+            {
+                Log.Warn("message.dropped", $"{trace} stage=queue reason=timeout queueMs={wait}");
+                Interlocked.Exchange(ref queueMs, wait);
+                stats?.Queue.Add(wait);
+            }
+            else Log.Warn("message.dropped", Full());
             Interlocked.Increment(ref overflow);
             if (stats != null) Interlocked.Increment(ref stats.Overflow);
-            error("请求积压，已跳过一条消息");
-            return;
+            error(timedOut ? "队友语音排队超时，已跳过一条" : "请求积压，已跳过一条消息");
         }
-        bool held = false;
-        var queued = Stopwatch.StartNew();
-        string stage = "queue";
-        long requestId = 0;
-        string RequestField() => requestId > 0 ? $" request={requestId}" : "";
         try
         {
-            if (Log.Detailed)
-                Log.Debug("message.queued", $"{trace} pending={depth} ageMs={prepareMs}");
-            await parallel.WaitAsync(ct);
-            held = true;
-            long wait = queued.ElapsedMilliseconds;
-            stats?.Queue.Add(wait);
-            if (author != null && !correction)
+            // Completed chat hits and original-only messages never wait for a model
+            // and can finish inline even when all outstanding work is occupied.
+            if (source == Source.Voice && !(speechJob = jobs.TryReserveSpeech()))
             {
-                ChatLine? better;
-                lock (author)
-                {
-                    author.Started = true;
-                    better = author.Improved;
-                }
-                if (better != null)
-                {
-                    (body, displayBody) = (better.Body, better.DisplayBody);
-                    if (stats != null) Interlocked.Increment(ref stats.Corrected);
-                    Log.Info("correction.applied", $"{trace} stage=queue queueMs={wait}");
-                }
+                Overflow("jobs");
+                return;
             }
-            dictation?.CheckCurrent();
-            Interlocked.Exchange(ref queueMs, wait);
+            if (Log.Detailed)
+                Log.Debug("message.queued", $"{trace} pending={Pending} ageMs={prepareMs}");
             if (clip != null)
             {
+                // Expire only queue time before team ASR. Capture timestamps
+                // include endpoint detection and may use a different time base.
+                try
+                {
+                    held = await jobs.Scheduler.WaitAsync(source, ct,
+                        dictation == null ? TeamAsrWaitMs : Timeout.Infinite, jobs.Usage);
+                }
+                finally
+                {
+                    wait = Elapsed();
+                    stats?.AsrQueue.Add(wait);
+                }
+                ct.ThrowIfCancellationRequested();
+                if (dictation != null && !held)
+                {
+                    Interlocked.Increment(ref replyDropped);
+                    Overflow("replies");
+                    return;
+                }
+                if (dictation == null && (!held || wait >= TeamAsrWaitMs)) { Overflow(timedOut: true); return; }
+                exit = TrackCancellation(source, ct);
                 stage = "asr";
                 var asrRequest = NextRequest(trace);
                 requestId = asrRequest.Id;
@@ -180,6 +261,11 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
                 var hints = HintsFor(speech, dictation != null);
                 Log.Info("asr.hints", $"{asrRequest.Fields} model={speech.DiagnosticModel} words={hints?.Vocabulary?.Count ?? 0} contextChars={hints?.Context?.Length ?? 0} vocabulary={speech.UsesWeightedHotwords}");
                 body = await speech.RecognizeAsync(clip.Wav, ct, hints, asrRequest);
+                // Keep a press's slot through its own outgoing translation.
+                // Team translations can join an incoming job and must release first.
+                clip = null; // Do not keep audio while waiting for another speaker's translation.
+                if (dictation == null) ReleaseSlot();
+                ct.ThrowIfCancellationRequested();
                 long elapsed = timer.ElapsedMilliseconds;
                 Interlocked.Exchange(ref asrMs, elapsed);
                 stats?.AsrTime.Add(elapsed);
@@ -207,11 +293,44 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
                     Log.Info("asr.corrected", trace, LogEntry.FormatContent(original: body));
                 }
             }
-            long languageStart = Stopwatch.GetTimestamp();
-            var action = Language.ClassifyIncoming(body, source, Plan, out var reason, out int foreign, out int total);
-            long languageMs = (long)Stopwatch.GetElapsedTime(languageStart).TotalMilliseconds;
+            // Finalize the reading only when a cached value, shared job, or
+            // actual request slot is available. Reclassify a queued correction.
+            Choice choice = default;
+            ActionKind action;
+            string reason;
+            int foreign, total;
+            long languageStart, languageMs;
+            var reading = correction ? null : author;
+            long asrWait = wait;
+            while (true)
+            {
+                languageStart = Stopwatch.GetTimestamp();
+                action = Language.ClassifyIncoming(body, source, Plan, out reason, out foreign, out total);
+                languageMs = (long)Stopwatch.GetElapsedTime(languageStart).TotalMilliseconds;
+                ChatLine? better;
+                if (action == ActionKind.Translate && dictation == null && services.Translation.Configured)
+                {
+                    stage = "queue";
+                    bool transferSpeech = speechJob;
+                    speechJob = false;
+                    choice = await jobs.SelectAsync(body, source, trace, wait, correction, reading, transferSpeech, Log);
+                    wait = choice.Wait;
+                    better = choice.Replacement;
+                }
+                else better = TranslationJobs.StartReading(reading);
+                if (better == null) break;
+                reading = null;
+                (body, displayBody) = (better.Body, better.DisplayBody);
+                if (stats != null) Interlocked.Increment(ref stats.Corrected);
+                Log.Info("correction.applied", $"{trace} stage=queue queueMs={wait}");
+            }
+            if (speechJob)
+            {
+                jobs.ReleaseSpeech();
+                speechJob = false;
+            }
             stats?.Language.Add(languageMs);
-            Log.Info("language.decision", $"{trace} decision={action} reason={reason} foreign={foreign} total={total} ms={languageMs}");
+            if (Log.Writer != null) Log.Info("language.decision", $"{trace} decision={action} reason={reason} foreign={foreign} total={total} ms={languageMs}");
             bool filtered = action == ActionKind.ShowOriginal && Plan.FilterOriginal(source);
             if (filtered || action == ActionKind.Ignore)
             {
@@ -222,27 +341,55 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
                 if (dictation != null) error("未识别到中文，未复制。");
                 return;
             }
-            string? translation;
+            string translation;
             string route;
             if (action == ActionKind.ShowOriginal)
             {
                 translation = body;
                 route = "original";
             }
+            else if (!services.Translation.Configured)
+            {
+                stage = "missing_key";
+                throw new HubException("请在「模型配置」中设置翻译服务。", reason: "missing_key");
+            }
             else if (dictation == null)
             {
-                stage = services.Translation.Configured ? "translation" : "missing_key";
-                (translation, route) = await IncomingAsync(body, source, trace, wait, correction, v => requestId = v);
-                if (translation == null)
+                if (choice.Limit != null) { Overflow(choice.Limit); return; }
+                stage = "translation";
+                if (choice.Hit != null || choice.Job != null) stats?.TranslationQueue.Add(wait - asrWait);
+                requestId = choice.Request;
+                requestSession = choice.Hit?.Session ?? Log.Session;
+                var text = await ResolveIncomingAsync(choice, source, trace);
+                if (text == null)
                 {
                     if (stats != null) Interlocked.Increment(ref stats.Deferred);
                     return;
                 }
+                translation = text;
+                route = choice.Route;
             }
             else
             {
-                stage = services.Translation.Configured ? "translation" : "missing_key";
-                (translation, route) = await OutgoingAsync(body, trace, wait, dictation, v => requestId = v);
+                dictation.CheckCurrent();
+                stats?.TranslationQueue.Add(0); // ASR and the outgoing translation use a single grant.
+                Entry? hit;
+                lock (Memory.Outgoing) hit = Memory.Outgoing.Get(body);
+                if (hit != null)
+                {
+                    (requestId, requestSession) = (hit.Request, hit.Session);
+                    translation = Cached(hit, source, trace, wait);
+                    route = "cache";
+                }
+                else
+                {
+                    stage = "translation";
+                    var request = NextRequest(trace);
+                    requestId = request.Id;
+                    translation = await TranslateReplyAsync(body, request, wait, dictation);
+                    route = "cloud";
+                }
+                ReleaseSlot();
             }
             session.ThrowIfCancellationRequested();
             string presentedSource = displayBody ?? body;
@@ -272,7 +419,7 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
                 else Log.Warn("clipboard.skipped", $"{copyTrace} copy={copy}");
             }
             stage = "dispatch";
-            var message = new Message(serial, at, source, speaker, original, output, clip?.LastSound)
+            var message = new Message(serial, at, source, speaker, original, output, soundEnd)
             {
                 ReadyAt = Environment.TickCount64,
                 CaptureTrace = capture,
@@ -301,14 +448,14 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
                 }
                 if (superseded)
                 {
-                    Log.Info("translation.superseded", $"{trace} stage={stage} route={route} totalMs={queued.ElapsedMilliseconds}{RequestField()}");
+                    Log.Info("translation.superseded", $"{trace} stage={stage} route={route} totalMs={Elapsed()}{RequestField()}");
                     return;
                 }
             }
             if (repaint)
             {
                 if (stats != null) Interlocked.Increment(ref stats.Corrected);
-                Log.Info("caption.corrected", $"{trace} route={route} queueMs={wait} totalMs={queued.ElapsedMilliseconds} ageMs={Environment.TickCount64 - at}{RequestField()}",
+                Log.Info("caption.corrected", $"{trace} route={route} queueMs={wait} totalMs={Elapsed()} ageMs={Environment.TickCount64 - at}{RequestField()}",
                     Log.Detailed ? LogEntry.FormatContent(original, message.OriginalOnly ? null : output) : "");
                 refresh?.Invoke(author!);
                 return;
@@ -319,10 +466,13 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
                 Interlocked.Increment(ref stats.Ready);
                 if (correction) Interlocked.Increment(ref stats.Corrected);
             }
-            string readyContent = action == ActionKind.ShowOriginal
-                ? LogEntry.FormatContent(original: body)
-                : LogEntry.FormatContent(original: body, translation: translation);
-            Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={queued.ElapsedMilliseconds} prepareMs={prepareMs}{RequestField()}", readyContent);
+            if (Log.Writer != null)
+            {
+                string readyContent = action == ActionKind.ShowOriginal
+                    ? LogEntry.FormatContent(original: body)
+                    : LogEntry.FormatContent(original: body, translation: translation);
+                Log.Info("message.ready", $"{trace} route={route} queueMs={wait} totalMs={Elapsed()} prepareMs={prepareMs}{RequestField()}", readyContent);
+            }
             display(message);
             if (copy == CopyResult.Copied) copied?.Invoke(message.Id);
         }
@@ -331,7 +481,7 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
             Interlocked.Increment(ref canceled);
             if (stats != null) Interlocked.Increment(ref stats.Canceled);
             string reason = dictation?.CancelReason ?? "pause";
-            Log.Info("message.canceled", $"{trace} stage={stage} totalMs={queued.ElapsedMilliseconds} reason={reason}{RequestField()}");
+            Log.Info("message.canceled", $"{trace} stage={stage} totalMs={Elapsed()} reason={reason}{RequestField()}");
         }
         catch (Exception ex)
         {
@@ -344,16 +494,22 @@ public sealed partial class Translator(ModelServices services, Action<Message> d
             if (correction || author?.Revision != null)
             {
                 Log.Error(correction ? "correction.failed" : "translation.superseded", ex,
-                    $"{trace} stage={stage} totalMs={queued.ElapsedMilliseconds}{RequestField()}");
+                    $"{trace} stage={stage} totalMs={Elapsed()}{RequestField()}");
                 return;
             }
-            Log.Error("message.failed", ex, $"{trace} stage={stage} totalMs={queued.ElapsedMilliseconds}{RequestField()}");
+            Log.Error("message.failed", ex, $"{trace} stage={stage} totalMs={Elapsed()}{RequestField()}");
             Interlocked.Increment(ref failed);
             if (!session.IsCancellationRequested && dictation is not { Current: false }) error(ModelClient.Explain(ex));
         }
         finally
         {
-            if (held) parallel.Release();
+            ReleaseSlot();
+            if (speechJob) jobs.ReleaseSpeech();
+            if (admitted && stage != "queue")
+            {
+                Interlocked.Exchange(ref queueMs, wait);
+                stats?.Queue.Add(wait);
+            }
             Interlocked.Decrement(ref pending);
         }
     }

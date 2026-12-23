@@ -84,6 +84,127 @@ public class CaptureChatTests(ITestOutputHelper output)
         Assert.Equal((0, 0, 0, 0), (screen, capture, ocr, session.Scans));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void VoicePreparationSkipsDisabledChatAndDoesNotRecord(bool japan, bool text)
+    {
+        var options = new Options { JapanMode = japan, TextEnabled = text, DictationEnabled = true };
+        var session = new LiveSession(options, new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, default)
+        {
+            CreateOcr = () => throw new InvalidOperationException(),
+            FindScreen = _ => throw new InvalidOperationException(),
+            OpenCapture = (_, _) => throw new InvalidOperationException(),
+            RunAudio = (_, _) => throw new InvalidOperationException()
+        };
+        using var prepared = session.PrepareInputs();
+        Assert.NotNull(prepared.Voice);
+        Assert.Null(prepared.Ocr);
+        Assert.Null(prepared.Feed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparationOnlyOpensInputsAndRunRechecksGeometryBeforeFirstRead(bool moved)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var screen = new CaptureScreen("fixture", 0, 0, 1920, 1080);
+        List<CaptureScreen> opened = [], read = [], closed = [];
+        List<string> states = [];
+        int vad = 0, ocr = 0, lanes = 0;
+        var session = new LiveSession(new() { TeamVoiceEnabled = true }, new(""), _ => Assert.Fail(),
+            states.Add, Assert.Fail, stop.Token)
+        {
+            CreateVoice = () => { vad++; return new(); },
+            CreateOcr = () => { ocr++; return new((_, _) => throw new InvalidOperationException()); },
+            FindScreen = _ => screen,
+            OpenCapture = (selected, area) =>
+            {
+                Assert.Equal(Options.ChatPreset(selected.Width, selected.Height), area);
+                opened.Add(selected);
+                return new SyntheticCaptureFeed(() => { read.Add(selected); stop.Cancel(); return null; },
+                    () => closed.Add(selected));
+            },
+            RunAudio = (_, token) => { lanes++; return Task.Delay(Timeout.Infinite, token); }
+        };
+        using (var prepared = session.PrepareInputs())
+        {
+            Assert.Equal((1, 1, 0), (vad, ocr, lanes));
+            Assert.Equal(screen, Assert.Single(opened));
+            Assert.Empty(read);
+            Assert.Empty(states);
+            if (moved) screen = screen with { X = -1920 };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session.RunAsync(prepared));
+        }
+        Assert.Equal((1, 1, 1), (vad, ocr, lanes));
+        Assert.Equal(moved ? 2 : 1, opened.Count);
+        Assert.Equal(screen, Assert.Single(read));
+        Assert.Equal(opened, closed);
+        Assert.Contains("文字与语音翻译中", states);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AbandonedPreparationReleasesFeedWithoutReading(bool cancelDuringOpen)
+    {
+        using var stop = new CancellationTokenSource();
+        int reads = 0, closes = 0;
+        var session = new LiveSession(new(), new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, stop.Token)
+        {
+            CreateVoice = () => throw new InvalidOperationException(),
+            CreateOcr = () => new((_, _) => throw new InvalidOperationException()),
+            FindScreen = _ => new("fixture", 0, 0, 1920, 1080),
+            OpenCapture = (_, _) =>
+            {
+                if (cancelDuringOpen) stop.Cancel();
+                return new SyntheticCaptureFeed(() => { reads++; return null; }, () => closes++);
+            }
+        };
+        if (cancelDuringOpen) Assert.Throws<OperationCanceledException>(() => session.PrepareInputs());
+        else session.PrepareInputs().Dispose();
+        Assert.Equal((0, 1), (reads, closes));
+    }
+
+    [Theory]
+    [InlineData("vad", "语音模型", "vad.load_failed")]
+    [InlineData("ocr", "文字模型", "ocr.load_failed")]
+    [InlineData("missing", "显示器", "capture.failed")]
+    [InlineData("size", "恢复预设", "capture.mismatch")]
+    [InlineData("dxgi", "屏幕采集", "capture.failed")]
+    public void BrokenSelectedInputsBlockPreparationWithoutLeakingDetails(string failure, string hint, string code)
+    {
+        var folder = Directory.CreateTempSubdirectory("WayuPrepare-");
+        try
+        {
+            using var log = new LogWriter(folder.FullName);
+            var options = new Options { TeamVoiceEnabled = failure is "vad" or "ocr" };
+            options.Apply(new(10, 10, 400, 200), 1920, 1080, "private-device");
+            var session = new LiveSession(options, new(""), _ => Assert.Fail(), Assert.Fail, Assert.Fail, default)
+            {
+                Log = log.NewSession(),
+                CreateVoice = () => failure == "vad" ? throw new FileNotFoundException("private-vad") : new(),
+                CreateOcr = () => failure == "ocr" ? throw new FileNotFoundException("private-ocr") :
+                    new((_, _) => throw new InvalidOperationException()),
+                FindScreen = device => failure == "missing" ? null : new(device, 0, 0, failure == "size" ? 1280 : 1920, 1080),
+                OpenCapture = (_, _) => throw new CaptureUnavailableException("initialize_failed", new Exception("private-device")),
+                RunAudio = (_, _) => throw new InvalidOperationException()
+            };
+            var problem = Assert.Throws<LiveSession.InputException>(() => session.PrepareInputs());
+            Assert.Equal(failure != "vad", problem.Chat);
+            Assert.Contains(hint, problem.Message);
+            Assert.DoesNotContain("private", problem.Message);
+            Assert.Contains(log.Recent(), entry => entry.Code == code);
+            Assert.DoesNotContain(log.Recent(), entry => entry.Code == "log.invalid" || entry.ToString().Contains("private"));
+        }
+        finally
+        {
+            foreach (var file in folder.GetFiles()) file.Delete();
+            folder.Delete();
+        }
+    }
+
     sealed class Responses : HttpMessageHandler
     {
         public ConcurrentQueue<string> Prompts { get; } = new();
@@ -170,7 +291,13 @@ public class CaptureChatTests(ITestOutputHelper output)
             SKBitmap? Finish() { stop.Cancel(); return null; }
             try { await session.RunAsync(); } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             await WaitForSubtitle(subtitles, 2);
+            session.LogStop();
             var scans = log.Recent().Where(e => e.Code == "ocr.scan").ToArray();
+            var summary = Assert.Single(log.Recent(), e => e.Code == "session.stop");
+            Assert.Equal(scans.Sum(e => Value(e, "reused")), Value(summary, "ocrReused"));
+            Assert.Equal(scans.Sum(e => Value(e, "inferred")), Value(summary, "ocrInferred"));
+            Assert.Equal(scans.Sum(e => Value(e, "colored")), Value(summary, "ocrColored"));
+            Assert.Equal(0, Value(summary, "ocrRetries"));
             int registrations = log.Recent().Where(e => e.Code == "ocr.scan" ||
                 e.Code == "ocr.confirm" && !e.Matches("confirm=repeat")).Sum(e => Value(e, "registered"));
             output.WriteLine($"sample polls={visits} delivered frames=4 readback bytes={4 * box.Width * box.Height * 4}; " +
@@ -307,6 +434,118 @@ public class CaptureChatTests(ITestOutputHelper output)
             Assert.Equal("GOMID", Language.Fingerprint(Assert.Single(subtitles).Original));
             Assert.Single(handler.Prompts);
             Assert.Empty(warnings);
+        }
+        finally
+        {
+            foreach (var file in folder.GetFiles()) file.Delete();
+            folder.Delete();
+        }
+    }
+
+    [Fact]
+    public void SessionTotalsIncludeQuietScansAndExtraReviewPasses()
+    {
+        var folder = Directory.CreateTempSubdirectory("WayuOcrCounters-");
+        try
+        {
+            using var log = new LogWriter(folder.FullName) { Detailed = false };
+            var session = new LiveSession(new(), new(""), _ => Assert.Fail(), _ => { }, Assert.Fail, default)
+                { Log = log.NewSession() };
+            var tracker = new ChatTracker();
+            LiveSession.PendingChat? pending = null;
+            OcrRow[] rows = [new("", Ink: new(ChatHeader.Broadcast)), new("")];
+            var parsed = ChatParser.Parse(rows);
+            session.ProcessChatScan(tracker, ref pending, new(rows, 2, 0, 2, 1, 1, OcrReview.Failed), parsed, 100, true);
+            session.ProcessChatScan(tracker, ref pending, new(rows, 2, 1, 0, 1, 1), parsed, 320, true);
+            session.LogStop();
+            var entries = log.Recent();
+            Assert.Single(entries, e => e.Code == "ocr.scan");
+            var summary = Assert.Single(entries, e => e.Code == "session.stop");
+            Assert.Equal(1, Value(summary, "ocrReused"));
+            Assert.Equal(2, Value(summary, "ocrInferred"));
+            Assert.Equal(2, Value(summary, "ocrColored"));
+            Assert.Equal(0, Value(summary, "ocrRetries"));
+        }
+        finally
+        {
+            foreach (var file in folder.GetFiles()) file.Delete();
+            folder.Delete();
+        }
+    }
+
+    [Theory]
+    [InlineData("idle", "", 0)]
+    [InlineData("same", "222", 1)]
+    [InlineData("late", "222", 1)]
+    [InlineData("append", "111,222", 1)]
+    [InlineData("twice", "", 1)]
+    [InlineData("reconnect", "222", 0)]
+    [InlineData("cancel", "", 0)]
+    public async Task FailedChangedFrameCannotConfirmOldTailAndRetriesOnlyOnRealFrames(
+        string scenario, string expected, int retries)
+    {
+        var screen = new CaptureScreen("fixture", 0, 0, 1920, 1080);
+        var options = new Options { TextEnabled = true, TeamVoiceEnabled = false, ChatChineseFilter = false };
+        options.Apply(new(200, 100, 500, scenario == "append" ? 220 : 120), screen.Width, screen.Height, screen.Device);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var handler = new Responses();
+        using var http = new HttpClient(handler);
+        ConcurrentQueue<Message> subtitles = new();
+        int polls = 0, calls = 0, opens = 0;
+        bool disconnected = false;
+        var folder = Directory.CreateTempSubdirectory("WayuOcrRetry-");
+        try
+        {
+            using var log = new LogWriter(folder.FullName) { Detailed = true };
+            var session = new LiveSession(options, new("test-key", client: http), subtitles.Enqueue,
+                _ => { }, _ => { }, stop.Token)
+            {
+                Log = log.NewSession(),
+                FindScreen = _ =>
+                {
+                    if (scenario != "reconnect" || polls != 2 || disconnected) return screen;
+                    disconnected = true;
+                    return null;
+                },
+                OpenCapture = (_, _) =>
+                {
+                    opens++;
+                    return new SyntheticCaptureFeed(NextFrame, () => { });
+                },
+                CreateOcr = () => new((_, _) => ++calls switch
+                {
+                    1 => new("（隊伍）蘇法: 111"),
+                    2 => throw new InvalidOperationException(),
+                    3 when scenario == "twice" => throw new InvalidOperationException(),
+                    _ => new("（隊伍）蘇法: 222")
+                })
+            };
+
+            SKBitmap? NextFrame()
+            {
+                polls++;
+                if (polls == 3 && scenario == "cancel") stop.Cancel();
+                if (polls == 6) { stop.Cancel(); return null; }
+                if (polls > 2 && (scenario == "idle" || scenario == "late" && polls == 3)) return null;
+                if (scenario == "append") return ChatFrame(false, polls > 1);
+                return SimpleChatFrame(polls == 1 ? "（隊伍）蘇法: 111" : "（隊伍）蘇法: 222");
+            }
+
+            try { await session.RunAsync(); } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            session.LogStop();
+            var entries = log.Recent();
+            var summary = Assert.Single(entries, e => e.Code == "session.stop");
+            Assert.Equal(scenario == "reconnect" ? 2 : 1, opens);
+            Assert.Equal(scenario is "idle" or "cancel" ? 2 : 3, calls);
+            Assert.Equal(scenario == "twice" ? 2 : 1, Value(summary, "ocrErrors"));
+            Assert.Equal(retries, Value(summary, "ocrRetries"));
+            Assert.Equal(scenario == "twice" ? 0 : retries,
+                entries.Count(e => e.Code == "ocr.scan" && e.Matches("trigger=retry")));
+            Assert.Equal(expected, string.Join(",", subtitles.Select(m => m.Original)));
+            Assert.Equal(scenario == "append" ? 1 : 0, Value(summary, "ocrReused"));
+            Assert.Equal(session.Scans, Value(summary, "ocrInferred"));
+            Assert.Empty(handler.Prompts);
+            Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
         }
         finally
         {

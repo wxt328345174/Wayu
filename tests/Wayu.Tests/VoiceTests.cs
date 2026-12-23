@@ -12,12 +12,15 @@ public partial class VoiceTests
     // The stub maps synthetic frame markers to the boundary probability. No recording devices.
     sealed class Marker : IVoiceDetector
     {
+        public int Calls { get; private set; }
+        public int Resets { get; private set; }
         public float Probability(ReadOnlySpan<short> frame)
         {
             Assert.Equal(512, frame.Length);
+            Calls++;
             return frame[0] == 2100 ? .5f : .49f;
         }
-        public void Reset() { }
+        public void Reset() => Resets++;
     }
 
     static short[] Sound(int ms, short amplitude = 2100) => Enumerable.Repeat(amplitude, ms * 16).ToArray();
@@ -51,20 +54,60 @@ public partial class VoiceTests
         var gate = new Utterances(new Marker(), clips.Add);
         gate.Gate(true);
         gate.Feed(Sound(192), 292);
-        gate.Feed(Sound(320, 0), 612);
+        gate.Feed(Sound(384, 0), 676);
         Assert.Empty(clips);
-        gate.Feed(Sound(160, 0), 772);
+        gate.Feed(Sound(32, 0), 708);
         Assert.Single(clips);
         Assert.True(gate.Open);
-        gate.Feed(Sound(80), 852);
+        gate.Feed(Sound(80), 788);
         gate.Gate(false);
         Assert.Equal(2, clips.Count);
         Assert.Equal(100, clips[0].Start);
         Assert.Equal(292, clips[0].LastSound);
         Assert.Equal(252, clips[0].DurationMs);
-        Assert.Equal(new SegmentBoundary(SegmentEnd.Silence, 0, 60, 420), clips[0].Boundary);
+        Assert.Equal(new SegmentBoundary(SegmentEnd.Silence, 0, 60, 356), clips[0].Boundary);
         Assert.Equal(80, clips[1].DurationMs);
         Assert.Equal(SegmentEnd.Released, clips[1].Boundary.End);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NewWordCanStartInTheTrimmedTailButCannotCrossAReset(bool reset)
+    {
+        List<Clip> clips = [];
+        var gate = new Utterances(new Marker(), clips.Add);
+        gate.Gate(true);
+        gate.Feed(Sound(96), 96);
+        gate.Feed(Sound(352, 0), 448);
+        gate.Feed(Sound(64, 500), 512);
+        Assert.Equal(156, Assert.Single(clips).DurationMs);
+        if (reset) { gate.Discard(); gate.Gate(true); }
+        gate.Feed(Sound(96), 608);
+        gate.Gate(false);
+        Assert.Equal(2, clips.Count);
+        Assert.Equal(reset ? 512 : 448, clips[1].Start);
+        Assert.Equal(reset ? 0 : 64, clips[1].Boundary.PreRollMs);
+        short[] expected = reset ? Sound(96) : [.. Sound(64, 500), .. Sound(96)];
+        Assert.Equal(Clip.EncodeWave(expected), clips[1].Wav);
+    }
+
+    sealed class LingeringVoice : IVoiceDetector
+    {
+        public float Probability(ReadOnlySpan<short> frame) => .99f;
+        public void Reset() { }
+    }
+
+    [Fact]
+    public void VoiceScoreAfterLimitCannotSubmitDigitalSilence()
+    {
+        List<Clip> clips = [];
+        var gate = new Utterances(new LingeringVoice(), clips.Add);
+        gate.Gate(true);
+        gate.Feed(Sound(5984), 5984);
+        gate.Feed(Sound(64, 0), 6048);
+        gate.CheckPause(6464);
+        Assert.Equal(5984, Assert.Single(clips).DurationMs);
     }
 
     [Fact]
@@ -266,6 +309,91 @@ public partial class VoiceTests
         Assert.Equal(7100, clips[^1].Start);
     }
 
+    [Theory]
+    [InlineData(128, 68, 0)]
+    [InlineData(384, 320, 4)]
+    public void LimitSharesThePauseWithoutOverlappingOrRescoring(int pause, int leading, int trimmed)
+    {
+        List<Clip> clips = [];
+        var marker = new Marker();
+        var gate = new Utterances(marker, clips.Add);
+        gate.Gate(true);
+        short[] samples = [.. Sound(5312), .. Sound(pause, 7), .. Sound(5984 - 5312 - pause)];
+        gate.Feed(samples, 5984);
+        var first = Assert.Single(clips);
+        Assert.Equal(5312, first.LastSound);
+        Assert.Equal(new SegmentBoundary(SegmentEnd.Limit, 0, 60, trimmed), first.Boundary);
+        Assert.Equal(Clip.EncodeWave(samples.AsSpan(0, 5372 * 16)), first.Wav);
+        Assert.Equal(0, marker.Resets);
+        gate.Gate(false);
+        Assert.Equal(2, clips.Count);
+        Assert.Equal(5372 + trimmed, clips[1].Start);
+        Assert.Equal(5984, clips[1].LastSound);
+        Assert.Equal(new SegmentBoundary(SegmentEnd.Released, leading, 0, 0), clips[1].Boundary);
+        Assert.Equal(Clip.EncodeWave(samples.AsSpan((5372 + trimmed) * 16)), clips[1].Wav);
+        Assert.Equal(187, marker.Calls);
+    }
+
+    [Fact]
+    public void LimitPrefersTheLatestLongestRecentPauseAndKeepsSubsequentCutsBounded()
+    {
+        List<Clip> clips = [];
+        var gate = new Utterances(new Marker(), clips.Add);
+        gate.Gate(true);
+        short[] samples = [
+            .. Sound(4096), .. Sound(384, 0), .. Sound(512), // Outside the last second.
+            .. Sound(160, 0), .. Sound(160), .. Sound(160, 0), .. Sound(128), .. Sound(128, 0),
+            .. Sound(12700)
+        ];
+        for (int i = 1; i < samples.Length; i += 512) samples[i] = (short)i;
+        gate.Feed(samples, samples.Length / 16);
+        gate.Gate(false);
+        Assert.Equal(5312, clips[0].LastSound);
+        Assert.Equal(100, clips[1].Boundary.PreRollMs);
+        Assert.All(clips, clip => Assert.InRange(clip.DurationMs, 1, 5984));
+        var pcm = clips.SelectMany(c => c.Wav.Skip(44)).ToArray();
+        Assert.True(MemoryMarshal.AsBytes(samples.AsSpan()).SequenceEqual(pcm));
+    }
+
+    [Theory]
+    [InlineData(32)]
+    [InlineData(17)]
+    public void HardLimitKeepsEvenOneFinalVoicedFrame(int remaining)
+    {
+        List<Clip> clips = [];
+        var marker = new Marker();
+        var gate = new Utterances(marker, clips.Add);
+        gate.Gate(true);
+        gate.Feed(Sound(5984 + remaining), 5984 + remaining);
+        Assert.Equal(5984, Assert.Single(clips).DurationMs);
+        Assert.Equal(0, marker.Resets);
+        gate.CheckPause(5984 + remaining + 416);
+        Assert.Equal(2, clips.Count);
+        Assert.Equal(5984, clips[1].Start);
+        Assert.Equal(remaining, clips[1].DurationMs);
+        Assert.Equal(188, marker.Calls);
+        Assert.Equal(1, marker.Resets);
+    }
+
+    [Theory]
+    [InlineData("silence")]
+    [InlineData("no_packets")]
+    [InlineData("discard")]
+    public void HardLimitNeverSendsSilenceAndFreshSpeechStillNeedsConfirmation(string end)
+    {
+        List<Clip> clips = [];
+        var gate = new Utterances(new Marker(), clips.Add);
+        gate.Gate(true);
+        gate.Feed(Sound(5984), 5984);
+        Assert.False(gate.HasSpeech);
+        if (end == "silence") gate.Feed(Sound(416, 0), 6400);
+        else if (end == "no_packets") gate.CheckPause(6400);
+        else { gate.Discard(); gate.Gate(true); }
+        gate.Feed(Sound(32), 6432);
+        gate.Gate(false);
+        Assert.Equal(5984, Assert.Single(clips).DurationMs);
+    }
+
     [Fact]
     public void OverlappingInputsDiscardOnCancellationButFlushKeyUpOnlyOnce()
     {
@@ -343,6 +471,48 @@ public partial class VoiceTests
         Assert.Equal(SegmentEnd.NoPackets, clip.Boundary.End);
         Assert.Equal(96, clip.DurationMs);
         Assert.Equal(196, clip.LastSound);
+    }
+
+    [Theory]
+    [InlineData(384, false)]
+    [InlineData(300, false)]
+    [InlineData(320, true)]
+    public void SilenceAndMissingPacketsShareOneDeadline(int quiet, bool resumeBeforePoll)
+    {
+        List<Clip> clips = [];
+        var gate = new Utterances(new Marker(), clips.Add);
+        gate.Gate(true);
+        gate.Feed(Sound(96), 96);
+        gate.Feed(Sound(quiet, 0), 96 + quiet);
+        gate.CheckPause(96 + 415);
+        Assert.Empty(clips);
+        if (!resumeBeforePoll) gate.CheckPause(96 + 416);
+        gate.Feed(Sound(96), 96 + 416 + 96);
+        gate.Gate(false);
+        Assert.Equal(2, clips.Count);
+        Assert.Equal(new SegmentBoundary(SegmentEnd.NoPackets, 0, 60, quiet - 60), clips[0].Boundary);
+        Assert.Equal(156, clips[0].DurationMs);
+        Assert.Equal(512, clips[1].Start);
+        Assert.Equal(96, clips[1].DurationMs);
+    }
+
+    [Fact]
+    public void PositivePartialFrameRestartsThePauseDeadlineAndSurvivesPacketRecovery()
+    {
+        List<Clip> clips = [];
+        var gate = new Utterances(new Marker(), clips.Add);
+        gate.Gate(true);
+        gate.Feed(Sound(96), 96);
+        gate.Feed(Sound(320, 0), 416);
+        gate.Feed(Sound(16), 432);
+        gate.CheckPause(512);
+        gate.CheckPause(432 + 415);
+        Assert.Empty(clips);
+        gate.Feed(Sound(96), 432 + 415 + 96);
+        gate.Gate(false);
+        var clip = Assert.Single(clips);
+        Assert.Equal(528, clip.DurationMs);
+        Assert.Equal(432 + 415 + 96, clip.LastSound);
     }
 
     sealed class Fake(Func<HttpRequestMessage, JsonElement, CancellationToken, Task<HttpResponseMessage>> run) : HttpMessageHandler
@@ -554,6 +724,75 @@ public partial class VoiceTests
     }
 
     [Fact]
+    public void MicrophoneFailureTakesPriorityOverASeparateListeningDevice()
+    {
+        var headset = new PlaybackEndpoint("headset", "耳麦", false, "USB Headset");
+        var speaker = new PlaybackEndpoint("speaker", "音箱", false, "Audio");
+        var cable = new PlaybackEndpoint("cable-in", "CABLE Input", true);
+        var both = new TeamListenSnapshot(true, true, speaker.Id, [headset, speaker, cable],
+            speaker, speaker, headset.Adapter, MicrophoneAvailable: true);
+        static TeamListenReport Check(TeamListenSnapshot snapshot) =>
+            TeamListenCheck.Evaluate("team", true, snapshot, checkTeam: true, checkMicrophone: true);
+
+        Assert.Equal(TeamListenState.MicrophoneUnavailable, Check(both with { MicrophoneAvailable = false }).State);
+        var muted = Check(both with { MicrophoneMuted = true });
+        Assert.Equal(TeamListenState.EndpointMuted, muted.State);
+        Assert.Contains("麦克风", muted.Title);
+        Assert.Equal(TeamListenState.Unknown, Check(both with { MicrophoneVolume = float.NaN }).State);
+        Assert.Equal(TeamListenState.MicrophoneAccessDenied,
+            Check(both with { MicrophoneAccessAllowed = false, MicrophoneMuted = true }).State);
+
+        var separate = Check(both);
+        Assert.Equal(TeamListenState.TargetDiffersFromMicrophone, separate.State);
+        Assert.Contains(speaker.Label, separate.Summary);
+        Assert.DoesNotContain("检测未通过", separate.Summary);
+    }
+
+    [Fact]
+    public void OnlyRequiredAudioEndpointsNeedReadableLevels()
+    {
+        var headset = new PlaybackEndpoint("headset", "耳机", false);
+        var other = new PlaybackEndpoint("other", "其他音箱", false, Volume: float.NaN);
+        var cable = new PlaybackEndpoint("cable-in", "CABLE Input", true);
+        var route = new TeamListenSnapshot(true, true, headset.Id, [other, headset, cable],
+            other, other, MicrophoneAvailable: true, MicrophoneVolume: float.NaN);
+        static TeamListenReport Team(TeamListenSnapshot snapshot) =>
+            TeamListenCheck.Evaluate("team", true, snapshot);
+        static TeamListenReport Mic(TeamListenSnapshot snapshot) =>
+            TeamListenCheck.Evaluate("", false, snapshot, checkTeam: false, checkMicrophone: true);
+
+        Assert.True(Team(route).Passed);
+        Assert.Equal(TeamListenState.Unknown, Team(route with { TeamCaptureVolume = float.NaN }).State);
+        Assert.Equal(TeamListenState.Unknown, Team(route with
+        {
+            ActiveRenderDevices = [headset, cable with { Volume = float.NaN }]
+        }).State);
+        Assert.Equal(TeamListenState.Unknown, Team(route with { ListenTargetId = other.Id }).State);
+        Assert.Equal(TeamListenState.Unknown, Team(route with { ListenTargetId = "" }).State);
+        Assert.Equal(TeamListenState.Unknown, Mic(route).State);
+        Assert.Equal(TeamListenState.Unknown, Mic(default).State);
+        Assert.True(Mic(route with
+        {
+            MicrophoneVolume = 0.5f, TeamCaptureVolume = float.NaN, ActiveRenderDevices = [],
+            DefaultRender = null, DefaultComm = null, ListenEnabled = false
+        }).Passed);
+    }
+
+    [Fact]
+    public void MissingListenStatusAndDisabledListeningExplainHowToUseOtherFeatures()
+    {
+        var cable = new PlaybackEndpoint("cable-in", "CABLE Input", true);
+        var unknown = TeamListenCheck.Evaluate("team", true, default);
+        var disabled = TeamListenCheck.Evaluate("team", true, new(true, false, "", [cable], null, null));
+        foreach (var report in new[] { unknown, disabled })
+        {
+            Assert.False(report.Passed);
+            Assert.Contains("关闭「队友语音」", report.Guide);
+            Assert.DoesNotContain("忽略", report.Guide);
+        }
+    }
+
+    [Fact]
     public void TeamListenEvaluationCoversAllStates()
     {
         var headset = new PlaybackEndpoint("headset", "扬声器", false, "BH900 PRO");
@@ -614,7 +853,7 @@ public partial class VoiceTests
         Assert.Equal(TeamListenState.Ok, noMic.State);
         Assert.True(noMic.Passed);
 
-        // 同耳麦麦克风（BH900 PRO），侦听指向其他设备（Realtek）则提示未通过
+        // 同耳麦麦克风（BH900 PRO），侦听指向其他设备（Realtek）则提示核对
         var micMismatch = TeamListenCheck.Evaluate("cable-out", true,
             new(true, true, speaker.Id, [headset, speaker, cableRender], speaker, speaker, "BH900 PRO"));
         Assert.Equal(TeamListenState.TargetDiffersFromMicrophone, micMismatch.State);

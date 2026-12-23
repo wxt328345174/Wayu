@@ -150,13 +150,13 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "provider" => value is "bailian" or "deepseek" or "tencent" or "silicon" or "unknown",
             "protocol" => value is "chat" or "hy" or "qwen" or "qwen-audio" or "deepseek-asr" or "silicon-asr" or "unknown",
             "via" => value is "poll" or "raw" or "expired" or "removed" or "read_failed" or "stale" or "canceled",
-            "audioStage" => value is "endpoint" or "build" or "start" or "capture",
+            "audioStage" => value is "endpoint" or "build" or "start" or "capture" or "stop" or "close" or "first_packet",
             "pack" => value is "builtin" or "updated" or "older" or "invalid" or "signature" or "oversize" or "unreadable",
             "decision" => value is "Translate" or "Ignore" or "ShowOriginal",
             "source" => value is "Chat" or "Voice" or "Dictation",
             "copy" => value is "Copied" or "Changed" or "Busy" or "Failed",
             "input" => value is "cable" or "microphone",
-            "trigger" => value is "change" or "timer",
+            "trigger" => value is "change" or "timer" or "retry",
             "align" => value is "empty" or "latest" or "history" or "recent" or "pending",
             "tail" => value is "empty" or "exact" or "fuzzy" or "aligned" or "shared" or "trailing" or "new",
             "review" => value is "Kept" or "Body" or "Author" or "Failed",
@@ -165,8 +165,11 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "channel" or "oldChannel" => value is "team" or "all" or "whisper" or "other",
             "identity" or "oldIdentity" => value is "Unknown" or "Color" or "Nickname" or "Label" or "ConflictingTag",
             "route" => value is "original" or "cache" or "cloud",
+            "limit" => value is "jobs" or "waiters" or "replies" or "models",
             "stage" => value is "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch"
-                or "prepare" or "end_to_end" or "recognize" or "parse" or "review" or "align",
+                or "prepare" or "end_to_end" or "recognize" or "parse" or "review" or "align" or "join"
+                or "queue_worker" or "queue_asr" or "queue_translation" or "cancel_exit"
+                or "queue_cache" or "queue_cloud" or "queue_join",
             "state" => value is "loading" or "listening" or "screen_missing" or "reading" or "resolution_mismatch" or "retry",
             "reason" => value is "majority" or "minority" or "half" or "english" or "no_source" or "missing_key" or "voice_route"
                 or "unsaved" or "history_open" or "history" or "evicted" or "not_listed" or "filtered"
@@ -195,6 +198,8 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "request" or "httpSent" or "httpResponses" or "httpFailed" or "httpCanceled" or "usageReports"
                 or "inputTokens" or "outputTokens" or "totalTokens" or "attempts"
                 or "press" or "segment" or "preRollMs" or "tailMs" or "trimMs" or "firstPacketMs" or "heldMs"
+                or "maxPacketGapMs" or "releaseGapMs"
+                or "peakBufferedMs" or "overruns" or "droppedSamples"
                 or "peak" or "rms" or "clipped" or "vadPeak" or "vadRun" or "rejectedStarts" or "measuredMs"
                 or "messages" or "revisions" or "asrFailed" or "mtFailed" or "copied" or "skipped" or "corrected" or "deferred"
                 or "samples" or "avgMs" or "p50Ms" or "p95Ms" or "maxMs" or "dispatchMs" or "prepareMs"
@@ -202,6 +207,12 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "bodyMin" or "speakerMin" or "beforeQueue"
                 or "windowMs" or "windowPeak" or "windowRms" or "windowClipped" or "windowVadPeak" or "windowVadRun" or "windowVoiced"
                 or "pendingScan" or "confirmedBy" or "chatCloud" or "correctionCloud" or "correctionLimit" or "joined" or "cached"
+                or "requestSession" or "crossSession" or "crossSource" or "joinOk" or "joinFailed" or "joinCanceled"
+                or "inPeak" or "outPeak" or "inEvicted" or "outEvicted" or "hitPermille"
+                or "jobs" or "waiters" or "jobsPeak" or "waitersPeak" or "modelPeak" or "allModelPeak" or "otherModelPeak"
+                or "overlapPeak" or "overlapMs"
+                or "jobsDropped" or "waitersDropped" or "replyDropped" or "freeSlots"
+                or "ocrReused" or "ocrInferred" or "ocrColored" or "ocrRetries"
                 or "promptChars" or "outputChars" or "sourceChars" => !value.ContainsAnyExceptInRange('0', '9'),
             "ms" or "ageMs" or "audioMs" or "queueMs" or "totalMs" or "durationMs" or "latencyMs" or "receivedMs" or "silentMs"
                 or "msg" or "slot" or "scan" or "scans" or "frame" or "frames" or "boxes" or "rejected" or "reused" or "colored" or "inferred" or "lines" or "parsed"

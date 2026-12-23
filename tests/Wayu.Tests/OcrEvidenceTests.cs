@@ -90,6 +90,92 @@ public class OcrEvidenceTests
     }
 
     [Fact]
+    public void AScrolledSubsetReusesOnlyTheVisiblePixelsInTheSameFormat()
+    {
+        using var frame = Frame();
+        using var wide = new SKBitmap(240, 70, frame.ColorType, frame.AlphaType);
+        wide.Erase(SKColors.Black);
+        using (var canvas = new SKCanvas(wide)) canvas.DrawBitmap(frame, 25, 22);
+        using var view = new SKBitmap();
+        Assert.True(wide.ExtractSubset(view, new(9, 13, 220, 60)));
+        Assert.NotEqual(frame.RowBytes, view.RowBytes);
+        using var engine = new LocalOcr((_, _) => new("row"));
+        var first = Assert.Single(engine.ReadDetailed(frame, default).Rows);
+        var box = Assert.Single(LocalOcr.Rows(view));
+        Assert.NotEqual(first.Bounds, box);
+        view.SetPixel(box.Right, box.Top, SKColors.Black);
+        var moved = engine.ReadDetailed(view, default);
+        Assert.Equal(1, moved.Reused);
+        Assert.Equal(first.Sample, Assert.Single(moved.Rows).Sample);
+        view.SetPixel(box.Right - 1, box.Bottom - 1, SKColors.Black);
+        Assert.Equal(1, engine.ReadDetailed(view, default).Inferred);
+        using var converted = view.Copy(SKColorType.Rgba8888);
+        Assert.Equal(1, engine.ReadDetailed(converted, default).Inferred);
+        Assert.Equal(1, engine.ReadDetailed(converted, default).Reused);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PartialFailureReleasesOnlyFreshCropsAndKeepsPreviousReviewEligibility(bool cancel)
+    {
+        using var frame = Frame();
+        using var extra = Frame(2);
+        using var stop = new CancellationTokenSource();
+        List<SKBitmap> inputs = [];
+        using var engine = new LocalOcr((crop, _) =>
+        {
+            inputs.Add(crop);
+            if (inputs.Count == 1) return Read("(队伍) Peer: hell0", '0');
+            if (inputs.Count == 2)
+            {
+                if (!cancel) throw new InvalidOperationException();
+                stop.Cancel();
+            }
+            return Read("(队伍) Peer: hello");
+        });
+        var original = engine.ReadDetailed(frame, default);
+        if (cancel) Assert.Throws<OperationCanceledException>(() => engine.ReadDetailed(extra, stop.Token));
+        else Assert.Throws<InvalidOperationException>(() => engine.ReadDetailed(extra, stop.Token));
+        Assert.NotEqual(0, inputs[0].Handle);
+        Assert.Equal(0, inputs[1].Handle);
+        var (revised, _) = engine.RefineTail(original, ChatParser.Parse(original.Rows), null, default);
+        Assert.Equal(OcrReview.Body, revised.Review);
+        Assert.Equal(1, engine.ReadDetailed(frame, default).Reused);
+        engine.ClearCache();
+        Assert.All(inputs, crop => Assert.Equal(0, crop.Handle));
+    }
+
+    [Fact]
+    public void RepeatedRowsKeepTheirFirstSampleAndCannotGainASecondReview()
+    {
+        using var single = Frame();
+        using var pair = Frame(2);
+        using (var canvas = new SKCanvas(pair)) canvas.DrawBitmap(single, 0, 20);
+        List<SKBitmap> inputs = [];
+        using var engine = new LocalOcr((crop, _) =>
+        {
+            inputs.Add(crop);
+            return Read("(队伍) Peer: hell0", '0');
+        });
+        var initial = engine.ReadDetailed(pair, default);
+        Assert.Equal(2, initial.Inferred);
+        var reused = engine.ReadDetailed(pair, default);
+        Assert.Equal(2, reused.Reused);
+        Assert.All(reused.Rows, row => Assert.Equal(initial.Rows[0].Sample, row.Sample));
+        Assert.NotEqual(0, inputs[0].Handle);
+        Assert.Equal(0, inputs[1].Handle);
+        // A fresh upper row must not make the repeated weak tail eligible again.
+        pair.SetPixel(12, 5, SKColors.Yellow);
+        var (mixed, _) = Scan(engine, pair);
+        Assert.Equal((1, 1, OcrReview.None), (mixed.Reused, mixed.Inferred, mixed.Review));
+        Assert.Equal(1, engine.ReadDetailed(single, default).Reused);
+        Assert.NotEqual(0, inputs[0].Handle);
+        engine.ClearCache();
+        Assert.All(inputs, crop => Assert.Equal(0, crop.Handle));
+    }
+
+    [Fact]
     public void RealModelProvidesWordAndSpeakerScoresOnSyntheticChat()
     {
         using var screen = ChatFixture.Screen();

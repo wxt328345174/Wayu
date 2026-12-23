@@ -20,6 +20,9 @@ internal sealed class LanguagePack
 {
     internal const int MaxSpeechWords = 2000;
     internal LanguageData Data { get; }
+    // Two packs can share a revision yet differ in prompts or terminology.
+    string? contentId;
+    internal string ContentId => contentId ??= Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(Data)));
     internal TermBook HongKong { get; }
     internal TermBook Japan { get; }
     internal string[] Chinese { get; }

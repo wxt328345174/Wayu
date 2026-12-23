@@ -80,6 +80,37 @@ public partial class VoiceTests
     }
 
     [Fact]
+    public void MicrophoneReportsCallbackGapsSeparatelyFromTimeUntilRelease()
+    {
+        WithAudioLog(false, (writer, log) =>
+        {
+            long now = 100;
+            var state = Permit.Capture;
+            var gate = new VoiceGate(new Marker(), _ => { }, () => state,
+                onRelease: true, waitForStop: true, clock: () => now);
+            var packet = MemoryMarshal.AsBytes(Sound(32).AsSpan());
+            foreach (int step in new[] { 18, 43, 21 })
+            {
+                now += step;
+                gate.Samples(packet, 0, 0, 0);
+            }
+            now += 7;
+            state = Permit.Released;
+            Assert.False(gate.Poll());
+            now += 80;
+            gate.Samples(packet, 0, 0, 0);
+            gate.CompleteRelease();
+            var reports = new AudioReports(log, "source=Dictation input=microphone press=1", true);
+            reports.Close(gate.Snapshot, "released", null);
+            var close = Assert.Single(writer.Recent(), e => e.Code == "audio.close");
+            Assert.True(close.Matches("firstPacketMs=18"));
+            Assert.True(close.Matches("maxPacketGapMs=43"));
+            Assert.True(close.Matches("releaseGapMs=7"));
+            Assert.True(close.Matches("receivedMs=96"));
+        });
+    }
+
+    [Fact]
     public void DetailedLevelsExcludeStaleSilentBytesAndSeparateSingleHitsFromSpeech()
     {
         var state = Permit.Capture;
@@ -229,7 +260,7 @@ public partial class VoiceTests
             var first = new Utterances(new Marker(), clips.Add, counter: counter);
             first.Gate(true);
             first.Feed(Sound(64), 64);
-            first.Feed(Sound(480, 0), 544);
+            first.Feed(Sound(416, 0), 480);
             var second = new Utterances(new Marker(), clips.Add, counter: counter);
             second.Gate(true);
             second.Feed(Sound(64), 900);
@@ -240,7 +271,7 @@ public partial class VoiceTests
             Assert.All(entries, e => Assert.True(e.Code == "audio.segment" && e.Matches("source=Voice") &&
                 e.Matches("input=cable") && !e.Fields.Contains("press=")));
             Assert.True(entries[0].Matches("segment=1") && entries[0].Matches("reason=silence") &&
-                entries[0].Matches("trimMs=420") && entries[0].Matches("tailMs=60"));
+                entries[0].Matches("trimMs=356") && entries[0].Matches("tailMs=60"));
             Assert.True(entries[1].Matches("segment=2") && entries[1].Matches("reason=no_packets"));
         });
     }

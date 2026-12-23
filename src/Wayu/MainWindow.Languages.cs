@@ -16,6 +16,7 @@ public partial class MainWindow
         else if (TrySave(settings with { JapanMode = japan }))
         {
             settings.JapanMode = japan;
+            translationMemory.Clear();
             ApplyMode();
             Feedback.Text = "";
             return;
