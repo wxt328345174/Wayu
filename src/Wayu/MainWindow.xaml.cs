@@ -537,9 +537,9 @@ public partial class MainWindow : Window
         if (!ready) return false;
         settings.ChatNickname = ChatNickname.Text.Trim();
         RefreshCaptionHints();
-        if (overlay != null && double.IsFinite(overlay.Left) && double.IsFinite(overlay.Top))
+        if (overlay?.CaptionPosition is { } position && double.IsFinite(position.X) && double.IsFinite(position.Y))
         {
-            settings.Left = overlay.Left; settings.Top = overlay.NormalTop;
+            settings.Left = position.X; settings.Top = position.Y;
         }
         return TrySave(settings);
     }
@@ -819,6 +819,7 @@ public partial class MainWindow : Window
         LockToggle.IsChecked = locked;
         overlay?.Lock(locked);
         if (overlay?.Board.ReserveReply == true) overlay.Render(rows, settings.Font, historyOpen);
+        live?.Log.Info("caption.lock", $"locked={locked}");
         Confirm(locked ? "字幕已锁定。" : "可拖动字幕调整位置。");
         Persist();
     }
@@ -919,11 +920,7 @@ public partial class MainWindow : Window
         bool down = active && overlay != null && settings.LockKey != 0 && CaptionKeyHeld(settings.LockKey);
         bool pressed = down && !lockKeyDown && LockKeyConflict.Length == 0;
         lockKeyDown = down;
-        if (pressed)
-        {
-            SetPositionLocked(!settings.Locked);
-            live?.Log.Debug("caption.lock", $"locked={settings.Locked}");
-        }
+        if (pressed) SetPositionLocked(!settings.Locked);
         bool open = active && settings.HistoryEnabled && !HistoryKeyInUse && CaptionKeyHeld(settings.HistoryKey);
         if (open == historyOpen) return;
         historyOpen = open;
@@ -1069,6 +1066,17 @@ public partial class MainWindow : Window
         {
             overlay = window;
             window.Show();
+            window.DragCompleted += () =>
+            {
+                live?.Log.Info("caption.drag");
+                window.Render(rows, settings.Font, historyOpen);
+                Persist();
+            };
+            window.DisplayChanged += () =>
+            {
+                live?.Log.Info("overlay.display");
+                window.Render(rows, settings.Font, historyOpen);
+            };
         }
         if (settings.DictationEnabled) ReserveReplyArea(true);
         ConfigureCaptionKeys();
@@ -1249,7 +1257,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            log.Info("overlay.ready", $"excluded={config.ReadsChat} visible={overlay.IsVisible}");
+            log.Info("overlay.ready", $"excluded={config.ReadsChat} visible={overlay.IsVisible} locked={overlay.Locked}");
             overlay.IsVisibleChanged += (_, args) =>
             {
                 if (!ct.IsCancellationRequested) log.Info("overlay.visibility", $"visible={args.NewValue}");

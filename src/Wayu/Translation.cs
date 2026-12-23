@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.RegularExpressions;
 using Choice = Wayu.TranslationJobs.Choice;
 using Entry = Wayu.TranslationMemory.Entry;
 
@@ -115,19 +114,6 @@ public sealed partial class Translator
         RunAsync(Source.Voice, "队友", "", clip, clip.Start);
     internal Task DictateAsync(Clip clip, DictationRequest request, Action<long>? copied = null) =>
         RunAsync(Source.Dictation, "我", "", clip, clip.Start, dictation: request, copied: copied);
-
-    // Only a standalone name or a direct call at the start of a microphone reply.
-    [GeneratedRegex(@"\A\s*(瑕疵)(?=[\s。.!！?？…，,]*\z|[\s，,、:：!！]*(?:你(?:是|先|来|去|打|别|跟|帮|能不能|可以)|帮我|跟我|先上|架枪|封烟|打[ABCabc]))")]
-    private static partial Regex HushCall();
-
-    internal static string CorrectDictation(string text)
-    {
-        if (!text.AsSpan().TrimStart().StartsWith("瑕疵", StringComparison.Ordinal)) return text;
-        var match = HushCall().Match(text);
-        if (!match.Success) return text;
-        int start = match.Groups[1].Index;
-        return string.Concat(text.AsSpan(0, start), "遐思", text.AsSpan(start + 2));
-    }
 
     internal void CancelSegment(Clip clip, DictationRequest? request)
     {
@@ -282,16 +268,6 @@ public sealed partial class Translator
                 Log.Info("message.ignored", $"{trace} reason={(body.Length == 0 ? "empty" : "too_long")} sourceChars={body.Length}");
                 if (dictation != null) error("未识别到有效短句，未复制。");
                 return;
-            }
-            if (dictation != null)
-            {
-                var corrected = CorrectDictation(body);
-                if (corrected != body)
-                {
-                    body = corrected;
-                    if (stats != null) Interlocked.Increment(ref stats.Corrected);
-                    Log.Info("asr.corrected", trace, LogEntry.FormatContent(original: body));
-                }
             }
             // Finalize the reading only when a cached value, shared job, or
             // actual request slot is available. Reclassify a queued correction.

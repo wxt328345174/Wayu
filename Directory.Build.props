@@ -7,6 +7,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildThisFileDirectory)=/_/</PathMap>
-    <Version>0.6.6</Version>
+    <Version>0.6.7</Version>
   </PropertyGroup>
 </Project>

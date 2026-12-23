@@ -247,20 +247,28 @@ public partial class ModelTests
     }
 
     [Theory]
-    [InlineData(false, "Hush")]
-    [InlineData(true, "ハッシュ")]
-    public async Task HushCorrectionPrecedesTermsAndCacheAndLeavesTeamVoiceUntouched(bool japan, string target)
+    [InlineData(false, "Hush", "瑕疵")]
+    [InlineData(true, "ハッシュ", "瑕疵")]
+    [InlineData(false, "Hush", "瑕疵，帮我看一下")]
+    [InlineData(true, "ハッシュ", "瑕疵，帮我看一下")]
+    public async Task DictationKeepsDistinctTranscriptsThroughTermsAndCache(bool japan, string target, string transcript)
     {
         int asr = 0, mt = 0;
         using var speech = Http(_ => Task.FromResult<object>(new
-            { status = "completed", output = new { text = ++asr == 2 ? "遐思" : "瑕疵" } }));
+            { status = "completed", output = new { text = ++asr == 2 ? "遐思" : transcript } }));
         using var text = Http(async request =>
         {
             mt++;
             using var doc = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync());
             var messages = doc.RootElement.GetProperty("messages");
-            Assert.Contains($"遐思 -> {target}", messages[0].GetProperty("content").GetString());
-            Assert.Equal("遐思", messages[1].GetProperty("content").GetString());
+            string? prompt = messages[0].GetProperty("content").GetString();
+            Assert.Equal(mt == 1 ? transcript : "遐思", messages[1].GetProperty("content").GetString());
+            if (mt == 1)
+            {
+                Assert.DoesNotContain($"遐思 -> {target}", prompt);
+                return Chat(japan ? "キズ" : "Flaw");
+            }
+            Assert.Contains($"遐思 -> {target}", prompt);
             return Chat(target);
         });
         var services = new ModelServices(new(Endpoint("deepseek"), "demo", text), new(Endpoint("tencent", true), "demo", speech));
@@ -272,13 +280,15 @@ public partial class ModelTests
         for (int i = 0; i < 2; i++)
             await translator.DictateAsync(VoiceTests.SyntheticClip(true), presses.Begin());
         Assert.Equal(target, clipboard.Written);
-        Assert.Equal(["遐思", "遐思"], rows.Select(m => m.Original));
+        Assert.Equal([transcript, "遐思"], rows.Select(m => m.Original));
+        await translator.DictateAsync(VoiceTests.SyntheticClip(true), presses.Begin());
+        Assert.Equal(japan ? "キズ" : "Flaw", clipboard.Written);
         if (!japan)
         {
             await translator.VoiceAsync(VoiceTests.SyntheticClip(true));
-            Assert.Equal("瑕疵", rows[^1].Original);
+            Assert.Equal(transcript, rows[^1].Original);
         }
-        Assert.Equal(1, mt);
+        Assert.Equal(2, mt);
     }
 
     public static IEnumerable<object[]> ModelPairs()
@@ -393,7 +403,7 @@ public partial class ModelTests
             Assert.Equal(mt.Request, captured[^1].Uri);
             using var json = JsonDocument.Parse(captured[^1].Body);
             var root = json.RootElement;
-            string expectedTerm = dict ? (japan ? "ジェット" : "Jett") : chat ? "绕后" : "捷风";
+            string expectedTerm = dict ? (japan ? "ジェット" : "Jett") : chat ? "绕后" : "杰特";
             var source = dict ? Source.Dictation : chat ? Source.Chat : Source.Voice;
             string line = VerifyTranslationMessages(root, mt, plan, input[step], source);
             string instruction = plan.Instruction(source);
@@ -448,17 +458,13 @@ public partial class ModelTests
         var audio = Assert.Single(messages[1].GetProperty("content").EnumerateArray());
         Assert.Equal("data:audio/wav;base64," + Convert.ToBase64String(wav), audio.GetProperty("input_audio").GetProperty("data").GetString());
         Assert.NotEmpty(hints.Vocabulary!);
-        if (dictate || !plan.Japan)
-            Assert.Single(hints.Vocabulary!, word => word == "树屋");
-        else
-            Assert.DoesNotContain("树屋", hints.Vocabulary!);
         if (direct)
         {
             Assert.Equal(hints.Context, reference.GetProperty("text").GetString());
             var p = root.GetProperty("parameters");
             var words = p.GetProperty("vocabulary").EnumerateObject().ToArray();
             Assert.Equal(hints.Vocabulary, words.Select(w => w.Name));
-            Assert.All(words, w => Assert.Equal(w.Name == "遐思" ? 5 : 4, w.Value.GetInt32()));
+            Assert.All(words, w => Assert.Equal(hints.Weights?[w.Name] ?? 4, w.Value.GetInt32()));
             Assert.False(p.TryGetProperty("language", out _));
             Assert.Equal(plan.Japan || dictate, p.TryGetProperty("language_hints", out var languages));
             if (plan.Japan || dictate)
@@ -526,14 +532,14 @@ public partial class ModelTests
             var opts = root.GetProperty("translation_options");
             bool outgoing = opts.GetProperty("target_lang").GetString() == "Japanese";
             Assert.Equal(outgoing ? "Chinese" : "auto", opts.GetProperty("source_lang").GetString());
-            Assert.Equal(outgoing ? "ジェット" : "捷风", opts.GetProperty("terms")[0].GetProperty("target").GetString());
-            return Chat(outgoing ? "ジェット" : "捷风");
+            Assert.Equal(outgoing ? "ジェット" : "杰特", opts.GetProperty("terms")[0].GetProperty("target").GetString());
+            return Chat(outgoing ? "ジェット" : "杰特");
         });
         var asr = new ModelClient(Endpoint("bailian", true), "demo", http);
         foreach (bool dictate in new[] { false, true })
             Assert.Equal("ok", await asr.RecognizeAsync([0, 1], default, plan.Speech(dictate)));
         var mt = new ModelClient(QwenMtEndpoint(), "demo", http);
-        Assert.Equal("捷风", await mt.TranslateAsync("ジェット", default, plan: plan));
+        Assert.Equal("杰特", await mt.TranslateAsync("ジェット", default, plan: plan));
         Assert.Equal("ジェット", await mt.TranslateAsync("捷风", default, plan: plan, source: Source.Dictation));
     }
 

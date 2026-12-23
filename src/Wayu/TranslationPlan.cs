@@ -33,14 +33,10 @@ internal sealed class TranslationPlan
 
     internal SpeechHints Speech(bool dictate)
     {
-        var context = Resources.Data.Contexts[dictate ? 2 : Japan ? 1 : 0];
+        int index = dictate ? 2 : Japan ? 1 : 0;
         var words = dictate ? Resources.Chinese : Japan ? Resources.JapanVoice : Resources.HongKongVoice;
-        // Supplement Chinese recognition only. The signed vocabulary always takes priority.
-        const string treeHouse = "树屋";
-        if ((dictate || !Japan) && words.Length < LanguagePack.MaxSpeechWords &&
-            !words.Any(word => TermBook.Normalize(word) == treeHouse))
-            words = [.. words, treeHouse];
-        return new(dictate ? "zh" : null, context, words, dictate ? ["zh"] : Japan ? ["ja", "en"] : null);
+        return new(dictate ? "zh" : null, Resources.Data.Contexts[index], words,
+            dictate ? ["zh"] : Japan ? ["ja", "en"] : null, Resources.Data.Vocabularies?[index]);
     }
 
     internal string Instruction(Source source) =>

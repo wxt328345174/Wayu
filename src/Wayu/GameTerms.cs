@@ -7,9 +7,11 @@ namespace Wayu;
 // Only literal matches are supplied to the model. Never rewrite the utterance.
 internal sealed partial class TermBook
 {
+    static string[] Aliases(string[] row, int column) =>
+        row[column + 1].Split('、', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
     internal static IEnumerable<string> Names(string[] row, int column) =>
-        row[column + 1].Split('、', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Prepend(row[column].Trim()).Where(s => s.Length != 0);
+        Aliases(row, column).Prepend(row[column].Trim()).Where(s => s.Length != 0);
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Spaces();
@@ -36,7 +38,7 @@ internal sealed partial class TermBook
         var unique = new Dictionary<string, Entry?>(StringComparer.Ordinal);
         for (int i = 0; i < rows.Length; i++)
         {
-            string to = rows[i][target].Trim();
+            string to = Aliases(rows[i], target).FirstOrDefault() ?? rows[i][target].Trim();
             if (to.Length == 0) continue;
             foreach (var col in columns)
             foreach (var name in Names(rows[i], col))

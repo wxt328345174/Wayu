@@ -6,7 +6,7 @@ namespace Wayu.Tests;
 public partial class VoiceTests
 {
     [Theory]
-    [InlineData("ジェット", "捷风")]
+    [InlineData("ジェット", "杰特")]
     [InlineData("キルジョイ", "奇乐")]
     [InlineData("スモーク", "烟")]
     [InlineData("スパイク落ちた", "掉包")]
@@ -20,9 +20,9 @@ public partial class VoiceTests
     }
 
     [Theory]
-    [InlineData("ジェットに120入れた、まだ生きてる。", "捷风")]
+    [InlineData("ジェットに120入れた、まだ生きてる。", "杰特")]
     [InlineData("レイズに ８０ 入れた", "雷兹")]
-    [InlineData("Jettに35入れた", "捷风")]
+    [InlineData("Jettに35入れた", "杰特")]
     [InlineData("ジェットにヒール入れた", "治疗")]
     [InlineData("Aにスモーク入れた", "烟")]
     [InlineData("箱に120入れた", null)]
@@ -46,9 +46,9 @@ public partial class VoiceTests
         var plain = plan.Compose(line, Source.Voice);
         Assert.Equal(plan.Instruction(Source.Voice), domain.Prompt);
         Assert.True(domain.Prompt.All(char.IsAscii));
-        Assert.Equal(new[] { ("ジェット", "捷风"), ("one HP", "一滴") }, domain.Hits);
+        Assert.Equal(new[] { ("ジェット", "杰特"), ("one HP", "一滴") }, domain.Hits);
         Assert.Equal(domain.Hits, plain.Hits);
-        Assert.Contains("ジェット -> 捷风", plain.Prompt);
+        Assert.Contains("ジェット -> 杰特", plain.Prompt);
         Assert.EndsWith(domain.Prompt + "\n" + line, plain.Prompt);
         Assert.NotEqual(domain.Prompt, plan.Instruction(Source.Dictation));
         Assert.Empty(plan.Compose("等一下", Source.Dictation).Hits);
@@ -102,7 +102,7 @@ public partial class VoiceTests
             plan.Compose("two mid", Source.Voice).Prompt,
             plan.Compose("等一下", Source.Dictation).Prompt
         }, prompts);
-        Assert.Contains("ジェット -> 捷风", prompts[0]);
+        Assert.Contains("ジェット -> 杰特", prompts[0]);
         Assert.DoesNotContain("ジェット", prompts[1]);
         Assert.Equal(plan.Instruction(Source.Dictation) + "\n等一下", prompts[2]);
         Assert.True(messages[2].OriginalOnly);
@@ -168,8 +168,8 @@ public partial class VoiceTests
         Assert.Contains("ジェット", team.Vocabulary!);
         Assert.Contains("Jett", team.Vocabulary!);
         Assert.DoesNotContain("捷风", team.Vocabulary!);
-        Assert.Contains(("ジェット", "捷风"), japan.Terms.Match("ジェットに一人", false));
-        Assert.Contains(("Jett", "捷风"), japan.Terms.Match("Jett one HP", false));
+        Assert.Contains(("ジェット", "杰特"), japan.Terms.Match("ジェットに一人", false));
+        Assert.Contains(("Jett", "杰特"), japan.Terms.Match("Jett one HP", false));
 
         var dictate = japan.Speech(true);
         Assert.Equal(["zh"], dictate.Languages!);
@@ -197,6 +197,6 @@ public partial class VoiceTests
         Assert.Equal(expected.Compose("捷风", Source.Dictation).Prompt, plan.Compose("捷风", Source.Dictation).Prompt);
         Assert.Equal(expected.Speech(false).Context, plan.Speech(false).Context);
         Assert.Equal(expected.Speech(false).Vocabulary, plan.Speech(false).Vocabulary);
-        Assert.Contains(("ジェット", "捷风"), plan.Terms.Match("ジェット", false));
+        Assert.Contains(("ジェット", "杰特"), plan.Terms.Match("ジェット", false));
     }
 }

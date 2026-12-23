@@ -16,7 +16,8 @@ public sealed class HubException(string message, int? status = null, string? rea
 
 // Optional language and context hints passed only on protocols that support them.
 internal sealed record SpeechHints(string? Language = null, string? Context = null,
-    IReadOnlyList<string>? Vocabulary = null, string[]? Languages = null);
+    IReadOnlyList<string>? Vocabulary = null, string[]? Languages = null,
+    IReadOnlyDictionary<string, int>? Weights = null);
 
 // A session owns this immutable pair. The speech client is absent in text-only sessions.
 public sealed partial class ModelServices
@@ -297,7 +298,7 @@ internal sealed partial class ModelClient
                 else if (!string.IsNullOrWhiteSpace(hints.Language))
                     parameters["language_hints"] = new[] { hints.Language };
                 if (hints.Vocabulary is { Count: > 0 })
-                    parameters["vocabulary"] = hints.Vocabulary.ToDictionary(word => word, word => word == "遐思" ? 5 : 4);
+                    parameters["vocabulary"] = hints.Weights ?? hints.Vocabulary.ToDictionary(word => word, _ => 4);
             }
             input.Add(new { role = "user", content = new[] { audio } });
             return JsonContent.Create(new { model = Profile.Model, input = new { messages = input }, parameters });

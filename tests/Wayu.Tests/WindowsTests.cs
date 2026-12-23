@@ -474,8 +474,14 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 Press(0);
                 window.HistoryToggle.IsChecked = true;
                 window.HistoryToggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
-                overlay.Left = SystemParameters.WorkArea.Left + 16;
-                overlay.Top = SystemParameters.WorkArea.Bottom - 180;
+                DragOverlay(overlay, () =>
+                {
+                    overlay.Left = SystemParameters.WorkArea.Left + 16;
+                    overlay.Top = SystemParameters.WorkArea.Bottom - 180;
+                });
+                Assert.Equal(overlay.Left, saved.Left);
+                Assert.Equal(overlay.Top, saved.Top);
+                Assert.Contains(writer.Recent(), entry => entry.Code == "caption.drag");
                 Assert.True(overlay.IsExcludedFromDuplication);
                 Press(0x71);
                 Assert.True(overlay.Locked);
@@ -635,6 +641,66 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         }
     }
 
+    static void DragOverlay(Overlay overlay, Action move)
+    {
+        bool locked = overlay.Locked;
+        if (locked) overlay.Lock(false);
+        try { overlay.Drag(move, () => System.Windows.Forms.Screen.PrimaryScreen!); }
+        finally { if (locked) overlay.Lock(true); }
+    }
+
+    [Fact]
+    public Task CaptionPositionSurvivesUnrequestedMovesAndLayoutChanges() => ui.RunAsync(_ =>
+    {
+        var overlay = new Overlay(new Options()) { Opacity = 0 };
+        try
+        {
+            overlay.Show();
+            overlay.UpdateLayout();
+            var origin = overlay.RestoreBounds.TopLeft;
+            overlay.Board.ReserveReply = true;
+            var rows = CaptionBoard.Sample();
+            void CheckPosition()
+            {
+                overlay.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                var bounds = overlay.RestoreBounds;
+                double visibleTop = bounds.Top + (overlay.Board.Above?.ActualHeight ?? 0);
+                Assert.Equal(origin, overlay.CaptionPosition);
+                Assert.Equal(origin.X, bounds.Left, 3);
+                Assert.InRange(Math.Abs(origin.Y - visibleTop), 0, 1);
+            }
+            overlay.Render([], 18, false);
+            CheckPosition();
+            foreach (var locked in new[] { false, true })
+            {
+                overlay.Lock(locked);
+                overlay.Render(rows[^2..], 18, false);
+                CheckPosition();
+                // A window move without a drag must not move the captions or become the saved position.
+                overlay.Left = origin.X + 40;
+                overlay.Top = SystemParameters.PrimaryScreenHeight;
+                CheckPosition();
+                overlay.Render(rows, 18, false);
+                CheckPosition();
+                overlay.Render(rows, 18, true);
+                CheckPosition();
+                overlay.Render(rows, 18, false);
+                CheckPosition();
+            }
+            overlay.Drag(() => Assert.Fail("Locked overlay accepted a drag"), () => System.Windows.Forms.Screen.PrimaryScreen!);
+            overlay.Lock(false);
+            overlay.Render(rows[^2..], 18, false);
+            double expected = origin.Y - 48;
+            DragOverlay(overlay, () =>
+            {
+                overlay.Top -= 48;
+                overlay.Render(rows, 18, false);
+            });
+            Assert.InRange(Math.Abs(expected - overlay.CaptionPosition.Y), 0, 1);
+        }
+        finally { overlay.Close(); }
+    }, 15);
+
     static void CheckFirstRunAndCaptionBounds(string folder)
     {
         var preset = Options.Load(Path.Combine(folder, "missing", "settings.json"));
@@ -683,8 +749,11 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Equal(4, initial.Left, 2);
         Assert.InRange(Math.Abs(initial.Top - CaptionPlacement.DefaultTop(height)), 0, 0.5);
         overlay.Lock(false);
-        overlay.Left = width - overlay.ActualWidth + 25;
-        overlay.Top = height - overlay.ActualHeight + 25;
+        DragOverlay(overlay, () =>
+        {
+            overlay.Left = width - overlay.ActualWidth + 25;
+            overlay.Top = height - overlay.ActualHeight + 25;
+        });
         void CheckLowerRight()
         {
             Rect bounds = overlay.RestoreBounds;
@@ -700,17 +769,31 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         overlay.Render(longRows[^3..], 24, false);
         overlay.UpdateLayout();
         Assert.InRange(overlay.ActualHeight, 127, 129);
-        Assert.True(Assert.Single(((DockPanel)overlay.Board.Child).Children.OfType<ScrollViewer>()).ScrollableHeight > 0);
+        var recent = Assert.Single(overlay.Board.Viewports);
+        Assert.True(recent.ScrollableHeight > 0);
+        Assert.Equal(0, recent.VerticalOffset);
+        var start = Environment.TickCount64;
+        long cycle = (long)Math.Ceiling(1000 * (recent.ScrollableHeight / 36 + 2));
+        foreach (var elapsed in new[] { cycle, cycle * 2, cycle * 3 })
+        {
+            overlay.ScrollOverflow(start + elapsed);
+            overlay.UpdateLayout();
+            Assert.Equal(recent.ScrollableHeight, recent.VerticalOffset, 3);
+        }
         CheckLowerRight();
         double normalTop = overlay.Top;
         overlay.Render(longRows, 24, true);
         CheckLowerRight();
-        Assert.Equal(normalTop, overlay.NormalTop, 3);
+        Assert.Equal(normalTop, overlay.CaptionPosition.Y, 3);
+        Assert.Equal(0, overlay.Board.Viewports.Last().VerticalOffset);
         overlay.Render(longRows[^3..], 24, false);
         CheckLowerRight();
         overlay.Lock(false);
-        overlay.Left = -25;
-        overlay.Top = -25;
+        DragOverlay(overlay, () =>
+        {
+            overlay.Left = -25;
+            overlay.Top = -25;
+        });
         Assert.Equal(new Point(4, 4), overlay.RestoreBounds.TopLeft);
         overlay.Render(longRows, 24, true);
         Assert.True(overlay.RestoreBounds.Top >= 4);
@@ -793,8 +876,11 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         {
             window.LockToggle.IsChecked = false;
             window.LockToggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
-            overlay.Left = 240;
-            overlay.Top = 80;
+            DragOverlay(overlay, () =>
+            {
+                overlay.Left = 240;
+                overlay.Top = 80;
+            });
             window.FontSlider.Value = 24;
             window.OpacitySlider.Value = 80;
             window.BackgroundChoices.Children.OfType<RadioButton>().ElementAt(2).IsChecked = true;
@@ -2095,7 +2181,10 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         options.DictationEnabled = false;
         window.DictationButton.SelectedIndex = 0;
         Assert.Empty(window.LockKeyHint.Text);
+        var stable = overlay.CaptionPosition;
+        overlay.Top = SystemParameters.PrimaryScreenHeight;
         StopSession(window);
+        Assert.Equal(stable.Y, options.Top);
         Assert.Empty(Application.Current.Windows.OfType<Overlay>());
     }
 
@@ -2123,7 +2212,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 { Channel = id is 3 or 4 ? "全體" : "队伍" });
         overlay.UpdateLayout();
         Count(3);
-        overlay.Top = SystemParameters.WorkArea.Bottom - overlay.ActualHeight - 40;
+        DragOverlay(overlay, () => overlay.Top = SystemParameters.WorkArea.Bottom - overlay.ActualHeight - 40);
         var original = overlay.RestoreBounds;
         double anchor = Anchor();
         press(f8);
@@ -2211,7 +2300,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Count(3);
         Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
 
-        overlay.Top = SystemParameters.WorkArea.Top + 64;
+        DragOverlay(overlay, () => overlay.Top = SystemParameters.WorkArea.Top + 64);
         anchor = Anchor();
         press(f9);
         Count(8);
@@ -2246,7 +2335,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Count(8);
         press(0);
         window.HistoryButton.SelectedItem = window.HistoryButton.Items.Cast<TalkKey>().Single(k => k.Code == f1);
-        overlay.Top = SystemParameters.WorkArea.Top;
+        DragOverlay(overlay, () => overlay.Top = SystemParameters.WorkArea.Top);
         anchor = Anchor();
         press(f1);
         for (int id = 12; id <= 19; id++)
@@ -2255,7 +2344,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Count(3);
         Assert.InRange(Math.Abs(anchor - Anchor()), 0, 1);
         Assert.True(overlay.Top >= 0);
-        overlay.Top = SystemParameters.WorkArea.Top + 64;
+        DragOverlay(overlay, () => overlay.Top = SystemParameters.WorkArea.Top + 64);
         window.FontSlider.Value = 19;
         window.FontSlider.Value = 18;
         overlay.UpdateLayout();

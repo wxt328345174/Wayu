@@ -14,7 +14,7 @@ namespace Wayu;
 
 public sealed class CaptionBoard : Border
 {
-    const double WaitingHeight = 128;
+    internal const double WaitingHeight = 128;
     internal static SolidColorBrush Color(string hex, int opacity = 100)
     {
         var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)) { Opacity = opacity / 100d };
@@ -380,38 +380,46 @@ public sealed class Overlay : Window
     }
     public readonly CaptionBoard Board = new();
     nint Handle => new WindowInteropHelper(this).Handle;
-    bool dragging;
+    Func<Screen>? dragScreen;
+    bool positioning, displayChanging;
     double? layoutAnchor;
-    double expansion;
-    internal double NormalTop => Top + expansion;
+    // The HWND also covers the space above the captions. Its current coordinates
+    // may be transient (display changes, history, reply layout) and are not preferences.
+    internal Point CaptionPosition { get; private set; }
+    internal event Action? DisplayChanged;
+    internal event Action? DragCompleted;
     readonly System.Windows.Threading.DispatcherTimer scrollTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
     long scrollStarted, replyStarted;
     long? scrollingReply;
-    void ScrollOverflow()
+    internal void ScrollOverflow(long now)
     {
         // A locked overlay is click-through. Expose all lines without capturing the wheel.
-        long now = Environment.TickCount64;
+        bool pending = false;
         foreach (var view in Board.Viewports)
         {
             if (view.ScrollableHeight <= 0) continue;
+            double offset;
             if (view == Board.ReplyViewport && scrollingReply != null)
             {
                 // Reach the end before the five-second reply starts fading.
                 double fraction = Math.Clamp((now - replyStarted - 600) / 3600d, 0, 1);
-                view.ScrollToVerticalOffset(view.ScrollableHeight * fraction);
+                offset = view.ScrollableHeight * fraction;
             }
             else
             {
+                // Read through the overflow once, then keep the latest line in view.
                 double elapsed = (now - scrollStarted) / 1000d;
-                double travel = view.ScrollableHeight / 36;
-                view.ScrollToVerticalOffset(Math.Clamp(elapsed % (travel + 2) - 1, 0, travel) * 36);
+                offset = Math.Clamp((elapsed - 1) * 36, 0, view.ScrollableHeight);
             }
+            view.ScrollToVerticalOffset(offset);
+            pending |= offset < view.ScrollableHeight;
         }
+        if (!pending) scrollTimer.Stop();
     }
     public bool Locked { get; private set; }
     public Overlay(Options options)
     {
-        scrollTimer.Tick += (_, _) => ScrollOverflow();
+        scrollTimer.Tick += (_, _) => ScrollOverflow(Environment.TickCount64);
         Closed += (_, _) => scrollTimer.Stop();
         Title = "瓦语字幕";
         AllowsTransparency = true; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
@@ -425,14 +433,39 @@ public sealed class Overlay : Window
             Lock(options.Locked);
             HwndSource.FromHwnd(Handle)!.AddHook(ConstrainWindow);
             FitToDisplay();
+            CaptionPosition = new(Left, Top);
         };
         MouseLeftButtonDown += (_, e) =>
         {
-            if (Locked || e.ButtonState != MouseButtonState.Pressed) return;
-            dragging = true;
-            try { DragMove(); }
-            finally { dragging = false; FitToDisplay(); }
+            if (e.ButtonState == MouseButtonState.Pressed)
+                Drag(DragMove, () => Screen.FromPoint(System.Windows.Forms.Cursor.Position));
         };
+    }
+
+    internal void Drag(Action move, Func<Screen> screen)
+    {
+        if (Locked || dragScreen != null) return;
+        var before = RestoreBounds.TopLeft;
+        dragScreen = screen;
+        try { move(); }
+        finally { dragScreen = null; }
+        if (Handle == 0) return;
+        FitToDisplay();
+        var after = RestoreBounds.TopLeft;
+        if (after == before) return;
+        CaptionPosition = new(after.X, after.Y + (Board.Above?.ActualHeight ?? 0));
+        DragCompleted?.Invoke();
+    }
+
+    void Place(double left, double top, DpiScale dpi)
+    {
+        positioning = true;
+        try
+        {
+            if (Math.Abs(Left - left) * dpi.DpiScaleX > 0.5) Left = left;
+            if (Math.Abs(Top - top) * dpi.DpiScaleY > 0.5) Top = top;
+        }
+        finally { positioning = false; }
     }
 
     void FitToDisplay(bool useDefault = false)
@@ -449,17 +482,25 @@ public sealed class Overlay : Window
         MaxHeight = area.Height / dpi.DpiScaleY;
         if (useDefault) window.Location = new(area.Left, (int)Math.Round(CaptionPlacement.DefaultTop(screen.Height)));
         var fit = CaptionPlacement.Fit(window, area);
-        // Moving one axis can also clamp the other in the window hook.
-        if (rect.Left != fit.Left) Left = fit.Left / dpi.DpiScaleX;
-        if (rect.Top != fit.Top) Top = fit.Top / dpi.DpiScaleY;
+        Place(fit.Left / dpi.DpiScaleX, fit.Top / dpi.DpiScaleY, dpi);
     }
 
     // Clamp before Windows applies each drag step or SizeToContent resize, including while locked.
     nint ConstrainWindow(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        const int PositionChanging = 0x0046, DisplayChanged = 0x007E, DpiChangedMessage = 0x02E0;
+        const int PositionChanging = 0x0046, DisplayChangedMessage = 0x007E, DpiChangedMessage = 0x02E0;
         const uint NoSize = 1, NoMove = 2;
-        if (message is DisplayChanged or DpiChangedMessage) Dispatcher.BeginInvoke(() => FitToDisplay());
+        if (!displayChanging && message is (DisplayChangedMessage or DpiChangedMessage))
+        {
+            displayChanging = true;
+            Dispatcher.BeginInvoke(() =>
+            {
+                displayChanging = false;
+                if (Handle == 0 || dragScreen != null) return;
+                FitToDisplay();
+                DisplayChanged?.Invoke();
+            });
+        }
         if (message != PositionChanging) return 0;
         var pos = Marshal.PtrToStructure<WindowPos>(lParam);
         bool moving = (pos.Flags & NoMove) == 0, sizing = (pos.Flags & NoSize) == 0;
@@ -467,12 +508,14 @@ public sealed class Overlay : Window
         var next = rect.Bounds;
         if (moving) next.Location = new(pos.X, pos.Y);
         if (sizing) next.Size = new(pos.Width, pos.Height);
-        var screen = !moving ? Screen.FromHandle(hwnd) : dragging
-            ? Screen.FromPoint(System.Windows.Forms.Cursor.Position) : Screen.FromRectangle(next);
         var dpi = VisualTreeHelper.GetDpi(this);
         var target = next;
+        // Only a drag, a display change or our own layout may reposition the HWND.
+        if (moving && dragScreen == null && !positioning && !displayChanging)
+            target.Location = rect.Bounds.Location;
+        var screen = moving ? dragScreen?.Invoke() ?? Screen.FromRectangle(target) : Screen.FromHandle(hwnd);
         // Move and resize together so the old top is never shown with the new height.
-        if (sizing && !dragging && layoutAnchor is double anchor)
+        if (sizing && dragScreen == null && layoutAnchor is double anchor)
             target.Y = (int)Math.Round((anchor - (Board.Above?.DesiredSize.Height ?? 0)) * dpi.DpiScaleY);
         var fit = CaptionPlacement.Fit(target, CaptionPlacement.Area(screen.Bounds, dpi.DpiScaleX));
         if (fit == next) return 0;
@@ -485,21 +528,31 @@ public sealed class Overlay : Window
 
     internal void Render(Caption[] rows, double fontSize, bool history, bool resetPosition = false)
     {
-        double anchor = NormalTop;
         if (resetPosition)
         {
             Board.Render([], fontSize, hideReply: true);
             UpdateLayout();
             FitToDisplay(useDefault: true);
-            anchor = Top;
+            CaptionPosition = new(Left, Top);
         }
         var dpi = VisualTreeHelper.GetDpi(this);
-        var area = CaptionPlacement.Area(Screen.FromHandle(Handle).Bounds, dpi.DpiScaleX);
+        var screen = Screen.FromHandle(Handle).Bounds;
+        var area = CaptionPlacement.Area(screen, dpi.DpiScaleX);
+        // DragMove pumps messages. Follow the cursor when a caption arrives mid-drag.
+        Point anchor = dragScreen == null ? CaptionPosition :
+            new(Left, Top + (Board.Above?.ActualHeight ?? 0));
+        double leftEdge = area.Left / dpi.DpiScaleX;
+        double rightEdge = area.Right / dpi.DpiScaleX;
         double topEdge = area.Top / dpi.DpiScaleY;
         double bottomEdge = area.Bottom / dpi.DpiScaleY;
+        if (anchor.X >= rightEdge || anchor.X + Width <= leftEdge ||
+            anchor.Y >= bottomEdge || anchor.Y + CaptionBoard.WaitingHeight <= topEdge)
+            anchor = new(leftEdge, (screen.Top + CaptionPlacement.DefaultTop(screen.Height)) / dpi.DpiScaleY);
+        double left = Math.Clamp(anchor.X, leftEdge, Math.Max(leftEdge, rightEdge - Width));
         // Reserve a readable viewport only when the saved line is flush with an edge.
         bool hasUpper = history ? rows.Length > Timeline.DefaultCapacity : Board.ReserveReply || Board.HasReplyLine;
-        double position = Math.Clamp(anchor, topEdge + (hasUpper ? 48 : 0), bottomEdge - 128);
+        double upperLimit = Math.Max(topEdge, bottomEdge - CaptionBoard.WaitingHeight);
+        double position = Math.Clamp(anchor.Y, Math.Min(topEdge + (hasUpper ? 48 : 0), upperLimit), upperLimit);
         double above = position - topEdge;
         // Leave room to drag the unlocked window upwards. When locked, make all
         // available space usable without moving the HWND as a reply arrives.
@@ -510,8 +563,7 @@ public sealed class Overlay : Window
         finally { layoutAnchor = null; }
         // Equal-height replacements may not generate a native resize.
         double targetTop = position - (Board.Above?.ActualHeight ?? 0);
-        if (Math.Abs(Top - targetTop) * dpi.DpiScaleY > 0.5) Top = targetTop;
-        expansion = anchor - Top;
+        Place(left, targetTop, dpi);
         scrollStarted = Environment.TickCount64;
         RefreshScrolling();
     }

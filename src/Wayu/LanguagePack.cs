@@ -8,7 +8,7 @@ namespace Wayu;
 // The executable pins its author's public key. Only data is carried by an update.
 // A session owns one snapshot even when Wayu.lang changes underneath it.
 internal sealed record LanguageData(int Schema, int Revision, int Feishu, string[] Contexts,
-    string[] Prompts, string[][] Rows);
+    string[] Prompts, string[][] Rows, Dictionary<string, int>[]? Vocabularies = null);
 
 internal readonly record struct LanguageSnapshot(LanguagePack Pack, string State)
 {
@@ -40,21 +40,27 @@ internal sealed class LanguagePack
             throw new InvalidDataException();
 
         Data = data;
-        // Keep the whole nc entry in the dictionaries only, including its translations.
-        var speechRows = data.Rows.Where(row => TermBook.Normalize(row[3]) != "nc").ToArray();
-        Chinese = Words(1);
-        HongKongVoice = Words(3, 1);
-        JapanVoice = Words(5, 3);
+        // Signed lists follow the same order as Contexts. Legacy packs and source
+        // builds derive neutral hints from the glossary without per-term overrides.
+        if (data.Vocabularies is { } lists && (lists.Length != 3 || lists.Any(list =>
+            list == null || list.Values.Any(weight => weight <= 0)))) throw new InvalidDataException();
+        HongKongVoice = Words(0, 3, 1);
+        JapanVoice = Words(1, 5, 3);
+        Chinese = Words(2, 1);
         HongKong = new(data.Rows, false);
         Japan = new(data.Rows, true);
 
-        string[] Words(params int[] columns)
+        string[] Words(int index, params int[] columns)
         {
-            var words = columns.SelectMany(c => speechRows.SelectMany(row => TermBook.Names(row, c)))
-                .DistinctBy(TermBook.Normalize).ToArray();
+            var words = data.Vocabularies?[index].Keys.ToArray() ??
+                columns.SelectMany(c => data.Rows.SelectMany(row => TermBook.Names(row, c)))
+                    .DistinctBy(TermBook.Normalize).ToArray();
             // These limits belong to the Qwen Audio vocabulary API, not the source dictionary.
-            if (words.Length is 0 or > MaxSpeechWords || words.Any(w => w.All(char.IsAscii)
-                    ? w.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 7 : w.EnumerateRunes().Count() > 15))
+            if (words.Length is 0 or > MaxSpeechWords ||
+                words.Any(w => string.IsNullOrWhiteSpace(w) || w.Any(char.IsControl) ||
+                    (w.All(char.IsAscii) ? w.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 7
+                                         : w.EnumerateRunes().Count() > 15)) ||
+                words.DistinctBy(TermBook.Normalize).Count() != words.Length)
                 throw new InvalidDataException();
             return words;
         }

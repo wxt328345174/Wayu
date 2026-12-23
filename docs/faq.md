@@ -4,11 +4,11 @@
 
 ## 下载哪个文件？
 
-在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)找到 **Assets**。第一次用选 `Wayu-0.6.6-Setup.exe`，装好后从开始菜单打开「瓦语」。用 ZIP 时，选 `Wayu-0.6.6-win-x64.zip` 并完整解压。**Source code** 里没有可直接运行的程序。
+在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)找到 **Assets**。第一次用选 `Wayu-0.6.7-Setup.exe`，装好后从开始菜单打开「瓦语」。用 ZIP 时，选 `Wayu-0.6.7-win-x64.zip` 并完整解压。**Source code** 里没有可直接运行的程序。
 
 ## 无法启动，或提示模型加载失败
 
-- 旧安装程序提示运行库下载超时（12002）时，换用 [0.6.6 安装版](start.md#下载和打开)。两项运行库已随包提供，安装时无需联网下载，已有符合要求的组件会跳过。
+- 旧安装程序提示运行库下载超时（12002）时，换用 [0.6.7 安装版](start.md#下载和打开)。两项运行库已随包提供，安装时无需联网下载，已有符合要求的组件会跳过。
 - 如果仍无法安装运行库，请检查磁盘空间并[核对文件校验值](#怎么核对下载的文件)。重启后仍不成功时，可用 [ZIP 里的运行库](start.md#用-zip-解压运行)手动安装或修复。
 - 使用 ZIP 时，请重新完整解压到空文件夹。不要只复制 `Wayu.exe`，也不要直接在压缩包里运行。
 - 打开后还是旧版本，请右击托盘图标，选「退出瓦语」，然后从新安装的位置打开。点 × 只会隐藏窗口。
@@ -121,8 +121,8 @@
 在下载文件夹中打开 PowerShell，运行对应的命令，把输出的 **Hash** 和发布页上同名文件的 SHA-256 逐位对照。两者不同请勿运行。
 
 ```powershell
-Get-FileHash -LiteralPath .\Wayu-0.6.6-Setup.exe
-Get-FileHash -LiteralPath .\Wayu-0.6.6-win-x64.zip
+Get-FileHash -LiteralPath .\Wayu-0.6.7-Setup.exe
+Get-FileHash -LiteralPath .\Wayu-0.6.7-win-x64.zip
 ```
 
 ## 怎么卸载

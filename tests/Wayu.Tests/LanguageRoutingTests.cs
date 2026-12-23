@@ -96,8 +96,8 @@ public class LanguageRoutingTests
     }
 
     [Theory]
-    [InlineData(false, "保安在A大拿大狙", "Cypher|A main|Operator")]
-    [InlineData(false, "我的枪在地上", "my bad")]
+    [InlineData(false, "杰特在A大拿狙", "Jett|A main|OP")]
+    [InlineData(false, "我的枪在地上", "mb")]
     [InlineData(true, "奶妈在B大", "セージ|Bメイン")]
     [InlineData(true, "别拆包", "解除")]
     public void DictationExamplesKeepTheOriginalAndOfferOnlyLiteralCandidates(bool japan, string text, string terms)
