@@ -20,6 +20,8 @@ public sealed record Options
     public const int DefaultLockKey = 0x71; // F2
     public bool AutoCheckUpdates { get; set; } = true;
     public bool SupportCollapsed { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LightTheme { get; set; }
     public DateTimeOffset? LastUpdateCheck { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? LastLanguageUpdateCheck { get; set; }

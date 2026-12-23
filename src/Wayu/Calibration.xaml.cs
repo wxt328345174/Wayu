@@ -69,6 +69,7 @@ public partial class Calibration : Window
         Selection = options.SizeMatches(width, height) && options.Chat is { } box && Valid(box)
             ? box : Options.ChatPreset(width, height);
         InitializeComponent();
+        WorkspaceTheme.Apply(this, options.LightTheme);
         Activated += (_, _) => activated = true;
         Deactivated += (_, _) => Dispatcher.BeginInvoke(() =>
         {

@@ -343,6 +343,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                         Assert.Same(window.LockToggle.Parent, reset.Parent);
                         Assert.True(window.LockToggle.TranslatePoint(new Point(window.LockToggle.ActualWidth, 0), reset).X < 0);
                         Assert.Contains("F3", Assert.IsType<string>(window.StartButton.ToolTip));
+                        Assert.Equal("F3", AutomationProperties.GetHelpText(window.StartButton));
                         Assert.True(window.HomeTranslationModel.ActualWidth > 50);
                         Assert.True(window.HomeVoiceModel.ActualWidth > 50);
                         Assert.InRange(window.Preview.ActualWidth, 404.5, 405.5);
@@ -354,9 +355,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                         var preview = window.PreviewColumn.TranslatePoint(new Point(), window.Home);
                         if (width >= 906)
                         {
-                            var right = window.PreviewColumn.TranslatePoint(new Point(window.PreviewColumn.ActualWidth, 0), window.Home);
-                            var sources = window.SourceCard.TranslatePoint(new Point(), window.Home);
-                            Assert.True(sources.X >= right.X - 1);
+                            var right = window.SourceCard.TranslatePoint(new Point(window.SourceCard.ActualWidth, 0), window.Home);
+                            Assert.True(preview.X >= right.X - 1);
                             Assert.Equal(1, window.Sources.Columns);
                         }
                         else
@@ -364,6 +364,9 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                             var bottom = window.SourceCard.TranslatePoint(new Point(0, window.SourceCard.ActualHeight), window.Home);
                             Assert.True(preview.Y >= bottom.Y - 1);
                             Assert.Equal(3, window.Sources.Columns);
+                            var backdrop = window.PreviewBackdrop;
+                            Assert.Equal(window.PreviewArea.ActualWidth + backdrop.Padding.Left + backdrop.Padding.Right,
+                                backdrop.ActualWidth, 1);
                             window.Scroller.ScrollToVerticalOffset(Math.Max(0, preview.Y - 6));
                             RenderPanel(root, width, height, "NavHomePreview");
                             Assert.True(window.Preview.TranslatePoint(new Point(0, window.Preview.ActualHeight), window.SessionBar).Y < 0);
@@ -596,7 +599,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             var root = (FrameworkElement)window.Content;
             VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
             var pages = new[] { window.NavHome, window.NavSettings, window.NavModels, window.NavLogs };
-            FrameworkElement[] anchors = [.. pages, window.SupportButton, window.VersionLabel, window.UpdateButton, window.StartButton];
+            FrameworkElement[] anchors = [.. pages, window.ThemePicker, window.SupportButton, window.VersionLabel, window.UpdateButton, window.StartButton];
             Assert.Same(window.WorkspaceHeader.Parent, window.SessionBar.Parent);
             Assert.True(window.WorkspaceHeader.IsAncestorOf(window.PageTabs));
             Assert.True(window.SessionBar.IsAncestorOf(window.StartButton));
@@ -610,6 +613,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                     if (scale == 1.25) RenderPanel(root, width, height, $"Dpi120-{page.Name}", scale);
                     else { root.Measure(new Size(width, height)); root.Arrange(new Rect(0, 0, width, height)); root.UpdateLayout(); }
                     Assert.Equal(scale, VisualTreeHelper.GetDpi(window.NavHome).DpiScaleX);
+                    Assert.True(window.NavLogs.TranslatePoint(new Point(0, window.NavLogs.ActualHeight), window.ThemePicker).Y <= 0);
+                    Assert.True(window.ThemePicker.TranslatePoint(new Point(0, window.ThemePicker.ActualHeight), window.SupportButton).Y < 0);
                     Assert.All(pages, nav =>
                     {
                         Assert.True(nav.Focusable && nav.IsTabStop);
@@ -621,7 +626,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                         Assert.True(reference[i] == bounds[i],
                             $"{scale}x {width} {page.Name} {anchors[i].Name}: {reference[i]} -> {bounds[i]}");
                     for (int i = 1; i < pages.Length; i++)
-                        Assert.True(bounds[i - 1].Right <= bounds[i].Left + 0.5);
+                        Assert.True(bounds[i - 1].Bottom <= bounds[i].Top + 0.5);
                 }
             }
             window.Close();
@@ -1731,6 +1736,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         void Bind(int key) => window.PauseButton.SelectedItem = PauseShortcut.Choices.Single(k => k.Code == key);
         Bind(0);
         Assert.Equal(0, registered);
+        Assert.Empty(AutomationProperties.GetHelpText(window.StartButton));
         Assert.Equal("切换窗口后仍会采集\n选区内英语占一半或以上的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
         Assert.False(Send(stale));
         Assert.Equal(0, settings.PauseKey);
@@ -1747,6 +1753,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Bind(0x78);
         Assert.Contains("占用", window.PauseHint.Text);
         Assert.Equal(Visibility.Visible, window.PauseWarning.Visibility);
+        Assert.Empty(AutomationProperties.GetHelpText(window.StartButton));
         Assert.Equal("切换窗口后仍会采集\n选区内英语占一半或以上的聊天和有效语音可能上传并计费", window.StartButton.ToolTip);
         window.PauseWarning.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         window.UpdateLayout();
@@ -1758,6 +1765,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         Assert.Equal(Visibility.Collapsed, window.PauseHint.Visibility);
         Assert.InRange(window.PauseButton.ActualWidth, 112, 150);
         Assert.Contains("Ctrl+Shift+W", Assert.IsType<string>(window.StartButton.ToolTip));
+        Assert.Equal("Ctrl+Shift+W", AutomationProperties.GetHelpText(window.StartButton));
         Assert.Equal(0x4006, modifiers);
         Bind(0x77);
         Assert.Equal(0x77, registered);
@@ -2899,6 +2907,137 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         finally { win.Close(); }
     }, 35);
 
+    static void ChooseTheme(RadioButton choice)
+    {
+        choice.IsChecked = true;
+        ClickUi(choice);
+    }
+
+    [Fact]
+    public Task PaletteChangesRepaintTheExistingNativeFrame() => ui.RunAsync(_ =>
+    {
+        if (SystemParameters.HighContrast) return;
+        // Exercise a real non-client frame without showing the application or adding a tray icon.
+        var frame = new Window
+        {
+            Width = 320, Height = 160, Left = SystemParameters.VirtualScreenLeft - 500,
+            Top = SystemParameters.VirtualScreenTop - 320, ShowActivated = false, ShowInTaskbar = false
+        };
+        int paints = 0;
+        nint Observe(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+        {
+            const int NonClientPaint = 0x0085;
+            if (message == NonClientPaint) paints++;
+            return 0;
+        }
+        try
+        {
+            frame.Show();
+            var source = Assert.IsType<HwndSource>(PresentationSource.FromVisual(frame));
+            source.AddHook(Observe);
+            try
+            {
+                foreach (bool light in new[] { true, false, true, false })
+                {
+                    int before = paints;
+                    WorkspaceTheme.Apply(frame, light);
+                    Assert.True(paints > before, "Non-client paint was deferred");
+                    Assert.Equal(light ? 0xF8F4EF : 0x221710, WorkspaceTheme.ColorRef(frame, "Paper"));
+                    Assert.Equal(light ? 0x3E2914 : 0xFFF6F0, WorkspaceTheme.ColorRef(frame, "Ink"));
+                    Assert.Same(source, PresentationSource.FromVisual(frame));
+                }
+            }
+            finally { source.RemoveHook(Observe); }
+        }
+        finally { frame.Close(); }
+    }, 15);
+
+    [Fact]
+    public Task ThemeSelectionSurvivesRestartAndFailedSavesWithoutChangingCaptions() => ui.RunAsync(app =>
+    {
+        var folder = Directory.CreateTempSubdirectory("WayuTheme-");
+        var profile = new ProfileStore(folder.FullName, Path.Combine(folder.FullName, "backups"));
+        var settings = profile.Open();
+        Assert.False(settings.LightTheme);
+        Assert.False(Options.Decode("{}").LightTheme);
+        var support = new SupportFiles("empty", _ => { });
+        bool reject = false;
+        void Save(Options value)
+        {
+            if (reject) throw new IOException();
+            profile.Save(value);
+        }
+        var window = new MainWindow(settings, Save, new MemoryVault(), () => [], supportFiles: support);
+        void CheckBackdrop(bool light)
+        {
+            var content = (FrameworkElement)window.Content;
+            content.Measure(new Size(1040, 695));
+            content.Arrange(new Rect(0, 0, 1040, 695));
+            content.UpdateLayout();
+            var backdrop = Assert.IsType<SolidColorBrush>(window.PreviewBackdrop.Background);
+            Assert.Same(window.FindResource("PreviewScenery"), backdrop);
+            var darkBackdrop = Assert.IsType<SolidColorBrush>(app.FindResource("PreviewScenery"));
+            Assert.Equal(light, backdrop.Color != darkBackdrop.Color);
+        }
+        try
+        {
+            var root = (FrameworkElement)window.Content;
+            RenderPanel(root, 1040, 695, "ThemeBefore");
+            CheckBackdrop(false);
+            var dark = window.Background;
+            var caption = window.Preview.Background;
+            var sample = window.Preview.Reply;
+            var appPaper = app.FindResource("Paper");
+            Assert.True(window.DarkMode.IsChecked);
+            ChooseTheme(window.LightMode);
+            CheckBackdrop(true);
+            Assert.True(settings.LightTheme);
+            Assert.True(window.LightMode.IsChecked);
+            Assert.NotSame(dark, window.Background);
+            Assert.Same(window.FindResource("Paper"), window.Background);
+            Assert.Same(window.FindResource("Surface"), window.SourceCard.Background);
+            Assert.Same(caption, window.Preview.Background);
+            Assert.Same(sample, window.Preview.Reply);
+            var saved = profile.Open();
+            Assert.True(saved.LightTheme);
+            window.Close();
+            window = new MainWindow(saved, Save, new MemoryVault(), () => [], supportFiles: support);
+            Assert.True(window.LightMode.IsChecked);
+            Assert.Same(appPaper, app.FindResource("Paper"));
+            Assert.NotSame(appPaper, window.Background);
+            CheckBackdrop(true);
+            reject = true;
+            ChooseTheme(window.DarkMode);
+            Assert.True(saved.LightTheme);
+            Assert.True(window.LightMode.IsChecked);
+            CheckBackdrop(true);
+            Assert.Contains("无法保存", window.Feedback.Text);
+            reject = false;
+            ChooseTheme(window.DarkMode);
+            Assert.False(profile.Open().LightTheme);
+            Assert.True(window.DarkMode.IsChecked);
+            CheckBackdrop(false);
+            Assert.Same(dark, window.Background);
+            Assert.Same(appPaper, app.FindResource("Paper"));
+        }
+        finally
+        {
+            reject = false;
+            if (window.LightMode.IsChecked == true) ChooseTheme(window.DarkMode);
+            window.Close();
+            folder.Delete(true);
+        }
+    }, 20);
+
+    static void AssertSeparated(FrameworkElement first, FrameworkElement second)
+    {
+        Assert.True(first.ActualWidth > 0 && second.ActualWidth > 0);
+        Point p = first.TranslatePoint(new Point(), second);
+        Assert.True(p.X + first.ActualWidth <= 0 || p.X >= second.ActualWidth ||
+                    p.Y + first.ActualHeight <= 0 || p.Y >= second.ActualHeight,
+            $"{first.Name} overlaps {second.Name} at {p}");
+    }
+
     [Fact]
     public Task ChineseFilterTogglesStaySeparateAcrossModeChangesAndLiveSessions() => ui.RunAsync(_ =>
     {
@@ -2939,8 +3078,9 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                     Assert.True(toggle.IsChecked);
                     Assert.StartsWith(Assert.IsType<string>(master.Content), AutomationProperties.GetName(toggle));
                     var slider = (Border)master.Template.FindName("Toggle", master);
-                    Assert.True(toggle.TranslatePoint(new Point(), master).X >= 56, $"Label overlaps filter at {width}");
-                    Assert.True(toggle.TranslatePoint(new Point(toggle.ActualWidth, 0), slider).X < 0);
+                    var label = master == win.ChatToggle ? win.ChatToggleTitle : win.TeamVoiceToggleTitle;
+                    AssertSeparated(label, toggle);
+                    AssertSeparated(toggle, slider);
                 }
             }
             Set(win.ChatFilterToggle, false);
@@ -3023,8 +3163,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 ClickUi(win.NavHome);
                 RenderPanel(root, width, height, "DirectSendHome");
                 var master = (Border)win.DictationToggle.Template.FindName("Toggle", win.DictationToggle);
-                Assert.True(win.DirectSendToggle.TranslatePoint(new Point(), win.DictationToggle).X >= 44);
-                Assert.True(win.DirectSendToggle.TranslatePoint(new Point(win.DirectSendToggle.ActualWidth, 0), master).X < 0);
+                AssertSeparated(win.DictationToggleTitle, win.DirectSendToggle);
+                AssertSeparated(win.DirectSendToggle, master);
                 ClickUi(win.NavSettings);
                 RenderPanel(root, width, height, "DirectSendSettings");
                 Assert.True(win.DirectSendButton.TranslatePoint(new Point(0, win.DirectSendButton.ActualHeight), win.Scroller).Y
@@ -3106,9 +3246,19 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             Assert.Equal("暂停翻译", win.StartButton.Content);
             var overlay = Assert.Single(app.Windows.OfType<Overlay>());
             overlay.Opacity = 0;
+            Assert.Null(win.Preview.Reply);
+            Assert.Null(overlay.Board.Reply);
             WaitFor(() => Volatile.Read(ref active) != null);
             var session = active!;
             Assert.NotNull(session.ReplySender);
+            var background = overlay.Board.Background;
+            ChooseTheme(win.LightMode);
+            Assert.Same(win.FindResource("SuccessInk"), win.Light.Fill);
+            Assert.Same(background, overlay.Board.Background);
+            ChooseTheme(win.DarkMode);
+            Assert.Same(overlay, Assert.Single(app.Windows.OfType<Overlay>()));
+            Assert.Same(session, Volatile.Read(ref active));
+            Assert.Null(win.Preview.Reply);
             Assert.Equal(initial, session.DirectSendEnabled);
             Assert.True(win.DirectSendToggle.IsEnabled);
             Assert.Contains("暂停后恢复", Assert.IsType<string>(win.DirectSendToggle.ToolTip));
@@ -3123,6 +3273,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 win.DirectSendToggle.IsChecked = enabled;
                 ClickUi(win.DirectSendToggle);
                 Assert.Equal(enabled, session.DirectSendEnabled);
+                Assert.Equal(enabled != initial ? Visibility.Visible : Visibility.Collapsed, win.TemporarySend.Visibility);
                 Assert.Equal(enabled, win.DirectionHint.Text.Contains("当前窗口"));
                 Assert.Equal(enabled && !shared, win.HistoryHint.Text.Contains("冲突"));
                 Assert.Same(overlay, Assert.Single(app.Windows.OfType<Overlay>()));
@@ -3134,6 +3285,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             Assert.Equal(!initial, active!.DirectSendEnabled);
             Assert.Equal(!initial, win.DirectSendToggle.IsChecked);
             StopSession(win);
+            Assert.NotNull(win.Preview.ReplyLine);
+            Assert.Equal(Visibility.Collapsed, win.TemporarySend.Visibility);
             Assert.Equal(initial, win.DirectSendToggle.IsChecked);
             Assert.Equal(initial, win.DirectionHint.Text.Contains("当前窗口"));
             Assert.Empty(win.HistoryHint.Text);
@@ -3183,7 +3336,9 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             foreach (int width in new[] { 778, 1040 })
             {
                 RenderPanel(root, width, 695, "JapanHome");
-                Assert.True(win.NavLogs.TranslatePoint(new Point(win.NavLogs.ActualWidth, 0), root).X <= win.SupportButton.TranslatePoint(new Point(),root).X);
+                Assert.Equal(Visibility.Visible, win.ChatToggleDetail.Visibility);
+                Assert.Equal("日服暂未开放", win.ChatToggleDetail.Text);
+                Assert.True(win.NavLogs.TranslatePoint(new Point(0, win.NavLogs.ActualHeight), win.SupportButton).Y <= 0);
             }
             Click(win.NavSettings);
             Assert.Equal("中译日快捷键", AutomationProperties.GetName(win.DictationButton));
@@ -3257,7 +3412,7 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                     var dpiRoot = (FrameworkElement)dpiWin.Content;
                     VisualTreeHelper.SetRootDpi(dpiRoot, new DpiScale(scale, scale));
                     var pages = new[] { dpiWin.NavHome, dpiWin.NavSettings, dpiWin.NavModels, dpiWin.NavLogs };
-                    FrameworkElement[] anchors = [.. pages, dpiWin.SupportButton, dpiWin.VersionLabel, dpiWin.UpdateButton, dpiWin.StartButton];
+                    FrameworkElement[] anchors = [.. pages, dpiWin.ThemePicker, dpiWin.SupportButton, dpiWin.VersionLabel, dpiWin.UpdateButton, dpiWin.StartButton];
                     foreach (var (w, h) in new[] { (778, 535), (906, 673), (1040, 695) })
                     {
                         Rect[]? reference = null;
@@ -3266,6 +3421,20 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                             page.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
                             if (scale == 1.25) RenderPanel(dpiRoot, w, h, $"Dpi120-{page.Name}", scale);
                             else { dpiRoot.Measure(new Size(w, h)); dpiRoot.Arrange(new Rect(0, 0, w, h)); dpiRoot.UpdateLayout(); }
+                            if (page == dpiWin.NavHome)
+                            {
+                                if (w >= 906)
+                                {
+                                    var stats = dpiWin.Statistics;
+                                    Assert.True(stats.TranslatePoint(new Point(0, stats.ActualHeight), dpiWin.Scroller).Y <= dpiWin.Scroller.ViewportHeight,
+                                        $"Statistics cut off at {w} × {h}, {scale}x");
+                                }
+                                else
+                                {
+                                    Assert.True(dpiWin.HomeTranslationModel.TranslatePoint(
+                                        new Point(dpiWin.HomeTranslationModel.ActualWidth, 0), dpiWin.HomeVoiceModel).X < -12);
+                                }
+                            }
                             var bounds = anchors.Select(el => new Rect(el.TranslatePoint(new Point(), dpiRoot), el.RenderSize)).ToArray();
                             reference ??= bounds;
                             for (int i = 0; i < bounds.Length; i++)
@@ -3289,6 +3458,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 };
                 var root = (FrameworkElement)window.Content;
 
+                VisualTreeHelper.SetRootDpi(root, new DpiScale(1, 1));
+
                 // 写入合成多级别日志
                 writer.NewSession().Warn("message.dropped", "msg=1 source=Chat scan=1 reason=queue_full");
                 var log = writer.NewSession();
@@ -3299,23 +3470,42 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 log.Error("message.failed", new HubException("rate limit", 429), "msg=10 source=Chat scan=5 stage=translation totalMs=123");
                 window.Logs.Refresh();
 
-                foreach (var (w, h) in new[] { (1040, 695), (906, 673), (778, 535) })
+                foreach (bool light in new[] { true, false })
                 {
-                    foreach (var page in new[] { window.NavHome, window.NavSettings, window.NavModels, window.NavLogs })
+                    ChooseTheme(light ? window.LightMode : window.DarkMode);
+                    string prefix = light ? "Light-" : "";
+                    foreach (var (w, h) in new[] { (1040, 695), (906, 673), (778, 535) })
                     {
-                        page.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
-                        RenderPanel(root, w, h, page.Name);
+                        foreach (var page in new[] { window.NavHome, window.NavSettings, window.NavModels, window.NavLogs })
+                        {
+                            ClickUi(page);
+                            RenderPanel(root, w, h, prefix + page.Name);
+                            if (page == window.NavHome && w == 778)
+                            {
+                                var preview = window.PreviewColumn.TranslatePoint(new Point(), window.Home);
+                                window.Scroller.ScrollToVerticalOffset(preview.Y - 6);
+                                RenderPanel(root, w, h, prefix + "NavHomePreview");
+                                window.Scroller.ScrollToTop();
+                            }
+                        }
                     }
+                    ClickUi(window.NavHome);
+                    ClickUi(window.JapanMode);
+                    RenderPanel(root, 1040, 695, prefix + "JapanHome");
+                    ClickUi(window.HongKongMode);
+                    root.UpdateLayout();
+                    Assert.Equal(Visibility.Visible, window.DirectSendToggle.Visibility);
+                    Assert.True(window.DirectSendToggle.ActualWidth > 70);
+                    Assert.True(window.DirectSlot.ActualWidth >= window.DirectSendToggle.ActualWidth);
                 }
 
                 // 主页字幕与运行态模拟（离屏设置控件状态，不启动真实采集或弹出 Overlay）
-                window.NavHome.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
                 window.StartButton.Content = "暂停翻译";
                 window.PreviewTitle.Text = "实时字幕";
                 window.StateText.Text = "翻译中";
-                window.Light.Fill = (Brush)window.FindResource("SuccessInk");
-                window.StatePill.Background = (Brush)window.FindResource("SuccessBg");
-                window.StateText.Foreground = (Brush)window.FindResource("SuccessInk");
+                window.Light.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "SuccessInk");
+                window.StatePill.SetResourceReference(Border.BackgroundProperty, "SuccessBg");
+                window.StateText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessInk");
                 window.ChatCount.Text = "18";
                 window.VoiceCount.Text = "7";
                 window.ScanCount.Text = "142 次";
@@ -3333,14 +3523,17 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 }, row.Latest)).ToArray();
                 window.Preview.Render(liveSamples, 19);
                 RenderPanel(root, 1040, 695, "HomeLive");
+                ChooseTheme(window.LightMode);
+                RenderPanel(root, 1040, 695, "Light-HomeLive");
+                ChooseTheme(window.DarkMode);
 
                 // 恢复默认状态以便截其他状态
                 window.StartButton.Content = "开始翻译";
                 window.PreviewTitle.Text = "字幕预览 · 示例";
                 window.StateText.Text = "已暂停";
-                window.Light.Fill = new SolidColorBrush(Color.FromRgb(0x7A, 0x89, 0x97));
-                window.StatePill.Background = new SolidColorBrush(Color.FromRgb(0xEE, 0xF2, 0xF6));
-                window.StateText.Foreground = new SolidColorBrush(Color.FromRgb(0x4A, 0x59, 0x66));
+                window.Light.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Muted");
+                window.StatePill.SetResourceReference(Border.BackgroundProperty, "SurfacePressed");
+                window.StateText.SetResourceReference(TextBlock.ForegroundProperty, "InkSecondary");
                 window.Timings.Visibility = Visibility.Collapsed;
                 window.OpacitySlider.Value = 15;
                 window.FontSlider.Value = 18;
@@ -3409,19 +3602,30 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
                 supportRoot.Measure(new Size(728, double.PositiveInfinity));
                 int supportH = (int)Math.Ceiling(supportRoot.DesiredSize.Height);
                 RenderPanel(supportRoot, 728, supportH, "SupportOverview");
+                var originalPaper = supportDlg.Background;
+                WorkspaceTheme.Apply(supportDlg, true);
+                RenderPanel(supportRoot, 728, supportH, "Light-SupportOverview");
+                Assert.NotSame(originalPaper, supportDlg.Background);
+                WorkspaceTheme.Apply(supportDlg, false);
+                Assert.Same(originalPaper, supportDlg.Background);
                 supportDlg.WeChat.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 supportRoot.Measure(new Size(728, double.PositiveInfinity));
                 RenderPanel(supportRoot, 728, (int)Math.Ceiling(supportRoot.DesiredSize.Height), "SupportZoom");
                 supportDlg.Close();
 
                 // 屏幕框选工具条（离屏渲染，不调用 ShowAt()）
-                var calib = new Calibration(1280, 720, new());
-                var calibRoot = (Grid)calib.Content;
                 using var sampleScreen = ChatFixture.Screen();
-                calibRoot.Background = new ImageBrush(BitmapSource.Create(sampleScreen.Width, sampleScreen.Height, 96, 96, PixelFormats.Bgr32,
+                var backdrop = new ImageBrush(BitmapSource.Create(sampleScreen.Width, sampleScreen.Height, 96, 96, PixelFormats.Bgr32,
                     null, sampleScreen.GetPixels(), sampleScreen.ByteCount, sampleScreen.RowBytes));
-                RenderPanel(calibRoot, 1024, 576, "ChatSelection");
-                calib.Close();
+                foreach (bool light in new[] { false, true })
+                {
+                    var calib = new Calibration(1280, 720, new() { LightTheme = light });
+                    var calibRoot = (Grid)calib.Content;
+                    calibRoot.Background = backdrop;
+                    RenderPanel(calibRoot, 1024, 576, light ? "Light-ChatSelection" : "ChatSelection");
+                    Assert.Equal(light, calib.Guide.Foreground != application.FindResource("InkSecondary"));
+                    calib.Close();
+                }
 
                 window.Close();
             }

@@ -2,59 +2,51 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="赞赏与交流" Icon="/Wayu;component/Assets/Wayu.ico" WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False" SizeToContent="Height" ResizeMode="NoResize" Width="744"
-        Background="{StaticResource Paper}" FontFamily="Microsoft YaHei UI" FontSize="13.5" UseLayoutRounding="True">
-    <Grid>
-        <Grid Name="Cards" Margin="18">
+        Background="{DynamicResource Paper}" FontFamily="Microsoft YaHei UI" FontSize="14" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+    <Grid Background="{DynamicResource Paper}">
+        <Grid Name="Cards" Margin="16">
             <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <Border Style="{StaticResource Card}" CornerRadius="10" Padding="14,16">
+            <Border Style="{StaticResource Card}" Padding="16">
                 <StackPanel>
-                    <DockPanel Margin="4,0,0,14">
-                        <Border Style="{StaticResource IconBadge}" Width="26" Height="26" Margin="0,0,8,0">
-                            <TextBlock Text="&#xEB51;" FontFamily="{StaticResource Symbols}" FontSize="13" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
-                        </Border>
+                    <DockPanel MinHeight="32" Margin="0,0,0,16">
+                        <TextBlock Text="&#xEB51;" Style="{StaticResource Symbol}" FontSize="18"/>
                         <TextBlock Style="{StaticResource Label}" Text="自愿赞赏"/>
                     </DockPanel>
                     <UniformGrid Columns="2">
                         <StackPanel>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,8">
-                                <Ellipse Width="7" Height="7" Fill="#14704F" Margin="0,0,6,0"/>
-                                <TextBlock Text="微信" FontWeight="SemiBold" Foreground="#14704F"/>
-                            </StackPanel>
+                            <TextBlock Text="微信" FontWeight="SemiBold" Foreground="{DynamicResource SuccessInk}"
+                                       HorizontalAlignment="Center" Margin="0,0,0,8"/>
                             <Button Name="WeChat" Style="{StaticResource SupportCode}" AutomationProperties.Name="微信赞赏码" Click="Enlarge"/>
                         </StackPanel>
                         <StackPanel>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,8">
-                                <Ellipse Width="7" Height="7" Fill="#275D96" Margin="0,0,6,0"/>
-                                <TextBlock Text="支付宝" FontWeight="SemiBold" Foreground="#275D96"/>
-                            </StackPanel>
+                            <TextBlock Text="支付宝" FontWeight="SemiBold" Foreground="{DynamicResource DebugInk}"
+                                       HorizontalAlignment="Center" Margin="0,0,0,8"/>
                             <Button Name="Alipay" Style="{StaticResource SupportCode}" AutomationProperties.Name="支付宝赞赏码" Click="Enlarge"/>
                         </StackPanel>
                     </UniformGrid>
-                    <Border Background="{StaticResource SurfaceSubtle}" CornerRadius="6" Padding="10,6" HorizontalAlignment="Center" Margin="0,12,0,0">
-                        <TextBlock Name="Thanks" Style="{StaticResource Note}" Text="感谢你的支持！" HorizontalAlignment="Center"/>
-                    </Border>
+                    <TextBlock Name="Thanks" Style="{StaticResource Note}" Text="感谢你的支持！"
+                               HorizontalAlignment="Center" Margin="0,20,0,0"/>
                 </StackPanel>
             </Border>
-            <Border Grid.Column="2" Style="{StaticResource Card}" CornerRadius="10" Padding="14,16">
+            <Border Grid.Column="2" Style="{StaticResource Card}" Padding="16">
                 <StackPanel>
-                    <DockPanel Margin="4,0,0,14">
-                        <Border Style="{StaticResource IconBadge}" Width="26" Height="26" Margin="0,0,8,0">
-                            <TextBlock Text="&#xE8BD;" FontFamily="{StaticResource Symbols}" FontSize="13" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
-                        </Border>
+                    <DockPanel MinHeight="32" Margin="0,0,0,16">
+                        <TextBlock Text="&#xE8BD;" Style="{StaticResource Symbol}" FontSize="18"/>
                         <TextBlock Style="{StaticResource Label}" Text="QQ 交流群"/>
                     </DockPanel>
-                    <TextBlock Name="GroupLabel" Text="群号暂未提供" FontWeight="SemiBold" Foreground="{StaticResource InkSecondary}" HorizontalAlignment="Center" Margin="0,0,0,8"/>
+                    <TextBlock Name="GroupLabel" Text="群号暂未提供" FontWeight="SemiBold" Foreground="{DynamicResource InkSecondary}" HorizontalAlignment="Center" Margin="0,0,0,8"/>
                     <Button Name="QQ" Style="{StaticResource SupportCode}" AutomationProperties.Name="QQ 群二维码" Click="Enlarge"/>
                     <Button Name="CopyGroup" Content="复制群号" IsEnabled="False" Width="188" Margin="0,12,0,0" Click="CopyClick" Tag="&#xE8C8;"/>
                 </StackPanel>
             </Border>
         </Grid>
-        <Grid Name="Zoom" Visibility="Collapsed" Margin="18">
-            <Border Style="{StaticResource Card}" CornerRadius="10" Padding="16">
+        <Grid Name="Zoom" Visibility="Collapsed" Margin="16">
+            <Border Style="{StaticResource Card}" Padding="16">
                 <Grid>
                     <StackPanel VerticalAlignment="Top" HorizontalAlignment="Left">
                         <Button Name="BackButton" Tag="&#xE72B;" Content="返回" Click="Back"/>
-                        <TextBlock Name="ZoomLabel" Margin="0,12,0,0" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
+                        <TextBlock Name="ZoomLabel" Margin="0,12,0,0" FontWeight="SemiBold" Foreground="{DynamicResource Ink}"/>
                     </StackPanel>
                     <Button Name="ZoomCode" Style="{StaticResource SupportCode}" Width="312" Height="312" Click="Back"
                             ToolTip="点击返回" AutomationProperties.Name="返回全部二维码"/>

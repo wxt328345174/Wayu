@@ -47,7 +47,6 @@ public partial class LogPanel : UserControl
         int skipped = writer.TotalSkipped;
         Health.Visibility = writer.Blocked || skipped != 0 ? Visibility.Visible : Visibility.Collapsed;
         Health.Text = writer.Blocked ? $"写入受阻 · 可能缺失 {skipped} 条" : $"本次启动可能缺失 {skipped} 条";
-        Health.Foreground = (System.Windows.Media.Brush)FindResource("ErrorInk");
         if (revision == writer.Revision) return;
         revision = writer.Revision;
         session = writer.LastSession;

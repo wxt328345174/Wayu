@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -25,7 +26,7 @@ public partial class MainWindow : Window
     readonly SupportFiles supportFiles;
     string? sidebarGroup;
     long? lastLatency;
-    Caption[] rows = CaptionBoard.Sample();
+    Caption[] rows = [];
     Overlay? overlay;
     TrayIcon? tray;
     LiveSession? live;
@@ -70,6 +71,8 @@ public partial class MainWindow : Window
         this.languageUpdater = languageUpdater ?? LanguagePackUpdater.Production();
         appLog = log;
         InitializeComponent();
+        WorkspaceTheme.Apply(this, settings.LightTheme);
+        SelectTheme();
         RefreshSupport();
         VersionLabel.Text = $"v{App.DisplayVersion}";
         UpdateSummary.Text = $"当前版本  v{App.DisplayVersion}";
@@ -135,8 +138,27 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        WorkspaceTheme.UpdateTitleBar(this, settings.LightTheme);
         tray = new TrayIcon(RestoreFromTray, StopAsync, ExitAsync);
         Application.Current.SessionEnding += SessionEnding;
+    }
+
+    void SelectTheme()
+    {
+        LightMode.IsChecked = settings.LightTheme;
+        DarkMode.IsChecked = !settings.LightTheme;
+    }
+
+    void SwitchTheme(object sender, RoutedEventArgs e)
+    {
+        bool light = sender == LightMode;
+        if (light != settings.LightTheme && TrySave(settings with { LightTheme = light }))
+        {
+            settings.LightTheme = light;
+            WorkspaceTheme.Apply(this, light);
+            if (support != null) WorkspaceTheme.Apply(support, light);
+        }
+        SelectTheme();
     }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -257,6 +279,8 @@ public partial class MainWindow : Window
             RefreshSupport();
             support = new SupportWindow(supportFiles, sidebarGroup, SidebarWeChat.Content as BitmapSource,
                 SidebarAlipay.Content as BitmapSource) { Owner = this };
+            WorkspaceTheme.Apply(support, settings.LightTheme);
+            support.SourceInitialized += (sender, _) => WorkspaceTheme.UpdateTitleBar((Window)sender!, settings.LightTheme);
             support.Closed += (_, _) => support = null;
             support.Show();
         }
@@ -311,8 +335,9 @@ public partial class MainWindow : Window
         PauseHint.Text = conflict;
         PauseWarning.Content = $"启停键{conflict}";
         RefreshPauseWarning();
-        StartButton.ToolTip = conflict == "" && settings.PauseKey != 0
-            ? $"全局快捷键  ·  {((TalkKey)PauseButton.SelectedItem).Label}\n{Privacy}" : Privacy;
+        string shortcut = conflict == "" && settings.PauseKey != 0 ? ((TalkKey)PauseButton.SelectedItem).Label : "";
+        AutomationProperties.SetHelpText(StartButton, shortcut);
+        StartButton.ToolTip = shortcut.Length > 0 ? $"全局快捷键  ·  {shortcut}\n{Privacy}" : Privacy;
     }
     void RefreshAreaBinding()
     {
@@ -440,18 +465,32 @@ public partial class MainWindow : Window
         }
     }
 
+    void WorkspaceResized(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged) return;
+        bool compact = e.NewSize.Width < 980;
+        WorkspaceHeader.Width = compact ? 88 : 148;
+        BrandName.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     void HomeResized(object sender, SizeChangedEventArgs e)
     {
         if (!e.WidthChanged || e.NewSize.Width <= 0) return;
-        // Reserve room for the scrollbar without shifting between the two modes.
-        bool compact = e.NewSize.Width < 850;
-        Home.ColumnDefinitions[0].Width = compact ? new GridLength(1, GridUnitType.Star) : new GridLength(460);
+        // Reserve 405 DIP for the unscaled caption board plus its padding and the column gap.
+        // Use the scroller width, independent of whether the vertical scrollbar is visible.
+        bool compact = e.NewSize.Width < 780;
+        Home.ColumnDefinitions[1].MinWidth = compact ? 0 : 468;
+        Grid.SetColumnSpan(ControlColumn, compact ? 2 : 1);
+        Sources.Columns = compact ? 3 : 1;
+        Grid.SetColumn(PreviewColumn, compact ? 0 : 1);
         Grid.SetColumnSpan(PreviewColumn, compact ? 2 : 1);
         Grid.SetRow(PreviewColumn, compact ? 1 : 0);
-        Grid.SetColumn(SourceCard, compact ? 0 : 1);
-        Grid.SetColumnSpan(SourceCard, compact ? 2 : 1);
-        SourceCard.Margin = compact ? new Thickness(0, 0, 0, 12) : new Thickness(12, 0, 0, 0);
-        Sources.Columns = compact ? 3 : 1;
+        PreviewColumn.Margin = compact ? new Thickness(0, 12, 0, 0) : new Thickness(12, 0, 0, 0);
+        DockPanel.SetDock(ServiceHeader, compact ? Dock.Right : Dock.Top);
+        ServiceTitle.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        ServiceDetails.Columns = compact ? 2 : 1;
+        TranslationSummary.Margin = compact ? new Thickness(0, 0, 24, 0) : new Thickness(0);
+        ServiceDetails.Margin = compact ? new Thickness(0, 0, 12, 0) : new Thickness(0, 4, 0, 0);
     }
 
     void RefreshLabels()
@@ -471,6 +510,7 @@ public partial class MainWindow : Window
     void RefreshChatArea()
     {
         ChatLabel.Text = settings.Chat is Region c ? $"{c.Width} × {c.Height} 像素" : "主屏左下角 · 自动缩放";
+        ChatToggleDetail.Text = settings.JapanMode ? "日服暂未开放" : settings.Chat == null ? "主屏左下角" : ChatLabel.Text;
         ChatLabel.ToolTip = settings.Chat is Region box
             ? $"屏幕 {settings.ScreenW} × {settings.ScreenH}    左上角 ({box.X}, {box.Y})" : null;
         ResetArea.IsEnabled = settings.Chat != null;
@@ -564,14 +604,13 @@ public partial class MainWindow : Window
         string bg = warn ? "WarningBg" : "SurfaceSubtle";
         string border = warn ? "WarningBorder" : "Line";
         string ink = warn ? "WarningInk" : "Muted";
-        TeamListenCard.Background = (Brush)FindResource(bg);
-        TeamListenCard.BorderBrush = (Brush)FindResource(border);
-        TeamListenBadge.Background = (Brush)FindResource("Surface");
-        TeamListenBadge.BorderBrush = (Brush)FindResource(border);
-        TeamListenBadgeText.Foreground = (Brush)FindResource(ink);
+        TeamListenCard.SetResourceReference(Border.BackgroundProperty, bg);
+        TeamListenCard.SetResourceReference(Border.BorderBrushProperty, border);
+        TeamListenBadge.SetResourceReference(Border.BorderBrushProperty, border);
+        TeamListenBadgeText.SetResourceReference(TextBlock.ForegroundProperty, ink);
         TeamListenBadgeText.Text = teamListen.Badge;
         TeamListenTitle.Text = teamListen.Title;
-        TeamListenTitle.Foreground = (Brush)FindResource(warn ? "WarningInk" : "Ink");
+        TeamListenTitle.SetResourceReference(TextBlock.ForegroundProperty, warn ? "WarningInk" : "Ink");
         TeamListenGuide.Text = teamListen.Guide;
         OpenMicPrivacyButton.Visibility = teamListen.State == TeamListenState.MicrophoneAccessDenied
             ? Visibility.Visible : Visibility.Collapsed;
@@ -660,6 +699,8 @@ public partial class MainWindow : Window
         bool direct = DirectSendOn;
         DirectSendToggle.IsEnabled = settings.SupportsDirectSend && (running == null || CaptionsActive);
         DirectSendToggle.IsChecked = direct;
+        TemporarySend.Visibility = live != null && settings.SupportsDirectSend && direct != settings.CanDirectSend
+            ? Visibility.Visible : Visibility.Collapsed;
         DirectSendGuide.Text = shared ? "与中译英共用按键。开启时直接发送，关闭时只复制。" :
             direct ? "松开后向当前窗口发送按键，请保持游戏在前台。" : "可与中译英共用按键，在主页开启直接发送。";
         string sendHint = shared
@@ -705,6 +746,7 @@ public partial class MainWindow : Window
         settings.TeamVoiceEnabled = TeamVoiceToggle.IsChecked == true;
         settings.DictationEnabled = DictationToggle.IsChecked == true;
         RefreshAudioOptions();
+        if (sender == DictationToggle && running == null) RenderSample();
         if (!Persist()) return;
         RefreshLabels();
         Feedback.Text = settings.NeedsMicrophone && settings.Microphone.Length == 0 ? "请在翻译设置中选择麦克风。" :
@@ -850,16 +892,31 @@ public partial class MainWindow : Window
         RefreshCaptionHints();
         Render(timeline.Recent(VisibleCount));
     }
+    void RenderSample()
+    {
+        // The sample belongs only to the paused preview. It has no clipboard or send status.
+        bool japan = settings.JapanMode;
+        Preview.Reply = settings.DictationEnabled
+            ? new Message(0, 0, Source.Dictation, "我", "我来下包，帮我架枪", japan ? "設置するからカバーして" : "Cover me, I'm planting")
+            {
+                JapaneseOutput = japan,
+                OriginalLanguage = CaptionLanguage.Chinese,
+                TranslationLanguage = japan ? CaptionLanguage.Japanese : CaptionLanguage.Neutral
+            }
+            : null;
+        Render(CaptionBoard.Sample(japan));
+    }
     void Render(Caption[] captions, bool resetPosition = false)
     {
         rows = captions;
         FontText.Text = $"{settings.Font:0} px";
-        PreviewScroll.MaxHeight = 246 + (Preview.ReserveReply ? 3 * settings.Font + 8 : 0);
+        bool hasReplyArea = Preview.ReserveReply || Preview.HasReplyLine;
+        PreviewScroll.MaxHeight = 246 + (hasReplyArea ? 3 * settings.Font + 8 : 0);
         if (!historyOpen) PreviewArea.Height = double.NaN;
         else if (double.IsNaN(PreviewArea.Height))
             PreviewArea.Height = PreviewArea.ActualHeight > 0 ? PreviewArea.ActualHeight : PreviewScroll.MaxHeight;
         Preview.Render(rows, settings.Font, hideReply: historyOpen);
-        if (Preview.ReserveReply && !historyOpen) PreviewScroll.ScrollToTop();
+        if (hasReplyArea && !historyOpen) PreviewScroll.ScrollToTop();
         else PreviewScroll.ScrollToEnd();
         overlay?.Render(rows, settings.Font, historyOpen, resetPosition);
         SetReplyOpacity(replyOpacity);
@@ -900,7 +957,7 @@ public partial class MainWindow : Window
     }
     internal void PollReply(long now)
     {
-        if (Preview.Reply == null) return;
+        if (running == null || Preview.Reply == null) return;
         if (now < fadeAt)
         {
             replyTimer.Interval = TimeSpan.FromMilliseconds(fadeAt - now);
@@ -989,21 +1046,12 @@ public partial class MainWindow : Window
         Persist();
         overlay?.Close(); overlay = null;
     }
-    static readonly SolidColorBrush PausedDot = FrozenBrush(0x7A, 0x89, 0x97),
-        PausedBg = FrozenBrush(0xEE, 0xF2, 0xF6), PausedInk = FrozenBrush(0x4A, 0x59, 0x66);
-    static SolidColorBrush FrozenBrush(byte r, byte g, byte b)
-    {
-        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
-        brush.Freeze();
-        return brush;
-    }
-
     void ShowState(string value, bool active)
     {
         StateText.Text = value;
-        Light.Fill = active ? (Brush)FindResource("SuccessInk") : PausedDot;
-        StatePill.Background = active ? (Brush)FindResource("SuccessBg") : PausedBg;
-        StateText.Foreground = active ? (Brush)FindResource("SuccessInk") : PausedInk;
+        Light.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, active ? "SuccessInk" : "Muted");
+        StatePill.SetResourceReference(Border.BackgroundProperty, active ? "SuccessBg" : "SurfacePressed");
+        StateText.SetResourceReference(TextBlock.ForegroundProperty, active ? "SuccessInk" : "InkSecondary");
         tray?.Update(value, active ? "暂停翻译" : null);
     }
     void Tick(object? sender, EventArgs e)
@@ -1173,6 +1221,7 @@ public partial class MainWindow : Window
         running = new();
         var ct = running.Token;
         timeline.Clear(); lastLatency = null;
+        Preview.Reply = null;
         Render([]); ShowOverlay(config.ReadsChat); ShowState("翻译中", true);
         ModePicker.IsEnabled = false;
         TranslationCard.Fields.IsEnabled = SpeechCard.Fields.IsEnabled = false;
@@ -1265,7 +1314,7 @@ public partial class MainWindow : Window
         live?.LogStop();
         running = null; session.Dispose(); worker = null; live = null;
         SetLanguageSession(null);
-        CloseOverlay(); Render(CaptionBoard.Sample(settings.JapanMode));
+        CloseOverlay(); RenderSample();
         ShowState("已暂停", false);
         ModePicker.IsEnabled = true;
         RefreshAudioOptions();

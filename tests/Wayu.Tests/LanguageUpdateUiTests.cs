@@ -66,8 +66,9 @@ public partial class WindowsTests
             Assert.Equal("暂时无法检查更新", window.UpdateTitle.Text);
 
             RenderPanel(root, 778, 535, "LanguageUpdateNarrow", 1.25);
-            Assert.True(window.LanguageVersionLabel.TranslatePoint(new Point(window.LanguageVersionLabel.ActualWidth, 0), root).X <
-                window.PageTabs.TranslatePoint(new Point(), root).X);
+            Assert.True(window.PageTabs.TranslatePoint(new Point(0, window.PageTabs.ActualHeight), window.LanguageVersionLabel).Y < 0);
+            Assert.InRange(window.LanguageVersionLabel.TranslatePoint(new Point(window.LanguageVersionLabel.ActualWidth, 0),
+                window.WorkspaceHeader).X, window.LanguageVersionLabel.ActualWidth, window.WorkspaceHeader.ActualWidth);
             Assert.True(window.RetryLanguageUpdate.TranslatePoint(new Point(window.RetryLanguageUpdate.ActualWidth, 0), root).X < 778);
             Assert.True(window.DismissUpdates.TranslatePoint(new Point(0, window.DismissUpdates.ActualHeight), root).Y < 535);
 

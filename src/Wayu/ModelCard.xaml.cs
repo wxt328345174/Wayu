@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 
 namespace Wayu;
 
@@ -209,7 +208,7 @@ public partial class ModelCard : UserControl
         Destination.Visibility = Show(expanded || customAddress || Selected.Id == "bailian");
         Target.Text = endpoint == null ? issue :
             (customAddress ? "自定义地址  ·  " : "请求地址  ·  ") + endpoint.EffectiveRequest.AbsoluteUri;
-        Target.Foreground = endpoint == null || customAddress ? (Brush)FindResource("WarningInk") : (Brush)FindResource("Muted");
+        Target.SetResourceReference(TextBlock.ForegroundProperty, endpoint == null || customAddress ? "WarningInk" : "Muted");
         bool reuse = CanReuse(endpoint);
         bool stored = copyFrom != null || clearing || reuse && !replacing;
         Stored.Visibility = Show(stored);
@@ -289,7 +288,7 @@ public partial class ModelCard : UserControl
 
     void Report(string text, bool error = false)
     {
-        Result.Foreground = error ? (Brush)FindResource("ErrorInk") : (Brush)FindResource("AccentInk");
+        Result.SetResourceReference(TextBlock.ForegroundProperty, error ? "ErrorInk" : "AccentInk");
         Result.Text = text;
         Result.Visibility = Visibility.Visible;
     }

@@ -1,0 +1,47 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 画布与层次 -->
+    <SolidColorBrush x:Key="Paper" Color="#101722"/>
+    <SolidColorBrush x:Key="Surface" Color="#1B2532"/>
+    <SolidColorBrush x:Key="SurfaceSubtle" Color="#151F2C"/>
+    <SolidColorBrush x:Key="SurfaceHover" Color="#2A3B4E"/>
+    <SolidColorBrush x:Key="SurfacePressed" Color="#223043"/>
+    <SolidColorBrush x:Key="PreviewScenery" Color="#111C28"/>
+
+    <!-- 描边与分割线 -->
+    <SolidColorBrush x:Key="Line" Color="#324151"/>
+    <SolidColorBrush x:Key="LineSubtle" Color="#293848"/>
+    <SolidColorBrush x:Key="LineControl" Color="#60738A"/>
+    <SolidColorBrush x:Key="LineControlHover" Color="#879FB7"/>
+
+    <!-- 排印墨色 -->
+    <SolidColorBrush x:Key="Ink" Color="#F0F6FF"/>
+    <SolidColorBrush x:Key="InkSecondary" Color="#C6D5E6"/>
+    <SolidColorBrush x:Key="Muted" Color="#A6B8CE"/>
+
+    <!-- 瓦语品牌强调色 (Wayu Teal) -->
+    <SolidColorBrush x:Key="Accent" Color="#61DFC6"/>
+    <SolidColorBrush x:Key="AccentHover" Color="#82EED8"/>
+    <SolidColorBrush x:Key="AccentPressed" Color="#44C6AF"/>
+    <SolidColorBrush x:Key="AccentSoft" Color="#203E42"/>
+    <SolidColorBrush x:Key="AccentSoftBorder" Color="#386662"/>
+    <SolidColorBrush x:Key="AccentInk" Color="#7CEBD6"/>
+    <SolidColorBrush x:Key="OnAccent" Color="#0E2C32"/>
+
+    <!-- 语义色 -->
+    <SolidColorBrush x:Key="SuccessBg" Color="#1C3D35"/>
+    <SolidColorBrush x:Key="SuccessBorder" Color="#376759"/>
+    <SolidColorBrush x:Key="SuccessInk" Color="#83E4B5"/>
+
+    <SolidColorBrush x:Key="WarningBg" Color="#44362A"/>
+    <SolidColorBrush x:Key="WarningBorder" Color="#8B6740"/>
+    <SolidColorBrush x:Key="WarningInk" Color="#FFCA81"/>
+
+    <SolidColorBrush x:Key="ErrorBg" Color="#432A33"/>
+    <SolidColorBrush x:Key="ErrorBorder" Color="#844753"/>
+    <SolidColorBrush x:Key="ErrorInk" Color="#FF9B9F"/>
+
+    <SolidColorBrush x:Key="DebugBg" Color="#243B54"/>
+    <SolidColorBrush x:Key="DebugInk" Color="#95C8FF"/>
+</ResourceDictionary>

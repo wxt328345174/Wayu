@@ -2,29 +2,28 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
         <Style x:Key="Link" TargetType="Button" BasedOn="{StaticResource SubtleButton}">
-            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
             <Setter Property="Padding" Value="8,4"/>
-            <Setter Property="MinHeight" Value="28"/>
-            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="FontSize" Value="13"/>
         </Style>
         <Style x:Key="FieldTitle" TargetType="TextBlock" BasedOn="{StaticResource Note}">
             <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Foreground" Value="{StaticResource InkSecondary}"/>
-            <Setter Property="FontWeight" Value="Medium"/>
-            <Setter Property="Margin" Value="0,0,0,5"/>
+            <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
         </Style>
         <Style x:Key="Recommendation" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource AccentSoft}"/>
-            <Setter Property="Padding" Value="5,1"/>
+            <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
+            <Setter Property="Padding" Value="6,1"/>
             <Setter Property="CornerRadius" Value="4"/>
             <Setter Property="Margin" Value="6,0,0,0"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
         <Style x:Key="RecommendationText" TargetType="TextBlock">
             <Setter Property="Text" Value="推荐"/>
-            <Setter Property="Foreground" Value="{StaticResource AccentInk}"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
         <Border x:Key="SelectedRecommendation" Style="{StaticResource Recommendation}">
             <TextBlock Style="{StaticResource RecommendationText}"/>
@@ -44,14 +43,14 @@
             </DataTemplate.Triggers>
         </DataTemplate>
     </UserControl.Resources>
-    <Border Style="{StaticResource Card}" Padding="18,15,18,18">
+    <Border Style="{StaticResource Card}" Padding="16,12,16,16">
         <StackPanel KeyboardNavigation.TabNavigation="Local">
-            <DockPanel Margin="0,0,0,12">
+            <DockPanel Margin="0,0,0,8" LastChildFill="False">
                 <Button DockPanel.Dock="Right" Name="More" TabIndex="4" Style="{StaticResource Link}" Content="高级设置" Tag="&#xE70D;" Click="ToggleAdvanced"/>
-                <Border Style="{StaticResource IconBadge}">
-                    <TextBlock Name="Icon" FontFamily="{StaticResource Symbols}" FontSize="14" Foreground="{StaticResource Accent}" HorizontalAlignment="Center"/>
-                </Border>
-                <TextBlock Name="Title" Style="{StaticResource Label}" Margin="0,0,10,0"/>
+                <TextBlock Name="Icon" Style="{StaticResource Symbol}" FontSize="18"/>
+                <TextBlock Name="Title" Style="{StaticResource Label}"/>
+                <TextBlock Visibility="{Binding Visibility, ElementName=Undo}" Foreground="{DynamicResource WarningInk}"
+                           Text="未保存" FontSize="12" Margin="12,0,0,0"/>
             </DockPanel>
             <StackPanel Name="Fields">
                 <Grid>
@@ -73,59 +72,55 @@
                         </ComboBox>
                     </StackPanel>
                 </Grid>
-                <TextBlock Name="ModelNote" Style="{StaticResource Note}" Margin="0,7,0,0" Visibility="Collapsed"/>
-                <StackPanel Name="Advanced" Visibility="Collapsed">
-                    <Border Style="{StaticResource Divider}" Margin="0,14,0,12"/>
-                    <StackPanel Name="Tenant" Margin="0,0,0,10">
+                <TextBlock Name="ModelNote" Style="{StaticResource Note}" Margin="0,8,0,0" Visibility="Collapsed"/>
+                <DockPanel Name="Advanced" Visibility="Collapsed" Margin="0,12,0,0">
+                    <StackPanel Name="Tenant" Width="180" Margin="0,0,12,0">
                         <TextBlock Name="TenantLabel" Style="{StaticResource FieldTitle}"/>
                         <TextBox Name="Workspace" TabIndex="5" MaxLength="80" AutomationProperties.Name="工作区 ID" TextChanged="TargetChanged"/>
                     </StackPanel>
-                    <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="62*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="38*" MinWidth="188"/></Grid.ColumnDefinitions>
-                        <StackPanel>
-                            <TextBlock Name="AddressLabel" Text="API 地址" Style="{StaticResource FieldTitle}"/>
-                            <TextBox Name="Address" TabIndex="6" MaxLength="1024" TextChanged="TargetChanged" AutomationProperties.Name="API 地址"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="接口协议" Style="{StaticResource FieldTitle}"/>
-                            <ComboBox Name="Protocol" TabIndex="7" SelectionChanged="TargetChanged" AutomationProperties.Name="接口协议"/>
-                        </StackPanel>
-                    </Grid>
-                </StackPanel>
-                <DockPanel Name="Destination" Margin="0,10,0,0">
-                    <Button Name="Clear" TabIndex="13" Content="清除此项密钥" Style="{StaticResource Link}" Foreground="{StaticResource WarningInk}" DockPanel.Dock="Right"
+                    <StackPanel DockPanel.Dock="Right" Width="176" Margin="12,0,0,0">
+                        <TextBlock Text="接口协议" Style="{StaticResource FieldTitle}"/>
+                        <ComboBox Name="Protocol" TabIndex="7" SelectionChanged="TargetChanged" AutomationProperties.Name="接口协议"/>
+                    </StackPanel>
+                    <StackPanel>
+                        <TextBlock Name="AddressLabel" Text="API 地址" Style="{StaticResource FieldTitle}"/>
+                        <TextBox Name="Address" TabIndex="6" MaxLength="1024" TextChanged="TargetChanged" AutomationProperties.Name="API 地址"/>
+                    </StackPanel>
+                </DockPanel>
+                <DockPanel Name="Destination" Margin="0,8,0,0">
+                    <Button Name="Clear" TabIndex="13" Content="清除此项密钥" Style="{StaticResource Link}" Foreground="{DynamicResource WarningInk}" DockPanel.Dock="Right"
                             Click="RemoveKey" Margin="8,0,0,0"/>
-                    <Border Background="{StaticResource SurfaceSubtle}" CornerRadius="4" Padding="8,4" HorizontalAlignment="Left">
-                        <TextBlock Name="Target" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
-                    </Border>
+                    <TextBlock Name="Target" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" Foreground="{DynamicResource Muted}"
+                               TextWrapping="Wrap" LineHeight="18"/>
                 </DockPanel>
                 <DockPanel Margin="0,12,0,0">
                     <Button DockPanel.Dock="Right" Name="Save" TabIndex="15" Content="保存" Click="SaveClick" Style="{StaticResource Primary}"
-                            Padding="20,6" Margin="8,0,0,0" VerticalAlignment="Bottom" Height="34"/>
-                    <Button DockPanel.Dock="Right" Name="Test" TabIndex="14" Click="RunRequest" Margin="8,0,0,0" VerticalAlignment="Bottom" Height="34"/>
-                    <Button DockPanel.Dock="Right" Name="Undo" TabIndex="16" Content="撤销改动" Click="Discard" Style="{StaticResource Link}" Margin="6,0,0,3" VerticalAlignment="Bottom"/>
+                            MinWidth="76" Margin="8,0,0,0" VerticalAlignment="Bottom"/>
+                    <Button DockPanel.Dock="Right" Name="Test" TabIndex="14" Click="RunRequest" Margin="8,0,0,0" VerticalAlignment="Bottom" MinWidth="88"/>
+                    <Button DockPanel.Dock="Right" Name="Undo" TabIndex="16" Content="撤销改动" Click="Discard" Style="{StaticResource Link}"
+                            Margin="8,0,0,0" VerticalAlignment="Bottom" MinHeight="34"/>
                     <StackPanel>
                         <TextBlock Text="API 密钥" Style="{StaticResource FieldTitle}"/>
                         <Grid>
                             <PasswordBox Name="KeyInput" TabIndex="10" AutomationProperties.Name="API 密钥" MaxLength="1200" PasswordChanged="KeyChanged"
                                          ToolTip="粘贴完整的 API Key。密钥不会回填。"/>
-                            <Border Name="Stored" CornerRadius="6" BorderBrush="{StaticResource AccentSoftBorder}" BorderThickness="1"
-                                    Padding="10,2" MinHeight="34" Background="#F2F9FA">
+                            <Border Name="Stored" CornerRadius="6" BorderBrush="{DynamicResource AccentSoftBorder}" BorderThickness="1"
+                                    Padding="12,0,4,0" MinHeight="34" Background="{DynamicResource AccentSoft}">
                                 <DockPanel>
-                                    <Button Name="Replace" TabIndex="11" DockPanel.Dock="Right" Style="{StaticResource Link}" Click="ReplaceKey" Content="更换密钥" MinHeight="26"/>
-                                    <TextBlock Style="{StaticResource Symbol}" Text="&#xE72E;" FontSize="13.5" Margin="0,0,7,0"/>
-                                    <TextBlock Name="KeyStatus" Foreground="{StaticResource AccentInk}" FontSize="13" FontWeight="Medium" TextWrapping="Wrap"/>
+                                    <Button Name="Replace" TabIndex="11" DockPanel.Dock="Right" Style="{StaticResource Link}" Click="ReplaceKey" Content="更换密钥"/>
+                                    <TextBlock Style="{StaticResource Symbol}" Text="&#xE72E;" FontSize="14"/>
+                                    <TextBlock Name="KeyStatus" Foreground="{DynamicResource AccentInk}" FontSize="13" TextWrapping="Wrap"/>
                                 </DockPanel>
                             </Border>
                         </Grid>
                     </StackPanel>
                 </DockPanel>
-                <Button Name="Copy" TabIndex="12" Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,6,0,0" Content="使用翻译密钥" Click="CopyKey"
+                <Button Name="Copy" TabIndex="12" Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,4,0,0" Content="使用翻译密钥" Click="CopyKey"
                         ToolTip="两项均用同一受支持的官方服务地址和业务空间时可复制。保存后两份密钥独立管理。"/>
             </StackPanel>
-            <Border Visibility="{Binding Visibility, ElementName=Result}" Background="{StaticResource SurfaceSubtle}"
-                    BorderBrush="{StaticResource LineSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
-                <TextBlock Name="Result" Style="{StaticResource Note}" Visibility="Collapsed"/>
+            <Border Visibility="{Binding Visibility, ElementName=Result}" Background="{DynamicResource SurfaceSubtle}"
+                    BorderBrush="{Binding Foreground, ElementName=Result}" BorderThickness="3,0,0,0" CornerRadius="4" Padding="12,8" Margin="0,12,0,0">
+                <TextBlock Name="Result" Style="{StaticResource Note}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
             </Border>
         </StackPanel>
     </Border>

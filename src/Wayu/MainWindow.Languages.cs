@@ -36,13 +36,14 @@ public partial class MainWindow
         ChatFilterSlot.Visibility = jp ? Visibility.Collapsed : Visibility.Visible;
         DictationToggle.Content = DictationLabel.Text = settings.DictationLabel;
         AutomationProperties.SetName(DictationButton, settings.DictationLabel + "快捷键");
-        DirectSendToggle.Visibility = DirectSendLabel.Visibility = DirectSendButton.Visibility =
+        DirectSlot.Visibility = DirectSendToggle.Visibility = DirectSendLabel.Visibility = DirectSendButton.Visibility =
             DirectSendGuide.Visibility = jp ? Visibility.Collapsed : Visibility.Visible;
         TranslationCard.SetMode(jp);
         SpeechCard.SetMode(jp);
+        RefreshChatArea();
         RefreshCaptionHints();
         RefreshAudioOptions();
-        Render(CaptionBoard.Sample(jp));
+        RenderSample();
     }
 
     bool JapaneseAsrUnavailable => settings.JapanMode && models.Current.Speech.Protocol == "hy";
