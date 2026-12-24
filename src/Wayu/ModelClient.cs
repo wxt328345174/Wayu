@@ -112,19 +112,70 @@ internal sealed partial class ModelClient
         finally { diagnostics?.Received((int)received.StatusCode, elapsed, usage); }
     }
 
+    static async Task<string> ReadErrorReasonAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.Content == null) return "http_error";
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            const int limit = 32 * 1024;
+            var buffer = new byte[limit + 1];
+            int total = 0;
+            while (total < buffer.Length)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), ct).ConfigureAwait(false);
+                if (read == 0) break;
+                total += read;
+            }
+            if (total == 0 || total > limit) return "http_error";
+            using var doc = JsonDocument.Parse(buffer.AsMemory(0, total));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return "http_error";
+            string? raw = Field(doc.RootElement, "code");
+            if (string.IsNullOrWhiteSpace(raw) &&
+                doc.RootElement.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.Object)
+                raw = Field(err, "code") ?? Field(err, "type");
+            if (string.IsNullOrWhiteSpace(raw)) return "http_error";
+            return MapErrorCode(raw.Trim());
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return "http_error"; }
+    }
+
+    static string MapErrorCode(string code)
+    {
+        if (code.StartsWith("Throttling.", StringComparison.OrdinalIgnoreCase)) return "rate_limited";
+        if (code.StartsWith("InvalidFile.", StringComparison.OrdinalIgnoreCase)) return "invalid_audio";
+        return code.ToLowerInvariant() switch
+        {
+            "datainspectionfailed" or "data_inspection_failed" or "content_filter" => "data_inspection",
+            "invalidfile" or "audiodecodingfailed" or "invalidaudio" => "invalid_audio",
+            "invalidparameter" or "invalid_parameter" or "invalid_request_error" => "invalid_parameter",
+            "throttling" or "rate_limit_exceeded" => "rate_limited",
+            "arrearage" or "quotaexhausted" or "insufficient_quota" => "quota_exceeded",
+            "modelnotfound" or "model_not_found" => "model_not_found",
+            _ => "http_error"
+        };
+    }
+
     static async Task<JsonDocument> ReadResponseAsync(HttpResponseMessage response, bool hasPayload, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         int code = (int)response.StatusCode;
         if (!response.IsSuccessStatusCode)
-            throw new HubException(code switch
-            {
-                >= 300 and < 400 => "服务要求重定向，已停止请求。请核对 API 地址。",
-                401 or 403 => "请检查密钥、地域和模型权限。",
-                404 => "找不到接口或模型，请核对 API 地址和模型名称。",
-                429 => "请求限流或额度不足。",
-                _ => $"服务请求未成功（{code}）。"
-            }, code, "http_error");
+        {
+            string reason = await ReadErrorReasonAsync(response, ct).ConfigureAwait(false);
+            string message = code == 400 && reason == "data_inspection"
+                ? "服务审核未通过，已跳过本次内容（400）。"
+                : code switch
+                {
+                    >= 300 and < 400 => "服务要求重定向，已停止请求。请核对 API 地址。",
+                    401 or 403 => "请检查密钥、地域和模型权限。",
+                    404 => "找不到接口或模型，请核对 API 地址和模型名称。",
+                    429 => "请求限流或额度不足。",
+                    _ => $"服务请求未成功（{code}）。"
+                };
+            throw new HubException(message, code, reason);
+        }
         var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         if (hasPayload && bytes.Length > 256 * 1024)
             throw new HubException("服务返回的数据过大。", reason: "response_too_large");

@@ -1,13 +1,60 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using SkiaSharp;
 
 namespace Wayu;
 
+// Only the cached crop and recent readings retain these monochrome columns.
+internal sealed class SpeakerOutline(bool red, ulong[] columns)
+{
+    readonly bool redInk = red;
+    readonly ulong[] strokes = columns;
+
+    internal int Fingerprint()
+    {
+        var hash = new HashCode();
+        hash.Add(redInk);
+        foreach (var column in strokes) hash.Add(column);
+        return hash.ToHashCode();
+    }
+
+    internal bool Matches(SpeakerOutline other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (redInk != other.redInk || Math.Abs(strokes.Length - other.strokes.Length) > 4) return false;
+        // Allow a few columns of crop padding. Check the name end separately
+        // so a shared channel prefix cannot dominate a short nickname.
+        int n = Math.Min(strokes.Length, other.strokes.Length);
+        for (int dx = -2; dx <= 2; dx++)
+        {
+            int length = n - Math.Abs(dx);
+            if (length < 6) continue;
+            var a = strokes.AsSpan(Math.Max(0, dx), length);
+            var b = other.strokes.AsSpan(Math.Max(0, -dx), length);
+            if (Close(a, b) && Close(a[(length / 2)..], b[(length / 2)..])) return true;
+        }
+        return false;
+    }
+
+    internal static bool Close(ReadOnlySpan<ulong> a, ReadOnlySpan<ulong> b)
+    {
+        int union = 0, difference = 0;
+        for (int x = 0; x < a.Length; x++)
+        {
+            union += BitOperations.PopCount(a[x] | b[x]);
+            difference += BitOperations.PopCount(a[x] ^ b[x]);
+        }
+        return union >= 12 && difference * 5 <= union;
+    }
+}
+
 internal readonly record struct OcrRow(string Text, SKRectI? Bounds = null, ChatInk Ink = default,
     float[]? Scores = null, long Sample = 0)
 {
     internal HeaderInk HeaderInk { get; init; }
+    internal SpeakerOutline? Outline { get; init; }
+    internal bool Segmented { get; init; }
 
     // RapidOcrNet scores dictionary entries. The parser indexes UTF-16 in trimmed text.
     internal static OcrRow Decode(string[]? chars, float[]? scores)

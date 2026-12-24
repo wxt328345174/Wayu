@@ -446,7 +446,68 @@ public class OcrEvidenceTests
     }
 
     [Theory]
+    [InlineData("(队伍)", true)]
+    [InlineData("(所有玩家)", true)]
+    [InlineData("队伍", false)]
+    [InlineData("群组", false)]
+    [InlineData("(广播)", false)]
+    [InlineData("(系统)", false)]
+    [InlineData("(群組)", false)]
+    [InlineData("(新标签)", false)]
+    public void EmptyRowRequiresSeparateNameAndConfirmedChannel(string label, bool accepted)
+    {
+        using var frame = Frame();
+        PaintHeader(frame, Blue);
+        using var canvas = new SKCanvas(frame);
+        using var paint = new SKPaint { Color = SKColor.Parse("#172B39") };
+        canvas.DrawRect(36, 5, 2, 10, paint);
+        int calls = 0;
+        using var engine = new LocalOcr((_, _) => ++calls switch
+        {
+            1 => new(""),
+            2 => Read("hold flank"),
+            3 => Read(label),
+            _ => new("")
+        });
+        var scan = engine.ReadDetailed(frame, default);
+        Assert.Equal(3, calls);
+        var rows = ChatParser.Parse(scan.Rows);
+        if (accepted)
+        {
+            var player = Assert.Single(rows);
+            Assert.True(player.Segmented && player.Eligible);
+            Assert.Equal("hold flank", player.Body);
+            Assert.All(player.Evidence!.Speaker, s => Assert.True(float.IsNaN(s)));
+        }
+        else Assert.DoesNotContain(rows, r => r.Eligible);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WeakNameAndClearNameMatchOnlyOnSameStrokes(bool clearFirst)
+    {
+        using var frame = Frame();
+        PaintHeader(frame, Blue);
+        int calls = 0;
+        using var weak = new LocalOcr((_, _) => ++calls == 1
+            ? Read("(队伍) Pxr: hold flank", 'P', 'x', 'r') : Read("hold flank"));
+        using var clear = new LocalOcr((_, _) => Read("(队伍) Peer: hold flank"));
+        var a = Assert.Single(Scan(weak, frame).Parsed);
+        var b = Assert.Single(Scan(clear, frame).Parsed);
+        Assert.True(a.Segmented);
+        Assert.Equal("Pxr", a.Speaker);
+        Assert.Equal("Peer", b.Speaker);
+        Assert.Equal(2, calls);
+        var tracker = new ChatTracker();
+        Assert.Single(tracker.Advance([clearFirst ? b : a]));
+        Assert.Empty(tracker.Advance([clearFirst ? a : b]));
+        Assert.Equal(1, tracker.Count);
+    }
+
+    [Theory]
     [InlineData("队伍：draft", 8)]
+    [InlineData("所有玩家：draft", 8)]
     [InlineData("全体：draft", 8)]
     [InlineData("(队伍): draft", 8)]
     [InlineData("(广播) notice", 8)]
@@ -527,5 +588,50 @@ public class OcrEvidenceTests
         Assert.Equal((expected, "Peer", "gg"), (player.Channel, player.Speaker, player.Body));
         Assert.Equal(player, Assert.Single(Scan(engine, frame).Parsed));
         Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData("(伍) ：", ": SMOKE", "(隊伍)", true, "SMOKE")]
+    [InlineData("(隊伍) ：n le", ": noob clove", "(隊伍)", true, "noob clove")]
+    [InlineData("(伍) ：", ": SMOKE", "(群組)", false, "")]
+    [InlineData("所有玩家：hold", ": hold", "(所有玩家)", false, "")]
+    public void TruncatedBracketedNonDictionaryLineRecoversViaChannelAndBodyCrops(string raw, string bodyCrop,
+        string channelCrop, bool expectedRecovered, string expectedBody)
+    {
+        using var frame = new SKBitmap(220, 24, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        using (var canvas = new SKCanvas(frame))
+        using (var paint = new SKPaint())
+        {
+            canvas.Clear(SKColor.Parse("#172B39"));
+            paint.Color = SKColor.Parse(Blue);
+            for (int i = 0; i < 4; i++) canvas.DrawRect(12 + i * 6, 6, 2, 10, paint);
+            for (int i = 0; i < 6; i++) canvas.DrawRect(44 + i * 6, 6, 2, 10, paint);
+            paint.Color = SKColors.White;
+            for (int i = 0; i < 6; i++) canvas.DrawRect(88 + i * 6, 6, 2, 10, paint);
+        }
+
+        int calls = 0;
+        using var engine = new LocalOcr((_, _) => ++calls switch
+        {
+            1 => Read(raw),
+            2 => Read(bodyCrop),
+            _ => Read(channelCrop)
+        });
+        var scan = engine.ReadDetailed(frame, default);
+        var parsed = ChatParser.Parse(scan.Rows);
+        if (expectedRecovered)
+        {
+            var player = Assert.Single(parsed);
+            Assert.True(player.Eligible);
+            Assert.True(player.Segmented);
+            Assert.Equal("队伍", ChatLine.NormalizeChannel(player.Channel));
+            Assert.Equal(expectedBody, player.Body);
+            Assert.Equal(3, calls);
+        }
+        else
+        {
+            Assert.DoesNotContain(parsed, line => line.Eligible);
+            if (!raw.StartsWith('(')) Assert.Equal(1, calls);
+        }
     }
 }

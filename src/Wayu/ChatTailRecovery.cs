@@ -1,4 +1,3 @@
-using System.Numerics;
 using SkiaSharp;
 
 namespace Wayu;
@@ -124,19 +123,8 @@ internal sealed class ChatTailRecovery
             Span<ulong> current = stackalloc ulong[box.Width];
             if (!Read(frame, rect, current)) return false;
             int split = columns.Length - box.Height;
-            return Close(columns.AsSpan(0, split), current[..split]) &&
-                Close(columns.AsSpan(split), current[split..]);
-        }
-
-        static bool Close(ReadOnlySpan<ulong> a, ReadOnlySpan<ulong> b)
-        {
-            int union = 0, difference = 0;
-            for (int x = 0; x < a.Length; x++)
-            {
-                union += BitOperations.PopCount(a[x] | b[x]);
-                difference += BitOperations.PopCount(a[x] ^ b[x]);
-            }
-            return union >= 12 && difference * 5 <= union;
+            return SpeakerOutline.Close(columns.AsSpan(0, split), current[..split]) &&
+                SpeakerOutline.Close(columns.AsSpan(split), current[split..]);
         }
 
         static bool Read(SKBitmap frame, SKRectI rect, Span<ulong> result)

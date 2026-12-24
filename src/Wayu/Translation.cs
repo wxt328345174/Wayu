@@ -22,6 +22,7 @@ public sealed partial class Translator
         jobs = new(Memory.Incoming, session, traffic, FetchIncomingAsync);
     }
 
+    internal Action<string>? TransientWarning { get; set; }
     internal SessionDiagnostics? Diagnostics { get; private set; }
     internal LogScope Log
     {
@@ -477,7 +478,14 @@ public sealed partial class Translator
             }
             Log.Error("message.failed", ex, $"{trace} stage={stage} totalMs={Elapsed()}{RequestField()}");
             Interlocked.Increment(ref failed);
-            if (!session.IsCancellationRequested && dictation is not { Current: false }) error(ModelClient.Explain(ex));
+            if (!session.IsCancellationRequested && dictation is not { Current: false })
+            {
+                bool transient = ex is OperationCanceledException or
+                    HubException { Status: 400, Reason: "data_inspection" or "invalid_audio" or "http_error" } or
+                    HubException { Status: >= 500 and < 600 };
+                var report = transient ? TransientWarning ?? error : error;
+                report(ModelClient.Explain(ex));
+            }
         }
         finally
         {

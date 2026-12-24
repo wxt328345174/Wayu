@@ -15,6 +15,8 @@ public partial class MainWindow : Window
     readonly ModelStore models;
     RadioButton? afterDiscard;
     readonly Func<List<AudioChoice>> listDevices;
+    readonly Func<List<PlaybackChoice>> listPlaybackDevices;
+    readonly Func<string, string> readListenTarget;
     readonly Func<string, bool, string, bool, bool, TeamListenReport> inspectTeamListen;
     TeamListenReport teamListen = TeamListenCheck.Evaluate("", false, default);
     bool teamInputAvailable;
@@ -43,6 +45,7 @@ public partial class MainWindow : Window
     int VisibleCount => historyOpen ? Timeline.HistoryCapacity : Timeline.DefaultCapacity;
     internal Action OpenSoundSettings { get; init; } = AudioChoice.OpenSoundRecordingSettings;
     internal Action OpenMicPrivacySettings { get; init; } = AudioChoice.OpenMicrophonePrivacySettings;
+    internal Func<string, string, string, TeamAudioSetupResult>? ConfigureTeamAudio { get; init; }
     internal Func<int, bool> CaptionKeyHeld { get; init; } = TalkKey.Held;
     internal Func<Window, Options, (Region Box, int Width, int Height, string Device)?> PickChatArea { get; init; } = (owner, options) => Calibration.Pick(owner, options);
     internal Func<Window, Options, (Region Box, int Width, int Height, string Device)?>? PickChatAreaFromHotkey { get; init; }
@@ -58,15 +61,21 @@ public partial class MainWindow : Window
     }
     internal MainWindow(Options settings, Action<Options> save, IModelVault vault,
         Func<List<AudioChoice>>? listDevices = null, LogScope log = default, SupportFiles? supportFiles = null,
-        Func<string, bool, string, bool, bool, TeamListenReport>? inspectTeamListen = null, LanguagePackUpdater? languageUpdater = null)
+        Func<string, bool, string, bool, bool, TeamListenReport>? inspectTeamListen = null, LanguagePackUpdater? languageUpdater = null,
+        Func<List<PlaybackChoice>>? listPlaybackDevices = null, Func<string, string>? readListenTarget = null)
     {
         this.settings = settings;
         this.save = save;
         models = new ModelStore(settings, vault, save);
         this.listDevices = listDevices ?? AudioChoice.Devices;
+        this.listPlaybackDevices = listPlaybackDevices ?? (listDevices == null ? AudioChoice.PlaybackDevices : static () => []);
+        this.readListenTarget = readListenTarget ?? (listDevices == null ? AudioChoice.ReadListenTargetId : static _ => "");
         this.inspectTeamListen = inspectTeamListen ?? (listDevices == null
             ? TeamListenCheck.Inspect
             : (id, available, _, checkTeam, checkMic) => TeamListenCheck.Evaluate(id, available, default, checkTeam, checkMic));
+        ConfigureTeamAudio = listDevices == null
+            ? TeamAudioSetup.Configure
+            : static (_, _, _) => new(false, "", "", [], "当前环境未连接系统音频配置接口。");
         this.supportFiles = supportFiles ?? SupportFiles.Installed;
         this.languageUpdater = languageUpdater ?? LanguagePackUpdater.Production();
         appLog = log;
@@ -249,8 +258,14 @@ public partial class MainWindow : Window
 
     // Expire only the confirmation we posted. Never clear a later error or warning.
     DispatcherTimer? confirmation;
+    DispatcherTimer? sessionWarningTimer;
+    string? sessionWarningText;
+    string? previousFeedback;
+    internal TimeSpan SessionWarningDuration { get; set; } = TimeSpan.FromSeconds(8);
+
     void Confirm(string message)
     {
+        ClearSessionWarning(clearText: false);
         Feedback.Text = message;
         confirmation?.Stop();
         var delay = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
@@ -263,6 +278,44 @@ public partial class MainWindow : Window
             if (Feedback.Text == message) Feedback.Text = "";
         };
         delay.Start();
+    }
+
+    internal void ShowSessionWarning(string message)
+    {
+        if (sessionWarningText == null || Feedback.Text != sessionWarningText)
+            previousFeedback = confirmation == null ? Feedback.Text : "";
+        confirmation?.Stop();
+        confirmation = null;
+        sessionWarningTimer?.Stop();
+        sessionWarningText = message;
+        Feedback.Text = message;
+        var delay = new DispatcherTimer { Interval = SessionWarningDuration };
+        sessionWarningTimer = delay;
+        delay.Tick += (_, _) =>
+        {
+            delay.Stop();
+            if (sessionWarningTimer != delay) return;
+            ClearSessionWarning();
+        };
+        delay.Start();
+    }
+
+    void ClearSessionWarning(bool clearText = true)
+    {
+        sessionWarningTimer?.Stop();
+        sessionWarningTimer = null;
+        var previous = sessionWarningText;
+        sessionWarningText = null;
+        if (clearText && previous != null && Feedback.Text == previous) Feedback.Text = previousFeedback ?? "";
+        previousFeedback = null;
+    }
+
+    internal void ShowPersistentWarning(string message)
+    {
+        ClearSessionWarning(clearText: false);
+        confirmation?.Stop();
+        confirmation = null;
+        Feedback.Text = message;
     }
 
     void CopySidebarNumber(object sender, RoutedEventArgs e)
@@ -581,18 +634,39 @@ public partial class MainWindow : Window
             Device.ItemsSource = cables;
             Device.SelectedItem = cables.First(d => d.Id == settings.TeamInput);
             var inputs = devices.Where(d => !d.Cable).ToList();
+            if (string.IsNullOrEmpty(settings.Microphone) && inputs.FirstOrDefault(d => d.IsDefault) is { } defaultMic)
+                settings.Microphone = defaultMic.Id;
             if (!inputs.Any(d => d.Id == settings.Microphone))
                 inputs.Insert(0, new(settings.Microphone, string.IsNullOrEmpty(settings.Microphone) ? "请选择本人麦克风" : "上次使用的麦克风不可用"));
             Mic.ItemsSource = inputs;
             Mic.SelectedItem = inputs.First(d => d.Id == settings.Microphone);
             teamInputAvailable = devices.Any(d => d.Cable && d.Id.Length > 0 && d.Id == settings.TeamInput);
+
+            List<PlaybackChoice> outputs;
+            try { outputs = listPlaybackDevices(); }
+            catch (Exception ex)
+            {
+                appLog.Error("audio.playback_devices_failed", ex);
+                outputs = [];
+            }
+            string micAdapter = inputs.FirstOrDefault(d => d.Id == settings.Microphone)?.Adapter ?? "";
+            string currentListen = teamInputAvailable ? readListenTarget(settings.TeamInput) : "";
+            string preferredOutput = TeamAudioSetup.PickPreferredRender(
+                outputs, settings.TeamListenOutput, currentListen, micAdapter);
+            if (!string.IsNullOrEmpty(preferredOutput)) settings.TeamListenOutput = preferredOutput;
+            var outputList = outputs.ToList();
+            string selectedOutputId = outputList.Any(o => o.Id == settings.TeamListenOutput) ? settings.TeamListenOutput : "";
+            if (string.IsNullOrEmpty(selectedOutputId))
+                outputList.Insert(0, new("", outputList.Count == 0 ? "未检测到可用耳机或扬声器" : "请选择收听耳机"));
+            ListenOutput.ItemsSource = outputList;
+            ListenOutput.SelectedItem = outputList.First(o => o.Id == selectedOutputId);
         }
         finally { refreshing = false; }
     }
     void DeviceListFailed(Exception ex, LogScope log)
     {
         refreshing = true;
-        try { Device.ItemsSource = Mic.ItemsSource = null; }
+        try { Device.ItemsSource = Mic.ItemsSource = ListenOutput.ItemsSource = null; }
         finally { refreshing = false; }
         teamInputAvailable = false;
         teamListen = TeamListenCheck.Evaluate("", false, default);
@@ -652,6 +726,44 @@ public partial class MainWindow : Window
         TeamListenCard.Visibility = Visibility.Visible;
         if (teamListen.LogReason != null)
             log.Warn("audio.listen_warn", $"reason={teamListen.LogReason}");
+    }
+    void AutoConfigureAudio(object sender, RoutedEventArgs e)
+    {
+        if (running != null) return;
+        LoadDevices(refreshReport: false);
+        if (Device.ItemsSource == null) return;
+        string targetRender = ListenOutput.SelectedItem is PlaybackChoice chosen && chosen.Id.Length > 0
+            ? chosen.Id : settings.TeamListenOutput;
+        TeamAudioSetupResult result;
+        try
+        {
+            result = (ConfigureTeamAudio ?? TeamAudioSetup.Configure)(settings.TeamInput, targetRender, settings.Microphone);
+        }
+        catch (Exception ex)
+        {
+            appLog.Error("audio.setup_failed", ex);
+            Feedback.Text = "一键配置失败，请点「打开声音设置」按步骤手动配置。";
+            RunTeamListenCheck(logWarning: false);
+            return;
+        }
+        if (!result.Succeeded)
+        {
+            Feedback.Text = result.Message;
+            RunTeamListenCheck(logWarning: false);
+            return;
+        }
+        if (!string.IsNullOrEmpty(result.TeamInputId)) settings.TeamInput = result.TeamInputId;
+        if (!string.IsNullOrEmpty(result.TargetRenderId)) settings.TeamListenOutput = result.TargetRenderId;
+        appLog.Info("audio.setup_ok", $"count={result.Actions.Count}");
+        LoadDevices(refreshReport: false);
+        Persist();
+        RefreshLabels();
+        // Force a team-route verification after configuring VB-CABLE even if the user hasn't enabled the home toggle yet.
+        ShowListenReport(InspectAudio(settings, teamInputAvailable, checkTeam: true, checkMic: settings.NeedsMicrophone, appLog), appLog);
+        if (teamListen.Passed) Confirm(result.Message);
+        else if (teamListen.State == TeamListenState.MicrophoneAccessDenied)
+            Feedback.Text = "音频声道已配置，请点下方「打开麦克风权限」开启桌面应用访问权限。";
+        else Feedback.Text = teamListen.Summary;
     }
     void CheckTeamListen(object sender, RoutedEventArgs e)
     {
@@ -767,11 +879,12 @@ public partial class MainWindow : Window
     {
         if (!ready || refreshing) return;
         if (Device.SelectedItem is AudioChoice d) settings.TeamInput = d.Id;
+        if (ListenOutput.SelectedItem is PlaybackChoice output) settings.TeamListenOutput = output.Id;
         if (Mic.SelectedItem is AudioChoice mic) settings.Microphone = mic.Id;
         if (DictationButton.SelectedItem is TalkKey dictation) settings.DictationKey = dictation.Code;
         if (DirectSendButton.SelectedItem is TalkKey direct) settings.DirectSendKey = direct.Code;
         RefreshAudioOptions();
-        if (sender == Device || sender == Mic)
+        if (sender == Device || sender == Mic || sender == ListenOutput)
         {
             if (TeamListenCard.Visibility == Visibility.Visible) RunTeamListenCheck(logWarning: false);
             else TeamListenPassHint.Visibility = Visibility.Collapsed;
@@ -1027,6 +1140,7 @@ public partial class MainWindow : Window
     }
     internal int DisplayMessage(Message message)
     {
+        ClearSessionWarning();
         if (message.Source == Source.Dictation)
         {
             if (historyOpen)
@@ -1218,7 +1332,7 @@ public partial class MainWindow : Window
                 DisplayMessage(m);
                 if (m.SoundEnd is long end)
                     _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { if (!ct.IsCancellationRequested) lastLatency = Environment.TickCount64 - end; });
-            }), s => Update(() => ShowState(s, true)), s => Update(() => Feedback.Text = s), ct)
+            }), s => Update(() => ShowState(s, true)), s => Update(() => ShowPersistentWarning(s)), ct)
         {
             Log = log,
             ChatAuthorChanged = author => PostCaption(author.Id, Source.Chat, () => RefreshChatAuthor(author)),
@@ -1233,6 +1347,7 @@ public partial class MainWindow : Window
                 if (request.Current) SetReplyPhase(phase);
             })
         };
+        session.Translator.TransientWarning = s => Update(() => ShowSessionWarning(s));
         diagnostics = session.Translator.Diagnostics;
         return session;
     }
@@ -1249,6 +1364,7 @@ public partial class MainWindow : Window
         Render([]); ShowOverlay(config.ReadsChat); ShowState("翻译中", true);
         StartButton.Content = "暂停翻译";
         PreviewTitle.Text = "实时字幕";
+        ClearSessionWarning(clearText: false);
         Feedback.Text = audioNotice;
         if (overlay == null)
         {

@@ -743,9 +743,9 @@ public partial class VoiceTests
             Check(both with { MicrophoneAccessAllowed = false, MicrophoneMuted = true }).State);
 
         var separate = Check(both);
-        Assert.Equal(TeamListenState.TargetDiffersFromMicrophone, separate.State);
+        Assert.Equal(TeamListenState.Ok, separate.State);
+        Assert.True(separate.Passed);
         Assert.Contains(speaker.Label, separate.Summary);
-        Assert.DoesNotContain("检测未通过", separate.Summary);
     }
 
     [Fact]
@@ -853,13 +853,13 @@ public partial class VoiceTests
         Assert.Equal(TeamListenState.Ok, noMic.State);
         Assert.True(noMic.Passed);
 
-        // 同耳麦麦克风（BH900 PRO），侦听指向其他设备（Realtek）则提示核对
-        var micMismatch = TeamListenCheck.Evaluate("cable-out", true,
+        // 收听耳机与麦克风分开选择时直接通过，不做多余提示
+        var separateHeadset = TeamListenCheck.Evaluate("cable-out", true,
             new(true, true, speaker.Id, [headset, speaker, cableRender], speaker, speaker, "BH900 PRO"));
-        Assert.Equal(TeamListenState.TargetDiffersFromMicrophone, micMismatch.State);
-        Assert.False(micMismatch.Passed);
-        Assert.Equal("listen_target_mismatch", micMismatch.LogReason);
-        Assert.Contains("BH900 PRO", micMismatch.Guide);
+        Assert.Equal(TeamListenState.Ok, separateHeadset.State);
+        Assert.True(separateHeadset.Passed);
+        Assert.Null(separateHeadset.LogReason);
+        Assert.Contains(speaker.Label, separateHeadset.Summary);
 
         // 同耳麦麦克风，侦听指向该耳麦（直接或经默认设备）均通过
         var okDefault = TeamListenCheck.Evaluate("cable-out", true,
@@ -940,5 +940,135 @@ public partial class VoiceTests
             checkTeam: false, checkMicrophone: false);
         Assert.Equal(TeamListenState.Unknown, nothingEnabled.State);
         Assert.False(nothingEnabled.Passed);
+    }
+
+    sealed class FakeTeamAudioSystem(TeamAudioSystemState initial, TeamAudioSystemState? afterEnable = null) : ITeamAudioSystem
+    {
+        public TeamAudioSystemState State { get; set; } = initial;
+        public List<string> Enabled { get; } = [];
+        public List<(string Id, bool Multimedia, bool Comm)> Defaults { get; } = [];
+        public List<(string Id, float Fallback)> Audibles { get; } = [];
+        public List<(string CaptureId, string TargetId, bool Restart)> Listens { get; } = [];
+
+        public TeamAudioSystemState ReadState(string preferredTeamInputId) => State;
+
+        public void EnableEndpoint(string deviceId)
+        {
+            Enabled.Add(deviceId);
+            if (afterEnable is { } next) State = next;
+            else
+            {
+                State = State with
+                {
+                    Captures = State.Captures.Select(c => c.Id == deviceId ? c with { Active = true } : c).ToList(),
+                    Renders = State.Renders.Select(r => r.Id == deviceId ? r with { Active = true } : r).ToList()
+                };
+            }
+        }
+
+        public void SetDefaultEndpoint(string deviceId, bool multimediaAndConsole, bool communications) =>
+            Defaults.Add((deviceId, multimediaAndConsole, communications));
+
+        public void EnsureAudible(string deviceId, float fallbackVolume) =>
+            Audibles.Add((deviceId, fallbackVolume));
+
+        public void SetListen(string captureDeviceId, string targetRenderId, bool restart) =>
+            Listens.Add((captureDeviceId, targetRenderId, restart));
+    }
+
+    [Fact]
+    public void TeamAudioSetupPicksPreferredRenderInPriorityOrder()
+    {
+        var headset = new PlaybackChoice("headset", "耳机 (BH900 PRO)", "BH900 PRO");
+        var speaker = new PlaybackChoice("speaker", "扬声器 (Realtek)", "Realtek", IsDefault: true);
+        PlaybackChoice[] both = [headset, speaker];
+
+        Assert.Equal("headset", TeamAudioSetup.PickPreferredRender(both, "headset", "speaker", "Realtek"));
+        Assert.Equal("speaker", TeamAudioSetup.PickPreferredRender(both, "missing", "speaker", "BH900 PRO"));
+        Assert.Equal("headset", TeamAudioSetup.PickPreferredRender(both, "", "", "BH900 PRO"));
+        Assert.Equal("speaker", TeamAudioSetup.PickPreferredRender(both, "", "", "USB Mic"));
+        Assert.Equal("headset", TeamAudioSetup.PickPreferredRender([headset], "", "", ""));
+        Assert.Equal("", TeamAudioSetup.PickPreferredRender([headset, speaker with { IsDefault = false }], "", "", ""));
+        Assert.Equal("", TeamAudioSetup.PickPreferredRender([], "headset", "", ""));
+    }
+
+    [Fact]
+    public void TeamAudioSetupConfiguresFreshVbCableInstallation()
+    {
+        var cableOut = new TeamAudioEndpoint("cable-out", "CABLE Output", Cable: true, Active: false, Muted: true, Volume: 0f);
+        var mic = new TeamAudioEndpoint("mic", "麦克风 (BH900 PRO)", Cable: false, Active: true, Muted: true, Volume: 0f);
+        var cableIn = new TeamAudioEndpoint("cable-in", "CABLE Input", Cable: true, Active: false, Muted: true, Volume: 0f);
+        var headset = new TeamAudioEndpoint("headset", "耳机 (BH900 PRO)", Cable: false, Active: true, Muted: true, Volume: 0f);
+
+        var fake = new FakeTeamAudioSystem(new TeamAudioSystemState(
+            Captures: [cableOut, mic],
+            Renders: [cableIn, headset],
+            DefaultRenderId: cableIn.Id, DefaultRenderIsCable: true,
+            DefaultCommRenderId: cableIn.Id, DefaultCommRenderIsCable: true,
+            DefaultCaptureId: cableOut.Id, DefaultCaptureIsCable: true,
+            DefaultCommCaptureId: cableOut.Id, DefaultCommCaptureIsCable: true,
+            ListenEnabled: false, ListenTargetId: ""));
+
+        var result = TeamAudioSetup.Configure(fake, "", headset.Id, mic.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(cableOut.Id, result.TeamInputId);
+        Assert.Equal(headset.Id, result.TargetRenderId);
+        Assert.Equal([cableOut.Id, cableIn.Id], fake.Enabled);
+        Assert.Equal([(headset.Id, true, true), (mic.Id, true, true)], fake.Defaults);
+        Assert.Equal([
+            (cableOut.Id, TeamAudioSetup.CableFallbackVolume),
+            (cableIn.Id, TeamAudioSetup.CableFallbackVolume),
+            (headset.Id, TeamAudioSetup.HeadsetFallbackVolume),
+            (mic.Id, TeamAudioSetup.MicrophoneFallbackVolume)
+        ], fake.Audibles);
+        Assert.Equal([(cableOut.Id, headset.Id, false)], fake.Listens);
+        Assert.Contains("CABLE Input", result.Message);
+    }
+
+    [Fact]
+    public void TeamAudioSetupRestartsListenOnHeadsetSwitchAndKeepsHealthyDefaultsAndVolumes()
+    {
+        var cableOut = new TeamAudioEndpoint("cable-out", "CABLE Output", Cable: true, Active: true, Muted: false, Volume: 0.9f);
+        var mic = new TeamAudioEndpoint("mic", "USB 麦克风", Cable: false, Active: true, Muted: false, Volume: 0.7f);
+        var cableIn = new TeamAudioEndpoint("cable-in", "CABLE Input", Cable: true, Active: true, Muted: false, Volume: 0.9f);
+        var oldHeadset = new TeamAudioEndpoint("old-headset", "旧耳机", Cable: false, Active: true, Muted: false, Volume: 0.5f);
+        var newHeadset = new TeamAudioEndpoint("new-headset", "新耳机", Cable: false, Active: true, Muted: false, Volume: 0.35f);
+
+        var fake = new FakeTeamAudioSystem(new TeamAudioSystemState(
+            Captures: [cableOut, mic],
+            Renders: [cableIn, oldHeadset, newHeadset],
+            DefaultRenderId: oldHeadset.Id, DefaultRenderIsCable: false,
+            DefaultCommRenderId: oldHeadset.Id, DefaultCommRenderIsCable: false,
+            DefaultCaptureId: mic.Id, DefaultCaptureIsCable: false,
+            DefaultCommCaptureId: mic.Id, DefaultCommCaptureIsCable: false,
+            ListenEnabled: true, ListenTargetId: oldHeadset.Id));
+
+        var result = TeamAudioSetup.Configure(fake, cableOut.Id, newHeadset.Id, mic.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.Empty(fake.Enabled);
+        Assert.Empty(fake.Defaults);
+        Assert.Empty(fake.Audibles);
+        Assert.Equal([(cableOut.Id, newHeadset.Id, true)], fake.Listens);
+    }
+
+    [Fact]
+    public void TeamAudioSetupRejectsMissingCableOrUnselectedHeadset()
+    {
+        var headset = new TeamAudioEndpoint("headset", "耳机", Cable: false, Active: true);
+        var noCable = new FakeTeamAudioSystem(new TeamAudioSystemState([], [headset]));
+        var missingCable = TeamAudioSetup.Configure(noCable, "", headset.Id);
+        Assert.False(missingCable.Succeeded);
+        Assert.Contains("VB-CABLE", missingCable.Message);
+        Assert.Empty(noCable.Listens);
+
+        var cableOut = new TeamAudioEndpoint("cable-out", "CABLE Output", Cable: true, Active: true);
+        var cableIn = new TeamAudioEndpoint("cable-in", "CABLE Input", Cable: true, Active: true);
+        var withCable = new FakeTeamAudioSystem(new TeamAudioSystemState([cableOut], [cableIn, headset]));
+        var missingHeadset = TeamAudioSetup.Configure(withCable, cableOut.Id, "");
+        Assert.False(missingHeadset.Succeeded);
+        Assert.Contains("收听耳机", missingHeadset.Message);
+        Assert.Empty(withCable.Listens);
     }
 }

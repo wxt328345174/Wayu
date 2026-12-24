@@ -4,7 +4,7 @@ using NAudio.Wave;
 
 namespace Wayu;
 
-internal sealed record AudioChoice(string Id, string Label, bool Cable = false)
+internal sealed record AudioChoice(string Id, string Label, bool Cable = false, string Adapter = "", bool IsDefault = false)
 {
     // Use the adapter name as well as endpoint direction. A renamed physical mic must
     // never become eligible for continuous capture just because it is called "CABLE Output".
@@ -12,13 +12,63 @@ internal sealed record AudioChoice(string Id, string Label, bool Cable = false)
         adapter.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) &&
         adapter.Contains("Cable", StringComparison.OrdinalIgnoreCase);
 
+    static string TryReadDefaultId(MMDeviceEnumerator devices, DataFlow flow, Role role, bool excludeCable)
+    {
+        if (!devices.TryGetDefaultAudioEndpoint(flow, role, out var device) || device == null) return "";
+        using (device)
+            return excludeCable && IsCable(device.DeviceFriendlyName) ? "" : device.ID;
+    }
+
     public static List<AudioChoice> Devices()
     {
         List<AudioChoice> list = [];
         using var devices = new MMDeviceEnumerator();
+        string defaultMic = TryReadDefaultId(devices, DataFlow.Capture, Role.Communications, excludeCable: true);
+        if (defaultMic.Length == 0)
+            defaultMic = TryReadDefaultId(devices, DataFlow.Capture, Role.Multimedia, excludeCable: true);
         foreach (var device in devices.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
-            using (device) list.Add(new(device.ID, device.FriendlyName, IsCable(device.DeviceFriendlyName)));
+            using (device)
+            {
+                var adapter = device.DeviceFriendlyName;
+                bool cable = IsCable(adapter);
+                list.Add(new(device.ID, device.FriendlyName, cable, adapter,
+                    !cable && string.Equals(device.ID, defaultMic, StringComparison.OrdinalIgnoreCase)));
+            }
         return list;
+    }
+
+    public static List<PlaybackChoice> PlaybackDevices()
+    {
+        List<PlaybackChoice> list = [];
+        using var devices = new MMDeviceEnumerator();
+        string defaultRender = TryReadDefaultId(devices, DataFlow.Render, Role.Multimedia, excludeCable: true);
+        if (defaultRender.Length == 0)
+            defaultRender = TryReadDefaultId(devices, DataFlow.Render, Role.Communications, excludeCable: true);
+        foreach (var device in devices.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            using (device)
+            {
+                var adapter = device.DeviceFriendlyName;
+                if (IsCable(adapter)) continue;
+                list.Add(new(device.ID, device.FriendlyName, adapter,
+                    string.Equals(device.ID, defaultRender, StringComparison.OrdinalIgnoreCase)));
+            }
+        return list;
+    }
+
+    public static string ReadListenTargetId(string teamInputId)
+    {
+        if (string.IsNullOrEmpty(teamInputId)) return "";
+        try
+        {
+            using var devices = new MMDeviceEnumerator();
+            using var endpoint = devices.GetDevice(teamInputId);
+            if (endpoint.DataFlow != DataFlow.Capture || endpoint.State != DeviceState.Active ||
+                !IsCable(endpoint.DeviceFriendlyName))
+                return "";
+            var props = endpoint.Properties;
+            return TeamListenCheck.ReadListenEnabled(props) ? TeamListenCheck.ReadListenTarget(props) : "";
+        }
+        catch { return ""; }
     }
 
     public static void OpenSoundRecordingSettings() =>
@@ -58,7 +108,6 @@ internal enum TeamListenState
     ListenDisabled,
     TargetIsCable,
     TargetUnavailable,
-    TargetDiffersFromMicrophone,
     MicrophoneUnavailable
 }
 
@@ -85,6 +134,8 @@ internal readonly record struct TeamListenSnapshot(
     bool MicrophoneMuted = false,
     float MicrophoneVolume = 1f);
 
+internal sealed record PlaybackChoice(string Id, string Label, string Adapter = "", bool IsDefault = false);
+
 internal sealed record TeamListenReport(
     TeamListenState State,
     string Badge,
@@ -95,14 +146,20 @@ internal sealed record TeamListenReport(
 {
     public bool Passed => State == TeamListenState.Ok;
     public bool IsWarning => State is not (TeamListenState.Unknown or TeamListenState.Ok);
+    public bool CanAutoConfigure => State is TeamListenState.CableRenderMissing
+        or TeamListenState.DefaultRenderIsCable
+        or TeamListenState.EndpointMuted
+        or TeamListenState.ListenDisabled
+        or TeamListenState.TargetIsCable
+        or TeamListenState.TargetUnavailable;
 }
 
 internal static class TeamListenCheck
 {
-    const float MinVolume = 0.01f;
-    static readonly Guid ListenPropertySet = new("24dbb0fc-9311-4b3d-9cf0-18ff155639d4");
-    static readonly PropertyKey ListenEnabledKey = new(ListenPropertySet, 1);
-    static readonly PropertyKey ListenTargetKey = new(ListenPropertySet, 0);
+    internal const float MinVolume = 0.01f;
+    internal static readonly Guid ListenPropertySet = new("24dbb0fc-9311-4b3d-9cf0-18ff155639d4");
+    internal static readonly PropertyKey ListenEnabledKey = new(ListenPropertySet, 1);
+    internal static readonly PropertyKey ListenTargetKey = new(ListenPropertySet, 0);
 
     const string SetupSteps =
         "1. 安装 VB-CABLE 并重启电脑；\n" +
@@ -321,23 +378,6 @@ internal static class TeamListenCheck
                     $"检测未通过：耳机「{effectiveTarget.Label}」已静音或音量为 0。",
                     "audio_muted");
 
-            string micAdapter = snapshot.MicrophoneAdapter.Trim();
-            if (micAdapter.Length > 0)
-            {
-                var matched = snapshot.ActiveRenderDevices
-                    .Where(d => !d.Cable && string.Equals(d.Adapter.Trim(), micAdapter, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-                if (matched.Count > 0 &&
-                    !matched.Any(m => string.Equals(m.Id, effectiveTarget.Id, StringComparison.OrdinalIgnoreCase)))
-                    return new(
-                        TeamListenState.TargetDiffersFromMicrophone,
-                        "需核对",
-                        $"侦听输出到「{effectiveTarget.Label}」，与所选麦克风对应的播放设备「{matched[0].Label}」不同",
-                        $"你设置的麦克风属于「{micAdapter}」。如果你正戴着这副耳麦，请点右上角「打开声音设置」→ 双击 CABLE Output →「侦听」，把「通过此设备播放」改为「{matched[0].Label}」→ 点「应用」，再回来点「检测」。若你有意分开使用，可继续翻译。",
-                        $"队友原声将播放到「{effectiveTarget.Label}」，请确认是否要与麦克风分开使用。",
-                        "listen_target_mismatch");
-            }
-
             var targetText = usingDefault ? $"默认播放设备（{effectiveTarget.Label}）" : effectiveTarget.Label;
             return new(
                 TeamListenState.Ok,
@@ -418,7 +458,7 @@ internal static class TeamListenCheck
         catch { return (false, "", false, 1f); }
     }
 
-    static bool ReadListenEnabled(PropertyStore properties)
+    internal static bool ReadListenEnabled(PropertyStore properties)
     {
         if (!properties.Contains(ListenEnabledKey)) return false;
         return properties[ListenEnabledKey].Value switch
@@ -432,7 +472,7 @@ internal static class TeamListenCheck
         };
     }
 
-    static string ReadListenTarget(PropertyStore properties)
+    internal static string ReadListenTarget(PropertyStore properties)
     {
         if (!properties.Contains(ListenTargetKey)) return "";
         return (string?)properties[ListenTargetKey].Value ?? "";
@@ -498,6 +538,388 @@ internal static class TeamListenCheck
         {
             return Evaluate(teamInputId, teamInputAvailable, default, checkTeam, checkMicrophone);
         }
+    }
+}
+
+internal readonly record struct TeamAudioEndpoint(
+    string Id,
+    string Label,
+    bool Cable,
+    bool Active,
+    bool Muted = false,
+    float Volume = 1f);
+
+internal readonly record struct TeamAudioSystemState(
+    IReadOnlyList<TeamAudioEndpoint> Captures,
+    IReadOnlyList<TeamAudioEndpoint> Renders,
+    string DefaultRenderId = "",
+    bool DefaultRenderIsCable = false,
+    string DefaultCommRenderId = "",
+    bool DefaultCommRenderIsCable = false,
+    string DefaultCaptureId = "",
+    bool DefaultCaptureIsCable = false,
+    string DefaultCommCaptureId = "",
+    bool DefaultCommCaptureIsCable = false,
+    bool ListenEnabled = false,
+    string ListenTargetId = "");
+
+internal sealed record TeamAudioSetupResult(
+    bool Succeeded,
+    string TeamInputId,
+    string TargetRenderId,
+    IReadOnlyList<string> Actions,
+    string Message);
+
+internal interface ITeamAudioSystem
+{
+    TeamAudioSystemState ReadState(string preferredTeamInputId);
+    void EnableEndpoint(string deviceId);
+    void SetDefaultEndpoint(string deviceId, bool multimediaAndConsole, bool communications);
+    void EnsureAudible(string deviceId, float fallbackVolume);
+    void SetListen(string captureDeviceId, string targetRenderId, bool restart);
+}
+
+internal static class TeamAudioSetup
+{
+    public const float CableFallbackVolume = 1.0f;
+    public const float HeadsetFallbackVolume = 0.5f;
+    public const float MicrophoneFallbackVolume = 0.8f;
+
+    public static string PickPreferredRender(
+        IReadOnlyList<PlaybackChoice> renders,
+        string savedRenderId,
+        string currentListenTargetId,
+        string microphoneAdapter,
+        string defaultRenderId = "")
+    {
+        if (renders.Count == 0) return "";
+        static bool Match(PlaybackChoice item, string id) =>
+            !string.IsNullOrEmpty(id) && string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase);
+
+        if (renders.FirstOrDefault(r => Match(r, savedRenderId)) is { } saved) return saved.Id;
+        if (renders.FirstOrDefault(r => Match(r, currentListenTargetId)) is { } listened) return listened.Id;
+        string adapter = microphoneAdapter.Trim();
+        if (adapter.Length > 0 && renders.FirstOrDefault(r =>
+                string.Equals(r.Adapter.Trim(), adapter, StringComparison.OrdinalIgnoreCase)) is { } paired)
+            return paired.Id;
+        if (renders.FirstOrDefault(r => Match(r, defaultRenderId)) is { } explicitDefault) return explicitDefault.Id;
+        if (renders.FirstOrDefault(r => r.IsDefault) is { } systemDefault) return systemDefault.Id;
+        return renders.Count == 1 ? renders[0].Id : "";
+    }
+
+    static bool NeedsUnmuteOrBoost(TeamAudioEndpoint endpoint) =>
+        endpoint.Muted || endpoint.Volume is >= 0f and < TeamListenCheck.MinVolume;
+
+    public static TeamAudioSetupResult Configure(
+        string preferredTeamInputId,
+        string targetRenderId,
+        string microphoneId = "")
+    {
+        using var system = new WindowsTeamAudioSystem();
+        return Configure(system, preferredTeamInputId, targetRenderId, microphoneId);
+    }
+
+    public static TeamAudioSetupResult Configure(
+        ITeamAudioSystem system,
+        string preferredTeamInputId,
+        string targetRenderId,
+        string microphoneId = "")
+    {
+        var state = system.ReadState(preferredTeamInputId);
+        var cableCaptures = state.Captures.Where(c => c.Cable).ToList();
+        var cableRenders = state.Renders.Where(r => r.Cable).ToList();
+        if (cableCaptures.Count == 0 && cableRenders.Count == 0)
+            return new(false, "", targetRenderId, [],
+                "未检测到 VB-CABLE。请先安装 VB-CABLE 并重启电脑，再回来点「一键配置」。");
+        if (cableCaptures.Count == 0)
+            return new(false, "", targetRenderId, [],
+                "未检测到队友声道 CABLE Output，请重新安装 VB-CABLE 并重启电脑。");
+        if (cableRenders.Count == 0)
+            return new(false, "", targetRenderId, [],
+                "未检测到虚拟播放端 CABLE Input，请重新安装 VB-CABLE 并重启电脑。");
+
+        var targetRender = state.Renders.FirstOrDefault(r =>
+            !r.Cable && r.Active && string.Equals(r.Id, targetRenderId, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(targetRender.Id))
+            return new(false, preferredTeamInputId, "", [],
+                "请先在「收听耳机」中选择当前使用的耳机或扬声器。");
+
+        var cableCapture = cableCaptures.FirstOrDefault(c =>
+            string.Equals(c.Id, preferredTeamInputId, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(cableCapture.Id))
+            cableCapture = cableCaptures.FirstOrDefault(c => c.Active);
+        if (string.IsNullOrEmpty(cableCapture.Id))
+            cableCapture = cableCaptures[0];
+
+        List<string> actions = [];
+        bool enabledAny = false;
+        if (!cableCapture.Active)
+        {
+            system.EnableEndpoint(cableCapture.Id);
+            actions.Add("启用 CABLE Output");
+            enabledAny = true;
+        }
+        if (!cableRenders.Any(r => r.Active))
+        {
+            foreach (var disabledRender in cableRenders.Where(r => !r.Active))
+                system.EnableEndpoint(disabledRender.Id);
+            actions.Add("启用 CABLE Input");
+            enabledAny = true;
+        }
+        if (enabledAny)
+        {
+            state = system.ReadState(cableCapture.Id);
+            cableCapture = state.Captures.FirstOrDefault(c =>
+                string.Equals(c.Id, cableCapture.Id, StringComparison.OrdinalIgnoreCase));
+            cableRenders = state.Renders.Where(r => r.Cable).ToList();
+            targetRender = state.Renders.FirstOrDefault(r =>
+                !r.Cable && r.Active && string.Equals(r.Id, targetRenderId, StringComparison.OrdinalIgnoreCase));
+            if (!cableCapture.Active || !cableRenders.Any(r => r.Active))
+                return new(false, cableCapture.Id, targetRenderId, actions,
+                    "已尝试启用 VB-CABLE 设备但尚未上线，请点「刷新设备」后重试，或在系统声音面板手动启用。");
+            if (string.IsNullOrEmpty(targetRender.Id))
+                return new(false, cableCapture.Id, "", actions,
+                    "所选耳机已断开，请重新选择「收听耳机」后再试。");
+        }
+
+        if (state.DefaultRenderIsCable || state.DefaultCommRenderIsCable)
+        {
+            system.SetDefaultEndpoint(targetRender.Id, state.DefaultRenderIsCable, state.DefaultCommRenderIsCable);
+            actions.Add("恢复默认播放设备");
+        }
+
+        var physicalMics = state.Captures.Where(c => !c.Cable && c.Active).ToList();
+        var chosenMic = !string.IsNullOrEmpty(microphoneId)
+            ? physicalMics.FirstOrDefault(c => string.Equals(c.Id, microphoneId, StringComparison.OrdinalIgnoreCase))
+            : default;
+        var restoreMic = !string.IsNullOrEmpty(chosenMic.Id)
+            ? chosenMic
+            : physicalMics.Count == 1 ? physicalMics[0] : default;
+        if (!string.IsNullOrEmpty(restoreMic.Id) && (state.DefaultCaptureIsCable || state.DefaultCommCaptureIsCable))
+        {
+            system.SetDefaultEndpoint(restoreMic.Id, state.DefaultCaptureIsCable, state.DefaultCommCaptureIsCable);
+            actions.Add("恢复默认麦克风");
+        }
+
+        if (NeedsUnmuteOrBoost(cableCapture))
+        {
+            system.EnsureAudible(cableCapture.Id, CableFallbackVolume);
+            actions.Add("恢复 CABLE Output 音量");
+        }
+        bool boostedCableRender = false;
+        foreach (var render in cableRenders.Where(r => r.Active))
+        {
+            if (!NeedsUnmuteOrBoost(render)) continue;
+            system.EnsureAudible(render.Id, CableFallbackVolume);
+            boostedCableRender = true;
+        }
+        if (boostedCableRender) actions.Add("恢复 CABLE Input 音量");
+
+        if (NeedsUnmuteOrBoost(targetRender))
+        {
+            system.EnsureAudible(targetRender.Id, HeadsetFallbackVolume);
+            actions.Add("恢复耳机音量");
+        }
+        if (!string.IsNullOrEmpty(chosenMic.Id) && NeedsUnmuteOrBoost(chosenMic))
+        {
+            system.EnsureAudible(chosenMic.Id, MicrophoneFallbackVolume);
+            actions.Add("恢复麦克风音量");
+        }
+
+        bool sameListen = state.ListenEnabled &&
+            string.Equals(state.ListenTargetId, targetRender.Id, StringComparison.OrdinalIgnoreCase);
+        system.SetListen(cableCapture.Id, targetRender.Id, restart: state.ListenEnabled);
+        actions.Add(sameListen ? $"刷新原声监听 → {targetRender.Label}" : $"开启原声监听 → {targetRender.Label}");
+
+        string detail = string.Join("、", actions);
+        return new(true, cableCapture.Id, targetRender.Id, actions,
+            $"已完成配置（{detail}）。最后请在游戏「语音聊天」里把输出设备选为 CABLE Input。");
+    }
+}
+
+internal sealed class WindowsTeamAudioSystem : ITeamAudioSystem, IDisposable
+{
+    static readonly Guid ClsidPolicyConfigClient = new("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9");
+    readonly IPolicyConfig policy;
+
+    public WindowsTeamAudioSystem()
+    {
+        var type = Type.GetTypeFromCLSID(ClsidPolicyConfigClient)
+            ?? throw new InvalidOperationException("无法初始化 Windows 音频策略接口。");
+        policy = (IPolicyConfig)(Activator.CreateInstance(type)
+            ?? throw new InvalidOperationException("无法创建 Windows 音频策略对象。"));
+    }
+
+    public void Dispose() => Marshal.ReleaseComObject(policy);
+
+    static (bool Muted, float Volume) TryReadVolume(MMDevice device)
+    {
+        if (device.State != DeviceState.Active) return (false, float.NaN);
+        try
+        {
+            var volume = device.AudioEndpointVolume;
+            return (volume.Mute, volume.MasterVolumeLevelScalar);
+        }
+        catch { return (false, float.NaN); }
+    }
+
+    static TeamAudioEndpoint ReadEndpoint(MMDevice device)
+    {
+        var (muted, volume) = TryReadVolume(device);
+        return new(device.ID, device.FriendlyName, AudioChoice.IsCable(device.DeviceFriendlyName),
+            device.State == DeviceState.Active, muted, volume);
+    }
+
+    static (string Id, bool Cable) TryReadDefault(MMDeviceEnumerator devices, DataFlow flow, Role role)
+    {
+        if (!devices.TryGetDefaultAudioEndpoint(flow, role, out var device) || device == null)
+            return ("", false);
+        using (device) return (device.ID, AudioChoice.IsCable(device.DeviceFriendlyName));
+    }
+
+    public TeamAudioSystemState ReadState(string preferredTeamInputId)
+    {
+        using var devices = new MMDeviceEnumerator();
+        List<TeamAudioEndpoint> captures = [];
+        List<TeamAudioEndpoint> renders = [];
+
+        foreach (var device in devices.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active | DeviceState.Disabled))
+            using (device)
+            {
+                try { captures.Add(ReadEndpoint(device)); }
+                catch { continue; }
+            }
+        foreach (var device in devices.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active | DeviceState.Disabled))
+            using (device)
+            {
+                try { renders.Add(ReadEndpoint(device)); }
+                catch { continue; }
+            }
+
+        var (defRenderId, defRenderCable) = TryReadDefault(devices, DataFlow.Render, Role.Multimedia);
+        var (defCommRenderId, defCommRenderCable) = TryReadDefault(devices, DataFlow.Render, Role.Communications);
+        var (defCapId, defCapCable) = TryReadDefault(devices, DataFlow.Capture, Role.Multimedia);
+        var (defCommCapId, defCommCapCable) = TryReadDefault(devices, DataFlow.Capture, Role.Communications);
+
+        bool listenEnabled = false;
+        string listenTargetId = "";
+        var team = captures.FirstOrDefault(c => c.Cable && c.Active &&
+            string.Equals(c.Id, preferredTeamInputId, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(team.Id))
+            team = captures.FirstOrDefault(c => c.Cable && c.Active);
+        if (!string.IsNullOrEmpty(team.Id))
+        {
+            try
+            {
+                using var endpoint = devices.GetDevice(team.Id);
+                var props = endpoint.Properties;
+                listenEnabled = TeamListenCheck.ReadListenEnabled(props);
+                if (listenEnabled) listenTargetId = TeamListenCheck.ReadListenTarget(props);
+            }
+            catch { }
+        }
+
+        return new(captures, renders, defRenderId, defRenderCable, defCommRenderId, defCommRenderCable,
+            defCapId, defCapCable, defCommCapId, defCommCapCable, listenEnabled, listenTargetId);
+    }
+
+    public void EnableEndpoint(string deviceId)
+    {
+        Marshal.ThrowExceptionForHR(policy.SetEndpointVisibility(deviceId, true));
+        using var devices = new MMDeviceEnumerator();
+        for (int i = 0; i < 20; i++)
+        {
+            try
+            {
+                using var endpoint = devices.GetDevice(deviceId);
+                if (endpoint.State == DeviceState.Active) return;
+            }
+            catch { }
+            Thread.Sleep(50);
+        }
+    }
+
+    public void SetDefaultEndpoint(string deviceId, bool multimediaAndConsole, bool communications)
+    {
+        if (multimediaAndConsole)
+        {
+            Marshal.ThrowExceptionForHR(policy.SetDefaultEndpoint(deviceId, 0)); // eConsole
+            Marshal.ThrowExceptionForHR(policy.SetDefaultEndpoint(deviceId, 1)); // eMultimedia
+        }
+        if (communications)
+            Marshal.ThrowExceptionForHR(policy.SetDefaultEndpoint(deviceId, 2)); // eCommunications
+    }
+
+    public void EnsureAudible(string deviceId, float fallbackVolume)
+    {
+        using var devices = new MMDeviceEnumerator();
+        using var endpoint = devices.GetDevice(deviceId);
+        var volume = endpoint.AudioEndpointVolume;
+        if (volume.Mute) volume.Mute = false;
+        if (volume.MasterVolumeLevelScalar < TeamListenCheck.MinVolume)
+            volume.MasterVolumeLevelScalar = Math.Clamp(fallbackVolume, 0.05f, 1.0f);
+    }
+
+    public void SetListen(string captureDeviceId, string targetRenderId, bool restart)
+    {
+        if (restart)
+        {
+            WriteBoolProperty(captureDeviceId, 1, false);
+            Thread.Sleep(60);
+        }
+        WriteStringProperty(captureDeviceId, 0, targetRenderId);
+        WriteBoolProperty(captureDeviceId, 1, true);
+    }
+
+    void WriteBoolProperty(string deviceId, int propertyId, bool value)
+    {
+        var key = new NativePropertyKey(TeamListenCheck.ListenPropertySet, propertyId);
+        var pv = new NativePropVariant { Vt = 11, BoolVal = value ? (short)-1 : (short)0 }; // VT_BOOL
+        Marshal.ThrowExceptionForHR(policy.SetPropertyValue(deviceId, false, ref key, ref pv));
+    }
+
+    void WriteStringProperty(string deviceId, int propertyId, string value)
+    {
+        var ptr = Marshal.StringToCoTaskMemUni(value);
+        try
+        {
+            var key = new NativePropertyKey(TeamListenCheck.ListenPropertySet, propertyId);
+            var pv = new NativePropVariant { Vt = 31, PtrVal = ptr }; // VT_LPWSTR
+            Marshal.ThrowExceptionForHR(policy.SetPropertyValue(deviceId, false, ref key, ref pv));
+        }
+        finally { Marshal.FreeCoTaskMem(ptr); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativePropertyKey(Guid formatId, int propertyId)
+    {
+        public Guid FormatId = formatId;
+        public int PropertyId = propertyId;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    struct NativePropVariant
+    {
+        [FieldOffset(0)] public ushort Vt;
+        [FieldOffset(8)] public short BoolVal;
+        [FieldOffset(8)] public IntPtr PtrVal;
+    }
+
+    [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPolicyConfig
+    {
+        [PreserveSig] int GetMixFormat(string deviceName, out IntPtr format);
+        [PreserveSig] int GetDeviceFormat(string deviceName, [MarshalAs(UnmanagedType.Bool)] bool defaultFormat, out IntPtr format);
+        [PreserveSig] int ResetDeviceFormat(string deviceName);
+        [PreserveSig] int SetDeviceFormat(string deviceName, IntPtr endpointFormat, IntPtr mixFormat);
+        [PreserveSig] int GetProcessingPeriod(string deviceName, [MarshalAs(UnmanagedType.Bool)] bool defaultPeriod, out long defaultVal, out long minVal);
+        [PreserveSig] int SetProcessingPeriod(string deviceName, ref long period);
+        [PreserveSig] int GetShareMode(string deviceName, out IntPtr mode);
+        [PreserveSig] int SetShareMode(string deviceName, IntPtr mode);
+        [PreserveSig] int GetPropertyValue(string deviceName, [MarshalAs(UnmanagedType.Bool)] bool fxStore, ref NativePropertyKey key, out NativePropVariant value);
+        [PreserveSig] int SetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string deviceName, [MarshalAs(UnmanagedType.Bool)] bool fxStore, ref NativePropertyKey key, ref NativePropVariant value);
+        [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string deviceName, int role);
+        [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string deviceName, [MarshalAs(UnmanagedType.Bool)] bool visible);
     }
 }
 

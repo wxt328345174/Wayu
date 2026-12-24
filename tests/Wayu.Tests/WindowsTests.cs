@@ -1756,27 +1756,43 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             int micPrivacyOpened = 0;
             string? inspectedMic = null;
             var options = new Options { TextEnabled = false, TeamVoiceEnabled = true, TeamInput = "team", Microphone = "mic" };
+            (string Team, string Render, string Mic)? configured = null;
             var window = new MainWindow(options, _ => { }, new MemoryVault(),
-                () => [new("team", "CABLE Output (VB-Audio Virtual Cable)", true), new("mic", "麦克风 (BH900 PRO)")],
+                () => [new("team", "CABLE Output (VB-Audio Virtual Cable)", true), new("mic", "麦克风 (BH900 PRO)", false, "BH900 PRO")],
                 new(writer), supportFiles: syntheticSupport,
                 inspectTeamListen: (id, available, mic, checkTeam, checkMic) =>
                 {
                     inspectedMic = mic;
                     return available && id == "team" ? current : TeamListenCheck.Evaluate(id, available, default, checkTeam, checkMic);
-                })
+                },
+                listPlaybackDevices: () => [
+                    new("speaker", "扬声器 (Realtek)", "Realtek", IsDefault: true),
+                    new(headset.Id, "耳机 (BH900 PRO)", "BH900 PRO")
+                ])
             {
                 OpenSoundSettings = () => soundPanelOpened++,
-                OpenMicPrivacySettings = () => micPrivacyOpened++
+                OpenMicPrivacySettings = () => micPrivacyOpened++,
+                ConfigureTeamAudio = (teamId, renderId, micId) =>
+                {
+                    configured = (teamId, renderId, micId);
+                    current = TeamListenCheck.Evaluate("team", true,
+                        new(true, true, renderId, [headset, cableRender], headset, headset, "BH900 PRO",
+                            MicrophoneAccessAllowed: true, MicrophoneAvailable: true));
+                    return new(true, "team", renderId, ["开启原声监听"], "已完成配置。最后请在游戏里把语音输出选为 CABLE Input。");
+                }
             };
 
-            // 初始不常驻显示提示卡片、通过标记或权限按钮
+            // 初始不常驻显示提示卡片、通过标记或权限按钮，且按同耳麦适配器预选收听耳机
             Assert.Equal(Visibility.Collapsed, window.TeamListenCard.Visibility);
             Assert.Equal(Visibility.Collapsed, window.TeamListenPassHint.Visibility);
             Assert.Equal(Visibility.Collapsed, window.OpenMicPrivacyButton.Visibility);
+            Assert.Null(window.FindName("FixTeamListenButton"));
+            Assert.Equal(headset.Id, options.TeamListenOutput);
 
             window.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
             var root = (FrameworkElement)window.Content;
             RenderPanel(root, 778, 535, "AudioCardButtonsNarrow");
+            Assert.True(window.AutoConfigureAudioButton.TranslatePoint(new Point(0, 0), window.AudioCardHeading).X >= window.AudioCardHeading.ActualWidth);
             Assert.True(window.CheckTeamListenButton.TranslatePoint(new Point(0, 0), window.AudioCard).X >= 0);
             Assert.True(window.OpenSoundSettingsButton.TranslatePoint(new Point(window.OpenSoundSettingsButton.ActualWidth, 0), window.AudioCard).X <= window.AudioCard.ActualWidth);
 
@@ -1806,24 +1822,35 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             Assert.Equal(1, micPrivacyOpened);
             Assert.Contains(writer.Recent(), e => e.Code == "audio.listen_warn" && e.Matches("reason=mic_access_denied"));
 
-            // 修复后再点「检测」：自动收起卡片与权限按钮，按钮旁显示绿色「检测通过」
-            current = TeamListenCheck.Evaluate("team", true,
-                new(true, true, headset.Id, [headset, cableRender], headset, headset, "BH900 PRO",
-                    MicrophoneAccessAllowed: true, MicrophoneAvailable: true));
-            window.CheckTeamListenButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            // 点「一键配置」：按所选耳机执行配置、写日志并自动复检通过
+            window.AutoConfigureAudioButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(("team", headset.Id, "mic"), configured);
             Assert.Equal(Visibility.Collapsed, window.TeamListenCard.Visibility);
             Assert.Equal(Visibility.Collapsed, window.OpenMicPrivacyButton.Visibility);
             Assert.Equal(Visibility.Visible, window.TeamListenPassHint.Visibility);
             Assert.Equal("检测通过", window.TeamListenPassText.Text);
-            Assert.Contains("检测通过", window.Feedback.Text);
+            Assert.Contains("CABLE Input", window.Feedback.Text);
+            Assert.Contains(writer.Recent(), e => e.Code == "audio.setup_ok" && e.Matches("count=1"));
             RenderPanel(root, 778, 535, "AudioCardPassHintNarrow");
+            Assert.True(window.TeamListenPassHint.TranslatePoint(new Point(0, 0), window.AudioCardHeading).X >= window.AudioCardHeading.ActualWidth);
             Assert.True(window.TeamListenPassHint.TranslatePoint(new Point(0, 0), window.AudioCard).X >= 0);
+            Assert.True(window.TeamListenPassHint.TranslatePoint(new Point(window.TeamListenPassHint.ActualWidth, 0), window.AutoConfigureAudioButton).X <= 0);
             Assert.True(window.TeamListenPassHint.TranslatePoint(new Point(window.TeamListenPassHint.ActualWidth, 0), window.CheckTeamListenButton).X <= 0);
 
             // 变更设备后收起旧的通过标记
             window.Mic.RaiseEvent(new SelectionChangedEventArgs(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, Array.Empty<object>(), Array.Empty<object>()));
             Assert.Equal(Visibility.Collapsed, window.TeamListenPassHint.Visibility);
             window.Close();
+
+            // 首次无麦克风配置时自动预选系统默认独立麦克风
+            var freshOptions = new Options();
+            var freshWindow = new MainWindow(freshOptions, _ => { }, new MemoryVault(),
+                () => [new("team", "CABLE Output", true), new("mic-default", "默认耳麦", false, "BH900 PRO", IsDefault: true)],
+                supportFiles: syntheticSupport,
+                listPlaybackDevices: () => [new("headset", "耳机 (BH900 PRO)", "BH900 PRO")]);
+            Assert.Equal("mic-default", freshOptions.Microphone);
+            Assert.Equal("headset", freshOptions.TeamListenOutput);
+            freshWindow.Close();
         }
         finally
         {
@@ -3768,4 +3795,53 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             }
         }, 25);
     }
+
+    [Fact]
+    public Task SessionWarningClearsOnMessageOrExpiryWithoutClearingPersistentNotice() => ui.RunAsync(_ =>
+    {
+        var window = new MainWindow(new Options(), _ => { }, new MemoryVault(), () => []);
+        try
+        {
+            window.SessionWarningDuration = TimeSpan.FromMilliseconds(80);
+            window.ShowSessionWarning("服务请求未成功（400）。");
+            Assert.Equal("服务请求未成功（400）。", window.Feedback.Text);
+
+            window.DisplayMessage(new(1, 100, Source.Chat, "Peer", "ready", "准备好了"));
+            Assert.Equal("", window.Feedback.Text);
+
+            window.ShowSessionWarning("服务请求未成功（400）。");
+            Assert.Equal("服务请求未成功（400）。", window.Feedback.Text);
+            var deadline = Environment.TickCount64 + 1500;
+            while (window.Feedback.Text.Length != 0 && Environment.TickCount64 < deadline)
+            {
+                DispatcherFrame frame = new();
+                window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+                Dispatcher.PushFrame(frame);
+                Thread.Sleep(15);
+            }
+            Assert.Equal("", window.Feedback.Text);
+
+            window.ShowSessionWarning("服务请求未成功（400）。");
+            const string persistent = "系统无法从采集画面中排除字幕窗。本次仅在主页显示字幕，暂停后可重试。";
+            window.Feedback.Text = persistent;
+            window.DisplayMessage(new(2, 200, Source.Chat, "Peer", "go", "冲"));
+            Assert.Equal(persistent, window.Feedback.Text);
+            Thread.Sleep(110);
+            DispatcherFrame settle = new();
+            window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => settle.Continue = false));
+            Dispatcher.PushFrame(settle);
+            Assert.Equal(persistent, window.Feedback.Text);
+
+            window.ShowSessionWarning("服务请求未成功（400）。");
+            window.ShowSessionWarning("服务审核未通过，已跳过本次内容（400）。");
+            window.DisplayMessage(new(3, 300, Source.Voice, "", "go", "冲"));
+            Assert.Equal(persistent, window.Feedback.Text);
+            window.ShowSessionWarning("服务请求未成功（400）。");
+            const string device = "麦克风不可用，请检查设备和录音权限。";
+            window.ShowPersistentWarning(device);
+            window.DisplayMessage(new(4, 400, Source.Chat, "Peer", "go", "冲"));
+            Assert.Equal(device, window.Feedback.Text);
+        }
+        finally { window.Close(); }
+    }, 15);
 }

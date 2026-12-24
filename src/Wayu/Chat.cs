@@ -32,6 +32,7 @@ internal readonly record struct ChatMatchKey(string Channel, string Speaker, str
 {
     internal bool FromSelf => Evidence is SpeakerEvidence.Color or SpeakerEvidence.Nickname or SpeakerEvidence.Label;
     internal bool Confirmed => Evidence is SpeakerEvidence.Nickname or SpeakerEvidence.Label;
+    internal string? RereadChannel { get; init; }
 }
 public record ChatLine(string Channel, string Speaker, string Body)
 {
@@ -48,11 +49,16 @@ public record ChatLine(string Channel, string Speaker, string Body)
         var other => other
     };
 
+    internal static bool IsKnownChannel(string channel) => NormalizeChannel(channel) is
+        "队伍" or "全体" or "密语" or "TEAM" or "ALL" or "WHISPER";
+
     internal bool ColorSelf { get; init; }
     internal bool ColorTeam { get; init; }
     internal bool ColorAll { get; init; }
     internal string? ChannelCandidate { get; init; }
     internal ChatEvidence? Evidence { get; init; }
+    internal SpeakerOutline? Outline { get; init; }
+    internal bool Segmented { get; init; }
     internal ChatAuthor? Author { get; init; }
     internal string? DisplayBody { get; init; }
 
@@ -415,6 +421,7 @@ public static partial class ChatParser
                 {
                     ColorSelf = line.Ink.Self, ColorTeam = line.Ink.Header == ChatHeader.Team,
                     ColorAll = line.Ink.Header == ChatHeader.All, ChannelCandidate = candidate,
+                    Outline = line.Outline, Segmented = line.Segmented,
                     Evidence = ChatEvidence.Parse(line, text, contentStart, contentStart + colon,
                         contentStart + content.Length, hasChannel),
                     DisplayBody = displayBody == normalizedBody ? null : displayBody

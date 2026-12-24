@@ -722,19 +722,22 @@
                           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                             <Border Name="TeamListenPassHint" Visibility="Collapsed" CornerRadius="4"
                                     Background="{DynamicResource SuccessBg}" BorderBrush="{DynamicResource SuccessBorder}" BorderThickness="1"
-                                    Padding="8,3" Margin="0,0,8,0" VerticalAlignment="Center">
+                                    Padding="7,3" Margin="0,0,6,0" VerticalAlignment="Center">
                               <TextBlock Name="TeamListenPassText" Foreground="{DynamicResource SuccessInk}" FontSize="12" FontWeight="SemiBold" Text="检测通过"/>
                             </Border>
+                            <Button Name="AutoConfigureAudioButton" Content="一键配置" Style="{StaticResource Primary}"
+                                    Tag="&#xE90F;" Click="AutoConfigureAudio" MinHeight="28" Padding="9,3" FontSize="12" Margin="0,0,6,0"
+                                    ToolTip="按所选设备自动启用 VB-CABLE、恢复被抢占的默认设备、取消静音并开启原声监听。"/>
                             <Button Name="CheckTeamListenButton" Content="检测" Style="{StaticResource SubtleButton}" BorderBrush="{DynamicResource Line}" Background="{DynamicResource SurfaceSubtle}"
-                                    Tag="&#xE9D5;" Click="CheckTeamListen" MinHeight="28" Padding="10,3" FontSize="12" Margin="0,0,8,0"
+                                    Tag="&#xE9D5;" Click="CheckTeamListen" MinHeight="28" Padding="9,3" FontSize="12" Margin="0,0,6,0"
                                     ToolTip="检测语音设备配置与麦克风权限"/>
                             <Button Name="OpenSoundSettingsButton" Content="打开声音设置" Style="{StaticResource SubtleButton}" BorderBrush="{DynamicResource Line}" Background="{DynamicResource SurfaceSubtle}"
-                                    Tag="&#xE767;" Click="OpenSystemSoundSettings" MinHeight="28" Padding="10,3" FontSize="12" Margin="0,0,8,0"
+                                    Tag="&#xE767;" Click="OpenSystemSoundSettings" MinHeight="28" Padding="9,3" FontSize="12" Margin="0,0,6,0"
                                     ToolTip="打开 Windows 声音面板「录制」页，配置 CABLE Output 侦听。"/>
                             <Button Content="刷新设备" Style="{StaticResource SubtleButton}" BorderBrush="{DynamicResource Line}" Background="{DynamicResource SurfaceSubtle}"
-                                    Tag="&#xE72C;" Click="RefreshDevices" MinHeight="28" Padding="10,3" FontSize="12"/>
+                                    Tag="&#xE72C;" Click="RefreshDevices" MinHeight="28" Padding="9,3" FontSize="12"/>
                           </StackPanel>
-                          <StackPanel Orientation="Horizontal">
+                          <StackPanel Name="AudioCardHeading" Orientation="Horizontal" HorizontalAlignment="Left">
                             <Border Style="{StaticResource IconBadge}" Width="24" Height="24" Margin="0,0,8,0">
                               <TextBlock Text="&#xE720;" FontFamily="{StaticResource Symbols}" FontSize="12" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center"/>
                             </Border>
@@ -743,12 +746,15 @@
                         </DockPanel>
                         <Grid>
                           <Grid.ColumnDefinitions><ColumnDefinition Width="90"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                          <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                          <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
                           <TextBlock Text="队友声道" Foreground="{DynamicResource InkSecondary}" ToolTip="语音输出选 CABLE Input，在 Windows 侦听 CABLE Output。" Margin="0,0,0,10"/>
                           <ComboBox Grid.Column="1" Name="Device" AutomationProperties.Name="队友声道" ItemTemplate="{StaticResource DeviceName}"
                                     ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,10" SelectionChanged="OptionChanged"/>
-                          <TextBlock Grid.Row="1" Text="麦克风" Foreground="{DynamicResource InkSecondary}"/>
-                          <ComboBox Grid.Column="1" Grid.Row="1" Name="Mic" AutomationProperties.Name="麦克风" ItemTemplate="{StaticResource DeviceName}"
+                          <TextBlock Grid.Row="1" Text="收听耳机" Foreground="{DynamicResource InkSecondary}" ToolTip="选择用来听队友原声的耳机或扬声器，再点右上角「一键配置」。" Margin="0,0,0,10"/>
+                          <ComboBox Grid.Row="1" Grid.Column="1" Name="ListenOutput" AutomationProperties.Name="收听耳机" ItemTemplate="{StaticResource DeviceName}"
+                                    ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" Margin="0,0,0,10" SelectionChanged="OptionChanged"/>
+                          <TextBlock Grid.Row="2" Text="麦克风" Foreground="{DynamicResource InkSecondary}"/>
+                          <ComboBox Grid.Row="2" Grid.Column="1" Name="Mic" AutomationProperties.Name="麦克风" ItemTemplate="{StaticResource DeviceName}"
                                     ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}" SelectionChanged="OptionChanged"/>
                         </Grid>
                         <Border Name="TeamListenCard" Visibility="Collapsed" CornerRadius="6" BorderThickness="1" Background="{DynamicResource SurfaceSubtle}" BorderBrush="{DynamicResource Line}" Padding="10,8" Margin="0,10,0,0">

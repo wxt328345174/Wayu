@@ -562,6 +562,97 @@ public class OcrTests(ITestOutputHelper output)
         Assert.Equal(lines, engine.Read(marks, default, out _, out reused));
         Assert.Equal(0, reused);
     }
+
+    [Fact]
+    public void ColoredInputPromptsNeverDispatchEvenInsideCaptureRegion()
+    {
+        using var engine = new LocalOcr();
+        using var face = SKTypeface.FromFamilyName("Microsoft YaHei UI");
+        using var paint = new SKPaint { IsAntialias = true };
+        using var api = new OfflineChatStub();
+        var session = new LiveSession(new(), api.Services, _ => Assert.Fail(), _ => { }, Assert.Fail, default);
+        foreach (string label in new[] { "所有玩家", "全体玩家", "全體玩家" })
+        foreach (int size in new[] { 16, 18, 20, 22, 24 })
+        {
+            using var frame = new SKBitmap(560, 60, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using var canvas = new SKCanvas(frame);
+            using var font = new SKFont(face, size);
+            canvas.Clear(SKColor.Parse("#201418"));
+            paint.Color = Blue;
+            canvas.DrawText(label, 14, 40, SKTextAlign.Left, font, paint);
+            paint.Color = SKColors.White;
+            canvas.DrawText(": hold flank", 18 + font.MeasureText(label), 40, SKTextAlign.Left, font, paint);
+            var tracker = new ChatTracker();
+            LiveSession.PendingChat? pending = null;
+            for (int i = 0; i < 2; i++)
+            {
+                var scan = engine.ReadDetailed(frame, default);
+                var (checkedScan, rows) = engine.RefineTail(scan, ChatParser.Parse(scan.Rows), null, default);
+                Assert.NotEmpty(Assert.Single(checkedScan.Rows).Text);
+                Assert.DoesNotContain(rows, row => row.Eligible);
+                session.ProcessChatScan(tracker, ref pending, checkedScan, rows, 220L * session.Scans, i == 0, frame);
+                Assert.Null(pending);
+            }
+        }
+        Assert.Empty(api.Prompts);
+        Assert.Equal(0, session.ChatRows);
+    }
+
+    [Fact]
+    public void NonDictionaryNicknameRecoversCleanWhiteBodyAndStableInkSpeaker()
+    {
+        using var engine = new LocalOcr();
+        using var face = SKTypeface.FromFamilyName("Microsoft YaHei UI");
+        using var font = new SKFont(face, 22);
+        using var paint = new SKPaint { IsAntialias = true };
+
+        SKBitmap Render(string background, params (string Channel, SKColor Color, string Speaker, string Body)[] rows)
+        {
+            var bmp = new SKBitmap(560, 26 + rows.Length * 36, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using var canvas = new SKCanvas(bmp);
+            canvas.Clear(SKColor.Parse(background));
+            float y = 32;
+            foreach (var (channel, color, speaker, body) in rows)
+            {
+                float x = 14;
+                paint.Color = color;
+                canvas.DrawText(channel, x, y, SKTextAlign.Left, font, paint);
+                x += font.MeasureText(channel) + 14;
+                canvas.DrawText(speaker, x, y, SKTextAlign.Left, font, paint);
+                x += font.MeasureText(speaker) + 8;
+                paint.Color = SKColors.White;
+                canvas.DrawText(": " + body, x, y, SKTextAlign.Left, font, paint);
+                y += 36;
+            }
+            return bmp;
+        }
+
+        using var frame1 = Render("#201418",
+            ("(廣播)", Gold, "系統", "ignore this"),
+            ("(隊伍)", Blue, "ТестИмя", "smoke"),
+            ("(所有玩家)", Red, "ИгрокАбв", "noob clove"));
+        var scan1 = engine.ReadDetailed(frame1, default);
+        var parsed1 = ChatParser.Parse(scan1.Rows);
+        var players1 = parsed1.Where(r => r.Eligible).ToArray();
+        Assert.Equal(2, players1.Length);
+        Assert.True(players1[0].Segmented);
+        Assert.Equal("队伍", ChatLine.NormalizeChannel(players1[0].Channel));
+        Assert.Equal("smoke", players1[0].Body.Trim());
+        Assert.Equal("全体", ChatLine.NormalizeChannel(players1[1].Channel));
+        Assert.Equal("noob clove", players1[1].Body.Trim());
+
+        var tracker = new ChatTracker();
+        var emitted1 = tracker.Advance(parsed1).ToArray();
+        Assert.Single(emitted1);
+        Assert.Equal("noob clove", emitted1[0].Body.Trim());
+
+        // Slightly different backdrop must keep matching the same ink speaker without duplicating.
+        using var frame2 = Render("#2a1920",
+            ("(隊伍)", Blue, "ТестИмя", "smoke"),
+            ("(所有玩家)", Red, "ИгрокАбв", "noob clove"));
+        var parsed2 = ChatParser.Parse(engine.ReadDetailed(frame2, default).Rows);
+        Assert.Empty(tracker.Advance(parsed2));
+    }
 }
 
 internal static class ChatFixture

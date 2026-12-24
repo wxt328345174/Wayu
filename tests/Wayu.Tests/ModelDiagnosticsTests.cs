@@ -210,4 +210,66 @@ public class ModelDiagnosticsTests : IDisposable
             Assert.Contains("httpFailed=1", tx.ModelSummary);
         }
     }
+
+    [Theory]
+    [InlineData(400, "DataInspectionFailed", true)]
+    [InlineData(400, "InvalidFile.Audio", true)]
+    [InlineData(400, "Unknown", true)]
+    [InlineData(502, "Unknown", true)]
+    [InlineData(503, "Unknown", true)]
+    [InlineData(400, "InvalidParameter", false)]
+    [InlineData(400, "insufficient_quota", false)]
+    [InlineData(401, "Unknown", false)]
+    [InlineData(429, "Throttling", false)]
+    public async Task OnlyContentOrUnclassifiedBadRequestsExpire(int status, string code, bool transient)
+    {
+        using var handler = new Stub((_, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status)
+        { Content = JsonContent.Create(new { code }) }));
+        using var http = new HttpClient(handler);
+        List<bool> warnings = [];
+        var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), _ => warnings.Add(false), default)
+        { TransientWarning = _ => warnings.Add(true) };
+        await tx.VoiceAsync(new(10, 110, new byte[3244]));
+        Assert.Equal(transient, Assert.Single(warnings));
+    }
+
+    [Fact]
+    public async Task SingleRequestTimeoutUsesTransientWarning()
+    {
+        using var handler = new Stub((_, _) => Task.FromException<HttpResponseMessage>(new TaskCanceledException("timeout")));
+        using var http = new HttpClient(handler);
+        List<bool> warnings = [];
+        var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), _ => warnings.Add(false), default)
+        { TransientWarning = _ => warnings.Add(true) };
+        await tx.VoiceAsync(new(10, 110, new byte[3244]));
+        Assert.True(Assert.Single(warnings));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"DataInspectionFailed","message":"secret-body-text"}""", "data_inspection", "服务审核未通过，已跳过本次内容（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"InvalidParameter","message":"secret-param"}""", "invalid_parameter", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"InvalidFile.Audio","message":"secret-audio"}""", "invalid_audio", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.TooManyRequests, """{"code":"Throttling.RateQuota","message":"secret-rate"}""", "rate_limited", "请求限流或额度不足。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"error":{"code":"insufficient_quota","message":"secret-quota"}}""", "quota_exceeded", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.NotFound, """{"error":{"code":"model_not_found","message":"secret-model"}}""", "model_not_found", "找不到接口或模型，请核对 API 地址和模型名称。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"ArbitraryUnknownCode","message":"secret-unknown"}""", "http_error", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, "not-json-secret", "http_error", "服务请求未成功（400）。")]
+    public async Task HttpErrorPayloadMapsAllowlistedReasonWithoutLeakingBody(HttpStatusCode status, string body,
+        string expectedReason, string expectedMessage)
+    {
+        string? reported = null;
+        using var handler = new Stub((_, _) => Task.FromResult(new HttpResponseMessage(status)
+        { Content = new StringContent(body) }));
+        using var http = new HttpClient(handler);
+        var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), msg => reported = msg, default)
+        { Log = writer.NewSession() };
+        await tx.VoiceAsync(new(10, 110, new byte[3244]));
+        var entries = Entries();
+        Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
+        var failed = Assert.Single(entries, e => e.Code == "message.failed");
+        Assert.True(failed.Matches($"http={(int)status}"));
+        Assert.True(failed.Matches($"reason={expectedReason}"));
+        Assert.Equal(expectedMessage, reported);
+        Assert.All(entries, e => Assert.DoesNotContain("secret", e.ToString(), StringComparison.OrdinalIgnoreCase));
+    }
 }

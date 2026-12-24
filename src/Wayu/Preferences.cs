@@ -48,6 +48,8 @@ public sealed record Options
     // Only the public allocation identifier may be persisted here. Never accept a pasted API secret.
     public string BillingKeyId { get; set => field = Providers.IsAllocationKeyId(value) ? value : ""; } = "";
     public string TeamInput { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string TeamListenOutput { get; set; } = "";
     public string Microphone { get; set; } = "";
     public bool DictationEnabled { get; set; }
     public int DictationKey { get; set; } = TalkKey.Mouse4;

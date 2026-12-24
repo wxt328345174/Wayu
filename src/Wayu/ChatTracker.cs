@@ -77,6 +77,12 @@ public sealed partial class ChatTracker
                    b.Evidence == SpeakerEvidence.Label && a.Speaker == "找";
         }
         if (a.FromSelf != b.FromSelf) return a.Speaker == b.Speaker && SameBody(a, b);
+        // A low-confidence name can change on a later pass. Width alone cannot
+        // identify the speaker, especially when two players send the same phrase.
+        if (a.Reading is { } first && b.Reading is { } second && (first.Segmented || second.Segmented) &&
+            !a.Speaker.Contains('#') && !b.Speaker.Contains('#') &&
+            first.Outline is { } x && second.Outline is { } y)
+            return SameBody(a, b) && x.Matches(y);
         return SameSpeaker(a.Speaker, b.Speaker);
     }
 
@@ -389,6 +395,36 @@ public sealed partial class ChatTracker
         return true;
     }
 
+    static bool PossibleChannelReread(ChatMatchKey old, ChatMatchKey seen) =>
+        old.Channel is "全体" or "队伍" && !ChatLine.IsKnownChannel(seen.Channel) &&
+        seen.Channel.Length is >= 2 and <= 5 &&
+        seen.Channel.Count(c => c is >= '\u3400' and <= '\u9fff') >= 2 &&
+        old.Speaker == seen.Speaker && SameBody(old, seen) && old.FromSelf == seen.FromSelf &&
+        (seen.Reading?.ChannelCandidate is not { } hint || hint == old.Channel) &&
+        (seen.Reading?.ColorAll != true || old.Channel == "全体");
+
+    // Learn an OCR spelling only for this occurrence, after two consecutive
+    // exact anchors. Never use a guess to confirm a pending message.
+    bool TryChannelReread(ChatMatchKey[] keys, int index, out int match)
+    {
+        match = -1;
+        var seen = keys[index];
+        if (ChatLine.IsKnownChannel(seen.Channel)) return false;
+        for (int id = conversation.Count - 1; id >= Math.Max(0, conversation.Count - RecentLimit); id--)
+        {
+            var old = conversation[id];
+            if (!PossibleChannelReread(old, seen)) continue;
+            if (old.RereadChannel != seen.Channel &&
+                (index < 2 || id < 2 || Exact(conversation[id - 1], keys[index - 1]) != Evidence.Exact ||
+                 Exact(conversation[id - 2], keys[index - 2]) != Evidence.Exact)) continue;
+            if (match >= 0) return false;
+            for (int k = 0; k < keys.Length; k++)
+                if (k != index && keys[k].Speaker == old.Speaker && SameBody(keys[k], old)) return false;
+            match = id;
+        }
+        return match >= 0;
+    }
+
     List<Revision>? Reconcile(ChatMatchKey[] keys, ChatLine[] players, ChatMatchKey[]? pending, string? nickname)
     {
         List<Revision>? revisions = null;
@@ -397,6 +433,13 @@ public sealed partial class ChatTracker
         for (int i = keys.Length - 1; i >= 0; i--)
         {
             var seen = keys[i];
+            if (TryChannelReread(keys, i, out var matchedId))
+            {
+                var matched = keys[i] = conversation[matchedId];
+                if (matched.RereadChannel != seen.Channel)
+                    (revisions ??= []).Add(new(matchedId, matched with { RereadChannel = seen.Channel }));
+                continue;
+            }
             if (pending is { Length: > 0 })
             {
                 var prior = pending[^1];
@@ -527,6 +570,20 @@ public sealed partial class ChatTracker
                 if (exact && (observed == 0 || existing > observations[observed - 1])) observations[observed++] = existing;
                 continue;
             }
+            // Older records have no per-row OCR evidence. Only the immediate
+            // successor of two exact anchors can explain an old garbled label.
+            if (i == end + 1 && end >= 1 && path.End >= 1 && path.End + 1 < total &&
+                Exact(conversation[path.End], keys[end]) == Evidence.Exact &&
+                Exact(conversation[path.End - 1], keys[end - 1]) == Evidence.Exact &&
+                PossibleChannelReread(conversation[path.End + 1], keys[i]) &&
+                !keys.Any(k => k.Channel == conversation[path.End + 1].Channel &&
+                    k.Speaker == keys[i].Speaker && SameBody(k, keys[i])))
+            {
+                tail = "aligned";
+                pastTail = path.End + 1 == total - 1;
+                observations[observed++] = path.End + 1;
+                continue;
+            }
             // Two or more excluded lines below the last player message mark a historical
             // region; never dispatch or record an unmatched OCR fluctuation from there.
             if (trailingHistory)
@@ -600,7 +657,7 @@ public sealed partial class ChatTracker
         {
             conversation.Add(plan.Pending[i]);
             int expired = conversation.Count - RecentLimit - 1;
-            if (expired >= 0) conversation[expired] = conversation[expired] with { Reading = null, Author = null };
+            if (expired >= 0) conversation[expired] = conversation[expired] with { Reading = null, Author = null, RereadChannel = null };
         }
 
         // A partial reread of the same group cannot invalidate its missing members.
@@ -629,7 +686,8 @@ public sealed partial class ChatTracker
             bool bodyChanged = !SameBody(old, next);
             bool identityChanged = next.Evidence > old.Evidence;
             bool routeChanged = old.Channel != next.Channel;
-            var best = old with { Reading = reading, Channel = next.Channel };
+            var best = old with { Reading = reading, Channel = next.Channel,
+                RereadChannel = routeChanged ? null : next.RereadChannel ?? old.RereadChannel };
             if (identityChanged) best = best with { Speaker = next.Speaker, Evidence = next.Evidence };
             if (bodyChanged) best = best with { Alternate = next.Body };
             conversation[revision.Id] = best;

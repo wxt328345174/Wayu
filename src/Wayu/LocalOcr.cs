@@ -244,15 +244,20 @@ public sealed class LocalOcr : IDisposable
             Raw < .78 * (End - Start) * Math.Max(1,Bottom - Top + 1);
     }
 
+    readonly record struct PlayerSegments(int ChannelStart, int ChannelEnd, int HeaderEnd, int BodyStart,
+        int SpeakerStart, bool Red, bool HasSeparateChannel);
+
     // One color analysis for this row frame. Confidence comes from several columns
     // of contrasting strokes and their order, never from a free-floating pixel.
     internal static ChatInk AnalyzeInk(SKBitmap image, SKRectI box)
-        => AnalyzeInk(image, box, out _, out _);
+        => AnalyzeInk(image, box, out _, out _, out _);
 
-    static ChatInk AnalyzeInk(SKBitmap image, SKRectI box, out bool playerBody, out HeaderInk headerInk)
+    static ChatInk AnalyzeInk(SKBitmap image, SKRectI box, out bool playerBody, out HeaderInk headerInk,
+        out PlayerSegments segments)
     {
         playerBody = false;
         headerInk = default;
+        segments = default;
         if (box.Width < 3 || box.Height < 5) return default;
         int width = image.Width, height = image.Height, stride = image.RowBytes / 4;
         bool packed = image.ColorType == SKColorType.Bgra8888 && image.AlphaType == SKAlphaType.Opaque;
@@ -316,6 +321,10 @@ public sealed class LocalOcr : IDisposable
             {
                 int space = strong[body].Start - strong[body - 1].End;
                 playerBody = space <= box.Height;
+                if (playerBody)
+                    segments = new(first.Start - box.Left, first.End - box.Left,
+                        strong[body - 1].End - box.Left, strong[body].Start - box.Left,
+                        (body >= 2 ? strong[1].Start : first.Start) - box.Left, first.Color == Ink.Red, body >= 2);
                 // A tight crop can lose a couple of padding pixels. The colored
                 // span is independent of that margin and of the white body.
                 if (space <= box.Height + 2 && strong[body - 1].Color == first.Color)
@@ -422,12 +431,14 @@ public sealed class LocalOcr : IDisposable
                 var info = image.Info;
                 int pitch = image.RowBytes;
                 var pixels = image.GetPixelSpan();
+                int segmentAttempts = 0;
                 foreach (var box in boxes.TakeLast(MaxLines))
                 {
                     token.ThrowIfCancellationRequested();
                     bool playerBody = false;
                     HeaderInk headerInk = default;
-                    var ink = useColor ? AnalyzeInk(image, box, out playerBody, out headerInk) : default;
+                    PlayerSegments segments = default;
+                    var ink = useColor ? AnalyzeInk(image, box, out playerBody, out headerInk, out segments) : default;
                     if (ink.Header is ChatHeader.Broadcast or ChatHeader.System or ChatHeader.Party)
                     {
                         filtered++;
@@ -450,6 +461,21 @@ public sealed class LocalOcr : IDisposable
                         line.Reading = recognize(line.Crop, token) with { Sample = ++sample };
                         line.CanReview = true;
                         line.PlayerBody = playerBody && (ink.Self || ink.Header is ChatHeader.Team or ChatHeader.All);
+                        if (line.PlayerBody && !ink.Self && segments.BodyStart > segments.HeaderEnd)
+                        {
+                            var outline = CaptureSpeaker(line.Crop, segments);
+                            if (outline != null && segmentAttempts < 4 &&
+                                NeedsSegmentFallback(line.Reading, ink, segments, out var parsedWhole))
+                            {
+                                segmentAttempts++;
+                                if (TryRecoverPlayerSegments(line.Crop, line.Reading, parsedWhole, segments, outline, token, ref inferred, out var recovered))
+                                {
+                                    line.Reading = recovered;
+                                    line.CanReview = false;
+                                }
+                            }
+                            line.Reading = line.Reading with { Outline = outline };
+                        }
                     }
                     if (line.Reading.Text.Length == 0) rejected++;
                     lines.Add(line.Reading with { Bounds = box, Ink = ink, HeaderInk = headerInk });
@@ -508,6 +534,7 @@ public sealed class LocalOcr : IDisposable
 
             var alternative = (OcrRow[])scan.Rows.Clone();
             var original = alternative[index];
+            second = second with { Outline = original.Outline };
             alternative[index] = second with { Bounds = original.Bounds, Ink = original.Ink, HeaderInk = original.HeaderInk };
             var parsed = ChatParser.Parse(alternative);
             if (parsed.Count != (recover ? tail + 1 : rows.Count)) return (scan, rows);
@@ -550,10 +577,137 @@ public sealed class LocalOcr : IDisposable
         }
     }
 
-    static bool SentHeader(string text)
+    static SpeakerOutline? CaptureSpeaker(SKBitmap crop, PlayerSegments segments)
+    {
+        int width = segments.HeaderEnd - segments.SpeakerStart;
+        if (width is < 6 or > 1024 || crop.Height > 64) return null;
+        var columns = new ulong[width];
+        ReadOnlySpan<SKColor> pixels = crop.ColorType == SKColorType.Bgra8888 && crop.RowBytes == crop.Width * 4
+            ? MemoryMarshal.Cast<byte, SKColor>(crop.GetPixelSpan()) : crop.Pixels;
+        for (int y = 0; y < crop.Height; y++)
+        {
+            var row = pixels.Slice(y * crop.Width + segments.SpeakerStart, width);
+            for (int x = 0; x < width; x++)
+                if (Bright(row[x])) columns[x] |= 1UL << y;
+        }
+        GC.KeepAlive(crop);
+        return new(segments.Red, columns);
+    }
+
+    static bool NeedsSegmentFallback(OcrRow raw, ChatInk ink, PlayerSegments segments, out ChatLine? parsedWhole)
+    {
+        parsedWhole = null;
+        // Require separate channel and nickname strokes for unparsed rows, so
+        // bare input prompts (e.g. "所有玩家: draft") never enter recovery while
+        // bracketed lines whose non-dictionary nickname was dropped ("(隊伍) ：n le")
+        // can still recover through the strict channel and body crop checks.
+        if (raw.Text.Length == 0) return segments.HasSeparateChannel;
+        var parsed = ChatParser.Parse([raw with { Ink = ink }]);
+        if (parsed.Count == 0)
+        {
+            if (!segments.HasSeparateChannel) return false;
+            string trimmed = raw.Text.TrimStart();
+            return trimmed.Length > 0 && "[(【〈<（".Contains(trimmed[0]);
+        }
+        if (parsed.Count != 1 || !parsed[0].Eligible) return false;
+        var row = parsed[0];
+        if (ChatParser.IsSelfLabel(row.Speaker) || row.Speaker.Contains('#') ||
+            row.Evidence is not { ExplicitChannel: true, Speaker.Length: > 0 } ev ||
+            ChatLine.NormalizeChannel(row.Channel) is not ("队伍" or "全体") ||
+            segments.Red && ChatLine.NormalizeChannel(row.Channel) != "全体") return false;
+        parsedWhole = row;
+        float sum = 0;
+        int valid = 0, weak = 0;
+        foreach (float score in ev.Speaker)
+        {
+            if (!(score is >= 0 and <= 1)) continue;
+            sum += score;
+            valid++;
+            if (score <= ChatTracker.WeakScore) weak++;
+        }
+        if (valid == 0) return false;
+        return sum / valid < .80f || weak * 2 >= valid;
+    }
+
+    bool TryRecoverPlayerSegments(SKBitmap crop, OcrRow raw, ChatLine? parsedWhole,
+        PlayerSegments segments, SpeakerOutline outline, CancellationToken token, ref int inferred, out OcrRow recovered)
+    {
+        recovered = default;
+        int bodyLeft = Math.Clamp(segments.HeaderEnd + 1, 0, crop.Width - 1);
+        if (crop.Width - bodyLeft < 6 || crop.Height < 6) return false;
+        using var bodyCrop = new SKBitmap();
+        if (!crop.ExtractSubset(bodyCrop, new SKRectI(bodyLeft, 0, crop.Width, crop.Height))) return false;
+        OcrRow bodyRow;
+        try
+        {
+            inferred++;
+            bodyRow = recognize(bodyCrop, token);
+            if (bodyRow.Text.Length == 0)
+            {
+                using var contrast = IncreaseContrast(bodyCrop);
+                inferred++;
+                bodyRow = recognize(contrast, token);
+            }
+        }
+        catch (Microsoft.ML.OnnxRuntime.OnnxRuntimeException) { return false; }
+        token.ThrowIfCancellationRequested();
+        if (bodyRow.Text.Length == 0) return false;
+
+        int start = 0, end = bodyRow.Text.Length;
+        while (start < end && (bodyRow.Text[start] is ':' or '：' || char.IsWhiteSpace(bodyRow.Text[start]))) start++;
+        while (end > start && char.IsWhiteSpace(bodyRow.Text[end - 1])) end--;
+        string bodyText = bodyRow.Text[start..end];
+        if (bodyText.Length == 0 || !bodyText.Any(char.IsLetterOrDigit)) return false;
+
+        if (bodyRow.Scores is not { } bodyScores || bodyScores.Length != bodyRow.Text.Length) return false;
+        float sum = 0;
+        foreach (var score in bodyScores.AsSpan(start, bodyText.Length))
+        {
+            if (!(score is >= 0 and <= 1)) return false;
+            sum += score;
+        }
+        if (sum < .82f * bodyText.Length) return false;
+
+        string prefix;
+        if (parsedWhole != null)
+        {
+            // Retain the actual speaker, tag, channel spelling and confidence.
+            int colon = raw.Text.AsSpan().IndexOfAny(':', '：');
+            if (colon < 0 || raw.Scores?.Length != raw.Text.Length) return false;
+            prefix = raw.Text[..(colon + 1)];
+        }
+        else
+        {
+            int pad = Math.Clamp(crop.Height / 6, 2, 5);
+            int left = Math.Max(0, segments.ChannelStart - pad);
+            int right = Math.Min(segments.SpeakerStart, segments.ChannelEnd + pad);
+            using var channelCrop = new SKBitmap();
+            if (right - left < 8 || !crop.ExtractSubset(channelCrop, new SKRectI(left, 0, right, crop.Height))) return false;
+            OcrRow channel;
+            try { inferred++; channel = recognize(channelCrop, token); }
+            catch (Microsoft.ML.OnnxRuntime.OnnxRuntimeException) { return false; }
+            token.ThrowIfCancellationRequested();
+            string label = Language.Fingerprint(channel.Text);
+            if (channel.Scores is not { Length: > 0 } scores || scores.Length != channel.Text.Length ||
+                scores.Any(s => !(s is > ChatTracker.WeakScore and <= 1)) ||
+                !SentHeader(label, labelOnly: true) ||
+                segments.Red && ChatLine.NormalizeChannel(label[1..^1]) != "全体") return false;
+            // An unreadable name has no text evidence. Match by strokes only.
+            prefix = $"{label} §{outline.Fingerprint():X8}:";
+        }
+        string combined = prefix + bodyText;
+        var combinedScores = new float[combined.Length];
+        if (parsedWhole != null) raw.Scores!.AsSpan(0, prefix.Length).CopyTo(combinedScores);
+        else combinedScores.AsSpan(0, prefix.Length).Fill(float.NaN);
+        bodyScores.AsSpan(start, bodyText.Length).CopyTo(combinedScores.AsSpan(prefix.Length));
+        recovered = new(combined, Scores: combinedScores, Sample: ++sample) { Segmented = true };
+        return true;
+    }
+
+    static bool SentHeader(string text, bool labelOnly = false)
     {
         int close = text.AsSpan().IndexOfAny(")]】〉>");
-        return close > 1 && close + 1 < text.Length && text[close + 1] != ':' &&
+        return close > 1 && (labelOnly ? close + 1 == text.Length : close + 1 < text.Length && text[close + 1] != ':') &&
             (text[0], text[close]) is (('(', ')') or ('[', ']') or ('【', '】') or ('〈', '〉') or ('<', '>')) &&
             ChatLine.NormalizeChannel(text[1..close]) is "队伍" or "全体";
     }

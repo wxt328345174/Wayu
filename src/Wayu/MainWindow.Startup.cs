@@ -123,7 +123,7 @@ public partial class MainWindow
         ct.ThrowIfCancellationRequested();
         ShowListenReport(report, log);
         var problem = AudioChoice.Validate(config, devices);
-        if (problem == null && (report.Passed || report.State == TeamListenState.TargetDiffersFromMicrophone))
+        if (problem == null && report.Passed)
             return true;
         string guidance = problem ?? report.Summary;
         BlockStart(log, "reason=voice_route", NavSettings, guidance + " 也可在主页关闭不用的功能。",
@@ -194,6 +194,7 @@ public partial class MainWindow
         }
         finally
         {
+            ClearSessionWarning(clearText: false);
             attempt.Cancel();
             timer.Stop();
             if (live != null)

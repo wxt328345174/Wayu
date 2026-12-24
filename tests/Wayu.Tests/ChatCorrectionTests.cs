@@ -653,4 +653,83 @@ public sealed class ChatCorrectionTests
         Assert.Equal(5, handler.Calls);
         Assert.Equal(0, tx.Stats.Dropped);
     }
+
+    [Fact]
+    public void InkSpeakerMatchesSmallWidthJitterAndDistinguishesDifferentHeaders()
+    {
+        var tracker = new ChatTracker();
+        var shape = Enumerable.Repeat(0x1357UL, 40).ToArray();
+        var first = Read("smoke", sample: 1, name: "Weak") with { Segmented = true, Outline = new(false, shape) };
+        var jitter = Read("smoke", sample: 2, name: "Clear") with { Outline = new(false, [0, .. shape, 0]) };
+        var wider = Read("smoke", sample: 3, name: "Wider") with { Outline = new(false, [.. shape, .. shape]) };
+        var red = Read("smoke", sample: 4, name: "Red") with { Outline = new(true, shape) };
+        var other = first with { Outline = new(false, Enumerable.Repeat(0x2ACEUL, 40).ToArray()) };
+
+        Assert.Single(tracker.Advance([first]));
+        Assert.Empty(tracker.Advance([jitter]));
+        Assert.Single(tracker.Advance([first, other]));
+        Assert.Single(tracker.Advance([wider]));
+        Assert.Single(tracker.Advance([red]));
+        Assert.Equal(4, tracker.Count);
+    }
+
+    [Theory]
+    [InlineData("TEAM", "PARTY")]
+    [InlineData("队伍", "PARTY")]
+    [InlineData("队伍", "新频道")]
+    [InlineData("全体", "密语")]
+    public void IsolatedDifferentChannelKeepsIndependentMessages(string channel, string other)
+    {
+        var tracker = new ChatTracker();
+        var a = Read("gg", channel: channel);
+        var b = Read("gg", channel: other);
+        Assert.Single(tracker.Advance([a]));
+        Assert.Single(tracker.Advance([b]));
+        Assert.Empty(tracker.Advance([b]));
+        using var r = new Replay();
+        r.Frame(a);
+        r.Frame(a, b);
+        r.Frame(a, b);
+        Assert.Equal(new[] { channel, other }, r.Shown.Select(m => m.Channel));
+    }
+
+    [Fact]
+    public void UnknownChannelRereadMatchesKnownHistoryWithoutReplayingOrBlockingDistinctChannels()
+    {
+        var tracker = new ChatTracker();
+        var a1 = Read("afk", sample: 1, name: "Peer", channel: "所有玩家");
+        var a2 = Read("G", sample: 2, name: "Peer", channel: "所有玩家");
+        var a3 = Read("GG", sample: 3, name: "Peer", channel: "所有玩家");
+        Assert.Single(tracker.Advance([a1]));
+        Assert.Single(tracker.Advance([a1, a2]));
+        Assert.Single(tracker.Advance([a1, a2, a3]));
+
+        // Rereading the same history row with a garbled unknown channel must not replay it.
+        var garbled = Read("GG", sample: 4, name: "Peer", channel: "误识标签");
+        var garbledDigit = Read("GG", sample: 11, name: "Peer", channel: "所有玩5");
+        Assert.Empty(tracker.Advance([a1, a2, garbled]));
+        Assert.Empty(tracker.Advance([garbled]));
+        Assert.Empty(tracker.Advance([a1, a2, garbledDigit]));
+        Assert.Equal(3, tracker.Count);
+
+        // Even after several more messages push GG beyond RecentLimit, an aligned history reread stays suppressed.
+        var m4 = Read("one", sample: 5, name: "Other");
+        var m5 = Read("two", sample: 6, name: "Other");
+        var m6 = Read("three", sample: 7, name: "Other");
+        var m7 = Read("four", sample: 8, name: "Other");
+        Assert.Single(tracker.Advance([m4]));
+        Assert.Single(tracker.Advance([m5]));
+        Assert.Single(tracker.Advance([m6]));
+        Assert.Single(tracker.Advance([m7]));
+        Assert.Empty(tracker.Advance([a1, a2, garbled]));
+        Assert.Equal(7, tracker.Count);
+
+        // Distinct known channels from the same speaker still emit independently.
+        var teamGg = Read("GG", sample: 9, name: "Peer", channel: "队伍");
+        Assert.Single(tracker.Advance([teamGg]));
+        // An unseen message with an unknown channel still emits normally.
+        var freshUnknown = Read("hello", sample: 10, name: "Peer", channel: "新标签");
+        Assert.Single(tracker.Advance([freshUnknown]));
+        Assert.Equal(9, tracker.Count);
+    }
 }
