@@ -51,17 +51,17 @@
 武器	戍卫		Guardian		ガーディアン	
 武器	雄鹿		Bucky		バッキー	
 武器	战神		Ares		アレス	
-武器	正义		Sheriff		シェリフ	
+武器	正义		deagle	Sheriff	シェリフ	
 武器	追猎		Bandit		バンディット	
-点位	A包		A site		Aサイト	
+点位	A包	A点	A site		Aサイト	
 点位	A长		A long		Aロング	
 点位	A大		A main		Aメイン	
 点位	A小		A short		Aショート	
-点位	B包		B site		Bサイト	
+点位	B包	B点	B site		Bサイト	
 点位	B长		B long		Bロング	
 点位	B大		B main		Bメイン	
 点位	B小		B short		Bショート	
-点位	C包		C site		Cサイト	
+点位	C包	C点	C site		Cサイト	
 点位	C长		C long		Cロング	
 点位	C大		C main		Cメイン	
 点位	包点		site		サイト	
@@ -77,30 +77,47 @@
 点位	碎石		Rubble		がれき	
 点位	下水道		sewer		下水道	
 点位	中路		mid		ミッド	
-技能	大招		ult	ultimate	ウルト	
+技能	绊线		tripwire	trip	トリップワイヤー	
+技能	传送		teleport	tp	テレポート	
+技能	大招		ult		ウルト	
+技能	毒		poison	toxin	毒	
+技能	火		molly		モリー	
 技能	雷		nade		グレネード	
 技能	闪		flash		フラッシュ	
 技能	烟		smoke		スモーク	
+技能	侦查箭		recon		リコンボルト	
+技能	震荡	眩晕	concuss	stun	スタン	
 技能	治疗		heal		ヒール	
 经济	保枪		save		セーブ	
 经济	经济局		eco		エコ	
+黑话与缩写	抱歉		sorry	sry	すみません	
 黑话与缩写	补枪		refrag		トレード	
-黑话与缩写	残血		low		ロー	
+黑话与缩写	残局		clutch		クラッチ	
+黑话与缩写	残血		low HP		ロー	
 黑话与缩写	拆包		defuse		解除	
 黑话与缩写	冲点		rush		ラッシュ	
 黑话与缩写	打A		go A		A行こう	
 黑话与缩写	打B		go B		B行こう	
 黑话与缩写	打C		go C		C行こう	
-黑话与缩写	打得好		good game	gg、wp	いい試合だった	
+黑话与缩写	大残		low		かなりロー	
+黑话与缩写	打得好		good game	gg、wp、ggwp	いい試合だった	
 黑话与缩写	掉包		spike down		スパイク落ちた	
+黑话与缩写	躲		hide		ハイド	
+黑话与缩写	干拉		dry peek		ドライピーク	
+黑话与缩写	挂机		afk		離席中	
 黑话与缩写	好枪		nice shot	ns	ナイスショット	
 黑话与缩写	回防		retake		リテイク	
+黑话与缩写	假打		fake		フェイク	
 黑话与缩写	可惜		nice try	nt	ナイストライ	
-黑话与缩写	漂亮		nc		ナイス	
+黑话与缩写	满血		full HP		フルHP	
+黑话与缩写	默认	慢打	default		デフォルト	
+黑话与缩写	漂亮		nice clutch	nc	ナイス	
 黑话与缩写	前压		push		詰める	
 黑话与缩写	绕后		flank		裏取り	
+黑话与缩写	拖时间		play time	stall	時間を稼ぐ	
+黑话与缩写	玩得好		nice job	nj、nice one、n1	ナイスジョブ	
 黑话与缩写	我的		my bad	mb	ごめん	
 黑话与缩写	下包		plant		設置	
-黑话与缩写	谢谢		thanks	ty	ありがとう	
-黑话与缩写	一滴		one HP		残り1HP	
+黑话与缩写	谢谢		thanks	ty、thx	ありがとう	
+黑话与缩写	一滴		one HP	1 hp	残り1HP	
 黑话与缩写	转点		rotate		ローテ	

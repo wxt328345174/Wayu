@@ -3844,4 +3844,34 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
         }
         finally { window.Close(); }
     }, 15);
+
+    [Fact]
+    public Task OverlayPreLayoutsReservedReplyAreaBeforeShow() => ui.RunAsync(_ =>
+    {
+        var overlay = new Overlay(new Options { Locked = true, DictationEnabled = true }) { Opacity = 0 };
+        try
+        {
+            overlay.Board.ReserveReply = true;
+            Assert.True(overlay.PrepareForCapture(readsChat: false));
+            var anchor = overlay.CaptionPosition;
+            overlay.Render([], 18, history: false);
+
+            double topBeforeShow = overlay.Top;
+            double heightBeforeShow = overlay.Height;
+            Assert.True(topBeforeShow < anchor.Y - 100);
+            Assert.True(heightBeforeShow > CaptionBoard.WaitingHeight + 100);
+            Assert.Equal(SizeToContent.Height, overlay.SizeToContent);
+            Assert.Equal(anchor, overlay.CaptionPosition);
+
+            overlay.Show();
+            overlay.UpdateLayout();
+
+            Assert.InRange(overlay.Top, topBeforeShow - 1, topBeforeShow + 1);
+            Assert.InRange(overlay.ActualHeight, heightBeforeShow - 1, heightBeforeShow + 1);
+            Assert.Equal(anchor, overlay.CaptionPosition);
+            Assert.NotNull(overlay.Board.Above);
+            Assert.InRange(overlay.Top + overlay.Board.Above!.ActualHeight, anchor.Y - 1, anchor.Y + 1);
+        }
+        finally { overlay.Close(); }
+    }, 15);
 }

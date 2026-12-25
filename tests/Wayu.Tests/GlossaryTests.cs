@@ -107,7 +107,7 @@ public class GlossaryTests
     {
         const string text = "Jett A main with OP, Sage and Omen mid, spike down B site, smoke ct and flash market.";
         var (prompt, hits) = new TranslationPlan().Compose(text, Source.Chat);
-        Assert.Equal(["杰特","A大","狙","奶妈","幽影","中路","掉包","B包","烟","警家","闪","市场"],
+        Assert.Equal(["杰特","A大","狙","奶妈","幽影","中路","掉包","B点","烟","警家","闪","市场"],
             hits.Select(x => x.Target));
         Assert.EndsWith("\n" + text, prompt);
         Assert.Equal(("OP", "狙"), Assert.Single(Pack.HongKong.Match("stop ＯＰ Operator", false)));

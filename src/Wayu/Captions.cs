@@ -567,8 +567,16 @@ public sealed class Overlay : Window
         try { UpdateLayout(); }
         finally { layoutAnchor = null; }
         // Equal-height replacements may not generate a native resize.
-        double targetTop = position - (Board.Above?.ActualHeight ?? 0);
+        // Before Show, ActualHeight is still 0; use the measured height and pre-size the HWND.
+        double aboveHeight = Board.Above == null ? 0 :
+            Board.Above.ActualHeight > 0 ? Board.Above.ActualHeight : Board.Above.DesiredSize.Height;
+        double targetTop = position - aboveHeight;
         Place(left, targetTop, dpi);
+        if (!IsVisible)
+        {
+            Height = Board.MinHeight;
+            SizeToContent = SizeToContent.Height;
+        }
         scrollStarted = Environment.TickCount64;
         RefreshScrolling();
     }

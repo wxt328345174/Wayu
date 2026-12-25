@@ -2,10 +2,10 @@ namespace Wayu;
 
 internal static class LanguageBaseline
 {
-    internal const int Revision = 15;
-    internal const int Feishu = 697;
-    internal const int Rows = 105;
-    internal const int HongKongWords = 219;
-    internal const int JapanWords = 211;
-    internal const int ChineseWords = 110;
+    internal const int Revision = 17;
+    internal const int Feishu = 808;
+    internal const int Rows = 122;
+    internal const int HongKongWords = 262;
+    internal const int JapanWords = 248;
+    internal const int ChineseWords = 133;
 }

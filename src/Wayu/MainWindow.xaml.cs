@@ -1169,9 +1169,10 @@ public partial class MainWindow : Window
     }
     void ShowOverlay(bool readsChat)
     {
+        if (settings.DictationEnabled) ReserveReplyArea(true);
         var window = new Overlay(settings);
         window.Board.Background = Preview.Background;
-        window.Board.Render(rows, settings.Font);
+        window.Board.ReserveReply = settings.DictationEnabled;
         if (!window.PrepareForCapture(readsChat))
         {
             window.Close();
@@ -1179,6 +1180,8 @@ public partial class MainWindow : Window
         else
         {
             overlay = window;
+            // Layout and position the HWND before Show so a reserved reply area does not flash at the top-left.
+            window.Render(rows, settings.Font, historyOpen);
             window.Show();
             window.DragCompleted += () =>
             {
@@ -1192,7 +1195,6 @@ public partial class MainWindow : Window
                 window.Render(rows, settings.Font, historyOpen);
             };
         }
-        if (settings.DictationEnabled) ReserveReplyArea(true);
         ConfigureCaptionKeys();
     }
     void CloseOverlay()
