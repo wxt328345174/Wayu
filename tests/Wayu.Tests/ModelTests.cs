@@ -169,8 +169,7 @@ public partial class ModelTests
         string[] expected = japan ? ["ジェット", "ヴァンダル"] : ["Jett", "Vandal"];
         var plan = new TranslationPlan(new Options { JapanMode = japan });
         string instruction = plan.Instruction(Source.Dictation);
-        Assert.Contains("damage", instruction);
-        Assert.Contains("remaining HP", instruction);
+        Assert.Contains("damage vs HP", instruction);
         var endpoint = ModelEndpoint.Resolve(Preset(provider) with { Model = model }, false);
         using var http = Http(async request =>
         {

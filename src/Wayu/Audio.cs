@@ -1065,7 +1065,8 @@ internal sealed class VoiceGate
     // same consumer synchronously with a caller-controlled packet clock.
     public VoiceGate(IVoiceDetector detector, Action<Clip> emit, Func<Permit> permission, bool onRelease = false,
         SegmentCounter? counter = null, int press = 0, long? pressedAt = null, bool detailed = false,
-        bool waitForStop = false, Func<long>? clock = null, bool buffered = false, int bufferMs = 256)
+        bool waitForStop = false, Func<long>? clock = null, bool buffered = false, int bufferMs = 256,
+        ITeamPauseAdvisor? pauseAdvisor = null, int minTeamSpeechMs = 0)
     {
         this.permission = permission;
         this.onRelease = onRelease;
@@ -1091,7 +1092,7 @@ internal sealed class VoiceGate
                 segments++;
             }
             emit(clip);
-        }, onRelease, counter, press) { Detailed = detailed };
+        }, onRelease, counter, press, pauseAdvisor, minTeamSpeechMs) { Detailed = detailed };
         if (buffered) buffer = new(sync, bufferMs, Consume, CheckIdle);
     }
 
@@ -1099,6 +1100,7 @@ internal sealed class VoiceGate
     internal bool HasPackets => Volatile.Read(ref packets) > 0;
     internal bool AwaitingStop { get { lock (sync) return awaitingStop; } }
     internal int Gaps => Volatile.Read(ref gaps) + Volatile.Read(ref clockGaps);
+    internal int ShortDropped { get { lock (processing) return phrases.ShortDropped; } }
     internal AudioSnapshot Snapshot => ReadStats(false);
 
     // A progress report can wait for the next tick. Never block the key and
@@ -1404,8 +1406,10 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
         string id = microphone ? config.Microphone : config.TeamInput;
         if (string.IsNullOrEmpty(id) || (microphone && id == config.TeamInput)) throw new InvalidOperationException();
         long started = Environment.TickCount64;
+        var adaptive = microphone ? null : new TeamPauseAdaptive();
         var gate = new VoiceGate(detector, submit, Permission, request != null, counter, request?.Press ?? 0,
-            keys?.PressedAt, log.Detailed, waitForStop: true, buffered: true);
+            keys?.PressedAt, log.Detailed, waitForStop: true, buffered: true, pauseAdvisor: adaptive,
+            minTeamSpeechMs: microphone ? 0 : Utterances.MinTeamSpeechMs);
         var reports = new AudioReports(log, trace, microphone);
 
         bool opened = false, ready = false;
@@ -1442,6 +1446,8 @@ internal sealed class AudioLane(bool microphone, Options config, IVoiceDetector 
             string reason = ct.IsCancellationRequested ? "canceled" : deviceFailed ? "device" :
                 EndReason(stats.End);
             reports.Close(snapshot, reason, keys?.EndFields);
+            if (adaptive is { HasData: true })
+                log.Info("audio.adaptive", $"{trace} {adaptive.SummaryFields} shortDropped={gate.ShortDropped}");
             if (!deviceFailed && request is { Current: true } && stats.Segments == 0)
                 warn(stats.End switch
                 {

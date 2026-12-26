@@ -246,20 +246,28 @@ public class ModelDiagnosticsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.BadRequest, """{"code":"DataInspectionFailed","message":"secret-body-text"}""", "data_inspection", "服务审核未通过，已跳过本次内容（400）。")]
-    [InlineData(HttpStatusCode.BadRequest, """{"code":"InvalidParameter","message":"secret-param"}""", "invalid_parameter", "服务请求未成功（400）。")]
-    [InlineData(HttpStatusCode.BadRequest, """{"code":"InvalidFile.Audio","message":"secret-audio"}""", "invalid_audio", "服务请求未成功（400）。")]
-    [InlineData(HttpStatusCode.TooManyRequests, """{"code":"Throttling.RateQuota","message":"secret-rate"}""", "rate_limited", "请求限流或额度不足。")]
-    [InlineData(HttpStatusCode.BadRequest, """{"error":{"code":"insufficient_quota","message":"secret-quota"}}""", "quota_exceeded", "服务请求未成功（400）。")]
-    [InlineData(HttpStatusCode.NotFound, """{"error":{"code":"model_not_found","message":"secret-model"}}""", "model_not_found", "找不到接口或模型，请核对 API 地址和模型名称。")]
-    [InlineData(HttpStatusCode.BadRequest, """{"code":"ArbitraryUnknownCode","message":"secret-unknown"}""", "http_error", "服务请求未成功（400）。")]
-    [InlineData(HttpStatusCode.BadRequest, "not-json-secret", "http_error", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"DataInspectionFailed","message":"secret-body-text"}""", "data_inspection", "DataInspectionFailed", "服务审核未通过，已跳过本次内容（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"InternalError.Algo.DataInspectionFailed","message":"secret-algo"}""", "data_inspection", "InternalError.Algo.DataInspectionFailed", "服务审核未通过，已跳过本次内容（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"InvalidParameter","message":"secret-param"}""", "invalid_parameter", "InvalidParameter", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"InvalidParameter.AudioLength","message":"secret-len"}""", "invalid_parameter", "InvalidParameter.AudioLength", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"InvalidFile.Audio","message":"secret-audio"}""", "invalid_audio", "InvalidFile.Audio", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"Audio.NoSpeech","message":"secret-nospeech"}""", "invalid_audio", "Audio.NoSpeech", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"NoSpeech","message":"secret-empty"}""", "invalid_audio", "NoSpeech", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.TooManyRequests, """{"code":"Throttling.RateQuota","message":"secret-rate"}""", "rate_limited", "Throttling.RateQuota", "请求限流或额度不足。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"error":{"code":"insufficient_quota","message":"secret-quota"}}""", "quota_exceeded", "insufficient_quota", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.NotFound, """{"error":{"code":"model_not_found","message":"secret-model"}}""", "model_not_found", "model_not_found", "找不到接口或模型，请核对 API 地址和模型名称。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"ArbitraryUnknownCode","message":"secret-unknown"}""", "http_error", "ArbitraryUnknownCode", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":40001,"message":"secret-numeric"}""", "http_error", "40001", "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"invalid code with spaces secret"}""", "http_error", null, "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, """{"code":"__SK__secret-key-leaked"}""", "http_error", null, "服务请求未成功（400）。")]
+    [InlineData(HttpStatusCode.BadRequest, "not-json-secret", "http_error", null, "服务请求未成功（400）。")]
     public async Task HttpErrorPayloadMapsAllowlistedReasonWithoutLeakingBody(HttpStatusCode status, string body,
-        string expectedReason, string expectedMessage)
+        string expectedReason, string? expectedProviderCode, string expectedMessage)
     {
         string? reported = null;
+        string payload = body.Replace("__SK__", "sk-");
         using var handler = new Stub((_, _) => Task.FromResult(new HttpResponseMessage(status)
-        { Content = new StringContent(body) }));
+        { Content = new StringContent(payload) }));
         using var http = new HttpClient(handler);
         var tx = new Translator(new(Key, client: http), _ => Assert.Fail(), msg => reported = msg, default)
         { Log = writer.NewSession() };
@@ -269,6 +277,8 @@ public class ModelDiagnosticsTests : IDisposable
         var failed = Assert.Single(entries, e => e.Code == "message.failed");
         Assert.True(failed.Matches($"http={(int)status}"));
         Assert.True(failed.Matches($"reason={expectedReason}"));
+        if (expectedProviderCode != null) Assert.True(failed.Matches($"providerCode={expectedProviderCode}"));
+        else Assert.DoesNotContain("providerCode=", failed.Fields);
         Assert.Equal(expectedMessage, reported);
         Assert.All(entries, e => Assert.DoesNotContain("secret", e.ToString(), StringComparison.OrdinalIgnoreCase));
     }

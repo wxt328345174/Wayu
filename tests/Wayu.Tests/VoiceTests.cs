@@ -558,7 +558,7 @@ public partial class VoiceTests
     [Fact]
     public async Task ChineseFiltersAreIndependentAndNeverHideATranslatedHalfOrItsOriginal()
     {
-        var transcripts = new Queue<string>(["收到", "A 120", "先别 peek", "别 peek", "收到", "收到"]);
+        var transcripts = new Queue<string>(["收到", "先别 peek", "A 120", "别 peek", "收到", "收到"]);
         int translations = 0;
         using var http = new HttpClient(new Fake((_, root, _) =>
         {
@@ -569,19 +569,26 @@ public partial class VoiceTests
         List<Message> messages = [];
         var tx = new Translator(new("test", client: http), messages.Add, Assert.Fail, default);
         Task Chat(string body) => tx.ChatAsync(new("队伍", "测试", body), 1);
-        foreach (var text in new[] { "收到", "A 120", "先别 peek" })
+        foreach (var text in new[] { "收到", "先别 peek" })
         {
             await Chat(text);
             await tx.VoiceAsync(Spoken());
         }
         Assert.Empty(messages);
         Assert.Equal(0, translations);
-        Assert.Contains("ignored=6", tx.Summary);
+        Assert.Contains("ignored=4", tx.Summary);
+        // Numbers, pure symbols and bare site+number callouts stay visible even with Chinese filters enabled.
+        await Chat("?");
+        await Chat("120");
+        await tx.VoiceAsync(Spoken());
+        Assert.Equal(new[] { "?", "120", "A 120" }, messages.Select(m => m.Original));
+        Assert.All(messages, m => Assert.True(m.OriginalOnly));
+        Assert.Equal(0, translations);
         await Chat("别 peek");
         await tx.VoiceAsync(Spoken());
         Assert.Equal(1, translations); // Shared cache, two real subtitle events.
-        Assert.Equal(new[] { Source.Chat, Source.Voice }, messages.Select(m => m.Source));
-        Assert.All(messages, m =>
+        Assert.Equal(new[] { Source.Chat, Source.Voice }, messages.Skip(3).Select(m => m.Source));
+        Assert.All(messages.Skip(3), m =>
         {
             Assert.Equal("别探头", m.Translation);
             Assert.Equal("别 peek", new Caption(m, true).Secondary);
@@ -589,13 +596,13 @@ public partial class VoiceTests
         tx.Plan.ChatChineseFilter = false;
         await Chat("收到");
         await tx.VoiceAsync(Spoken());
-        Assert.Equal(Source.Chat, Assert.Single(messages.Skip(2)).Source);
+        Assert.Equal(Source.Chat, Assert.Single(messages.Skip(5)).Source);
         tx.Plan.ChatChineseFilter = true;
         tx.Plan.TeamVoiceChineseFilter = false;
         await Chat("收到");
         await tx.VoiceAsync(Spoken());
-        Assert.Equal(Source.Voice, Assert.Single(messages.Skip(3)).Source);
-        Assert.All(messages.Skip(2), m => Assert.True(m.OriginalOnly));
+        Assert.Equal(Source.Voice, Assert.Single(messages.Skip(6)).Source);
+        Assert.All(messages.Skip(5), m => Assert.True(m.OriginalOnly));
         Assert.Empty(transcripts);
         Assert.Equal(1, translations);
     }

@@ -66,7 +66,8 @@ internal readonly record struct LogScope(LogWriter? Writer, int Session = 0)
         string detail = error switch
         {
             HubException hub => (hub.Status is int status ? $" http={status}" : "") +
-                (hub.Reason == null ? "" : $" reason={hub.Reason}"),
+                (hub.Reason == null ? "" : $" reason={hub.Reason}") +
+                (hub.ProviderCode == null ? "" : $" providerCode={hub.ProviderCode}"),
             HttpRequestException http => $" network={http.HttpRequestError}",
             OperationCanceledException => " reason=timeout",
             CaptureUnavailableException capture => $" reason={capture.DiagnosticReason}",
@@ -129,6 +130,7 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
     static readonly SearchValues<char> VersionChars = SearchValues.Create("0123456789.");
     static readonly SearchValues<char> HexUpperChars = SearchValues.Create("0123456789ABCDEF");
     static readonly SearchValues<char> TypeNameChars = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+    static readonly SearchValues<char> ProviderCodeChars = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
     static readonly SearchValues<char> IntChars = SearchValues.Create("0123456789-");
 
     // Check the same metadata before it reaches the preview, clipboard or disk.
@@ -166,6 +168,8 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
             "identity" or "oldIdentity" => value is "Unknown" or "Color" or "Nickname" or "Label" or "ConflictingTag",
             "route" => value is "original" or "cache" or "cloud",
             "limit" => value is "jobs" or "waiters" or "replies" or "models",
+            "pauseMode" or "shadowMode" => value is "fixed" or "warmup" or "quiet" or "guarded" or "burst",
+            "gapSource" => value is "poll" or "qpc" or "arrival",
             "stage" => value is "queue" or "asr" or "language" or "missing_key" or "translation" or "clipboard" or "dispatch"
                 or "prepare" or "end_to_end" or "recognize" or "parse" or "review" or "align" or "join"
                 or "queue_worker" or "queue_asr" or "queue_translation" or "cancel_exit"
@@ -185,8 +189,9 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "mic_access_denied" or "cable_render_missing" or "audio_muted" or "mic_unavailable",
             "japan" or "structured" or "vocabulary" or "cleaned" or "enabled" or "text" or "teamVoice" or "cloud" or "running" or "overlay" or "excluded" or "ocr" or "vad"
                 or "detailed" or "microphone" or "duplicate" or "dictation" or "direct" or "expanded" or "raw" or "self" or "locked"
-                or "explicit" or "oldSelf" or "visible" or "previewVisible" or "allLabel" or "firstGap" or "official" or "configured"
+                or "explicit" or "oldSelf" or "visible" or "previewVisible" or "allLabel" or "firstGap" or "official" or "configured" or "partial"
                 => value is "True" or "False",
+            "providerCode" => value.Length is >= 1 and <= 64 && !value.ContainsAnyExcept(ProviderCodeChars),
             "voice" => value is "True" or "False" || !value.ContainsAnyExceptInRange('0', '9'),
             "screen" or "calibrated" => !value.ContainsAnyExcept(ScreenChars),
             "box" or "chat" => !value.ContainsAnyExcept(BoxChars),
@@ -199,6 +204,12 @@ internal sealed partial record LogEntry(DateTimeOffset Time, string Run, int Ses
                 or "request" or "httpSent" or "httpResponses" or "httpFailed" or "httpCanceled" or "usageReports"
                 or "inputTokens" or "outputTokens" or "totalTokens" or "attempts"
                 or "press" or "segment" or "preRollMs" or "tailMs" or "trimMs" or "firstPacketMs" or "heldMs"
+                or "pauseMs" or "shadowMs" or "noiseRms"
+                or "shadowTriggers" or "shadowResumed" or "shadowConfirmed" or "shadowEnded"
+                or "shadowSavedMs" or "shadowWeakVetoes" or "shadowBurstEvents"
+                or "shadow9Triggers" or "shadow9Resumed" or "shadow9Confirmed" or "shadow9SavedMs"
+                or "shadow8Triggers" or "shadow8Resumed" or "shadow8Confirmed" or "shadow8SavedMs"
+                or "earlyCuts" or "savedMs" or "weakVetoes" or "burstEvents" or "shortDropped"
                 or "maxPacketGapMs" or "releaseGapMs"
                 or "peakBufferedMs" or "overruns" or "droppedSamples"
                 or "peak" or "rms" or "clipped" or "vadPeak" or "vadRun" or "rejectedStarts" or "measuredMs"

@@ -124,16 +124,20 @@ public record Message(long Id, long At, Source Source, string Speaker, string Or
     internal CopyResult? Copy { get; init; }
     internal bool? SendKeysComplete { get; init; }
     internal bool OriginalOnly { get; init; }
+    internal bool PendingTranslation { get; init; }
     internal CaptionLanguage OriginalLanguage { get; init; }
     internal CaptionLanguage TranslationLanguage { get; init; }
 }
 public record Caption(Message Message, bool Latest)
 {
-    public string Primary => Latest ? Message.Translation : Message.Chinese;
+    public string Primary => Message.PendingTranslation
+        ? (Latest ? "" : Message.Original)
+        : (Latest ? Message.Translation : Message.Chinese);
     public string? Secondary => Latest && !Message.OriginalOnly && Message.Original.Length > 0 ? Message.Original : null;
     public string? English => Latest && Message.Source == Source.Dictation ? Primary : Secondary;
-    internal CaptionLanguage PrimaryLanguage => Latest || Message.Source != Source.Dictation ?
-        Message.TranslationLanguage : Message.OriginalLanguage;
+    internal CaptionLanguage PrimaryLanguage => Message.PendingTranslation
+        ? (Latest ? Message.TranslationLanguage : Message.OriginalLanguage)
+        : (Latest || Message.Source != Source.Dictation ? Message.TranslationLanguage : Message.OriginalLanguage);
 }
 
 public sealed class Timeline(int capacity = Timeline.DefaultCapacity)
@@ -143,6 +147,7 @@ public sealed class Timeline(int capacity = Timeline.DefaultCapacity)
     readonly List<Message> rows = [];
     internal void Clear() => rows.Clear();
     internal bool Contains(long id) => rows.Exists(m => m.Id == id);
+    internal bool IsPending(long id) => rows.Exists(m => m.Id == id && m.PendingTranslation);
     internal Caption[] Recent(int count) => rows.TakeLast(count)
         .Select(m => new Caption(m.Author?.Revision ?? m, m.Id == rows[^1].Id)).ToArray();
     public Caption[] Add(Message message, int? visible = null)

@@ -216,8 +216,17 @@ public sealed class LiveSession(Options settings, ModelServices services, Action
     }
 
     internal void CaptionRendered(Message message, int slot, bool overlay, bool duplicate = false,
-        bool previewVisible = false, bool inHistory = false)
+        bool previewVisible = false, bool inHistory = false, bool partial = false)
     {
+        if (partial)
+        {
+            if (Log.Writer == null) return;
+            long partialNow = Environment.TickCount64;
+            long partialLatency = Math.Max(0, partialNow - (message.SoundEnd ?? message.At));
+            string partialExtra = message.ReadyAt > 0 ? $" dispatchMs={Math.Max(0, partialNow - message.ReadyAt)}" : "";
+            Log.Info("caption.render", $"msg={message.Id} source={message.Source} slot={slot} latencyMs={partialLatency} overlay={overlay} duplicate=False self={message.FromSelf} previewVisible={previewVisible} partial=True{partialExtra}{message.CaptureTrace}");
+            return;
+        }
         if (slot < 0) outside++;
         else if (duplicate) duplicates++;
         else rendered++;

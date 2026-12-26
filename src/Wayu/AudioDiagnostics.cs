@@ -9,7 +9,46 @@ internal sealed class SegmentCounter
 
 internal enum SegmentEnd { Silence, NoPackets, Limit, Released }
 
-internal readonly record struct SegmentBoundary(SegmentEnd End, int PreRollMs, int TailMs, int TrimMs)
+internal readonly record struct PauseSnapshot(
+    int PauseMs,
+    PauseMode Mode,
+    int NoisePermille = -1,
+    GapSource Gap = GapSource.None,
+    int ShadowMs = 0,
+    PauseMode ShadowMode = PauseMode.Fixed)
+{
+    static string FormatMode(PauseMode mode) => mode switch
+    {
+        PauseMode.Warmup => "warmup",
+        PauseMode.Quiet => "quiet",
+        PauseMode.Guarded => "guarded",
+        PauseMode.Burst => "burst",
+        _ => "fixed"
+    };
+
+    static string FormatGap(GapSource gap) => gap switch
+    {
+        GapSource.Poll => "poll",
+        GapSource.Qpc => "qpc",
+        GapSource.Arrival => "arrival",
+        _ => ""
+    };
+
+    internal string Fields
+    {
+        get
+        {
+            string text = $"pauseMs={PauseMs} pauseMode={FormatMode(Mode)}";
+            if (NoisePermille >= 0) text += $" noiseRms={NoisePermille}";
+            if (Gap != GapSource.None) text += $" gapSource={FormatGap(Gap)}";
+            if (ShadowMs > 0) text += $" shadowMs={ShadowMs} shadowMode={FormatMode(ShadowMode)}";
+            return text;
+        }
+    }
+}
+
+internal readonly record struct SegmentBoundary(SegmentEnd End, int PreRollMs, int TailMs, int TrimMs,
+    PauseSnapshot? Pause = null)
 {
     string Reason => End switch
     {
@@ -18,7 +57,9 @@ internal readonly record struct SegmentBoundary(SegmentEnd End, int PreRollMs, i
         SegmentEnd.Limit => "limit",
         _ => "released"
     };
-    internal string Fields => $"reason={Reason} preRollMs={PreRollMs} tailMs={TailMs} trimMs={TrimMs}";
+    internal string Fields => Pause is { } p
+        ? $"reason={Reason} preRollMs={PreRollMs} tailMs={TailMs} trimMs={TrimMs} {p.Fields}"
+        : $"reason={Reason} preRollMs={PreRollMs} tailMs={TailMs} trimMs={TrimMs}";
 }
 
 // Only detailed mode visits PCM. Use the frames already fed to Silero after
@@ -32,7 +73,7 @@ internal readonly record struct FrameLevels(int Samples, int Peak, int Clipped, 
         foreach (int sample in frame)
         {
             high = Math.Max(high, Math.Abs(sample));
-            sum += sample * sample;
+            sum += (long)sample * sample;
             if (sample is short.MinValue or short.MaxValue) rails++;
         }
         return new(frame.Length, high, rails, sum, score);

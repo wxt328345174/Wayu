@@ -23,6 +23,7 @@ public sealed partial class Translator
     }
 
     internal Action<string>? TransientWarning { get; set; }
+    internal Action<Message>? ShowPending { get; set; }
     internal SessionDiagnostics? Diagnostics { get; private set; }
     internal LogScope Log
     {
@@ -163,9 +164,10 @@ public sealed partial class Translator
             }
         }
         Interlocked.Increment(ref pending);
-        bool held = false, admitted = true, speechJob = false;
+        bool held = false, admitted = true, speechJob = false, pendingShown = false;
         CancellationWatch? exit = null;
         long? soundEnd = clip?.LastSound;
+        Message? pendingMessage = null;
         void ReleaseSlot()
         {
             if (!held) return;
@@ -308,7 +310,7 @@ public sealed partial class Translator
             }
             stats?.Language.Add(languageMs);
             if (Log.Writer != null) Log.Info("language.decision", $"{trace} decision={action} reason={reason} foreign={foreign} total={total} ms={languageMs}");
-            bool filtered = action == ActionKind.ShowOriginal && Plan.FilterOriginal(source);
+            bool filtered = action == ActionKind.ShowOriginal && total > 0 && Plan.FilterOriginal(source);
             if (filtered || action == ActionKind.Ignore)
             {
                 Interlocked.Increment(ref ignored);
@@ -320,6 +322,29 @@ public sealed partial class Translator
             }
             string translation;
             string route;
+            void PublishPending()
+            {
+                if (ShowPending == null || source == Source.Chat) return;
+                string presented = displayBody ?? body;
+                var srcLang = CaptionText.OriginalLanguage(presented, source, Plan.Japan);
+                var dstLang = dictation == null ? CaptionLanguage.Chinese :
+                    Plan.Japan ? CaptionLanguage.Japanese : CaptionLanguage.Neutral;
+                string formatted = CaptionText.Format(presented, srcLang);
+                pendingMessage = new Message(serial, at, source, speaker, formatted, "", soundEnd)
+                {
+                    ReadyAt = Environment.TickCount64,
+                    CaptureTrace = capture,
+                    Author = author,
+                    Channel = channel,
+                    TeamColor = teamColor,
+                    JapaneseOutput = Plan.Japan && dictation != null,
+                    PendingTranslation = true,
+                    OriginalLanguage = srcLang,
+                    TranslationLanguage = dstLang
+                };
+                pendingShown = true;
+                ShowPending(pendingMessage);
+            }
             if (action == ActionKind.ShowOriginal)
             {
                 ReleaseSlot();
@@ -338,6 +363,7 @@ public sealed partial class Translator
                 if (choice.Hit != null || choice.Job != null) stats?.TranslationQueue.Add(wait - asrWait);
                 requestId = choice.Request;
                 requestSession = choice.Hit?.Session ?? Log.Session;
+                if (choice.Hit == null) PublishPending();
                 var text = await ResolveIncomingAsync(choice, source, trace);
                 if (text == null)
                 {
@@ -362,6 +388,7 @@ public sealed partial class Translator
                 else
                 {
                     stage = "translation";
+                    PublishPending();
                     var request = NextRequest(trace);
                     requestId = request.Id;
                     translation = await TranslateReplyAsync(body, request, wait, dictation);
@@ -478,6 +505,16 @@ public sealed partial class Translator
             }
             Log.Error("message.failed", ex, $"{trace} stage={stage} totalMs={Elapsed()}{RequestField()}");
             Interlocked.Increment(ref failed);
+            if (source == Source.Voice && pendingShown && pendingMessage != null && !session.IsCancellationRequested)
+            {
+                ShowPending?.Invoke(pendingMessage with
+                {
+                    Translation = pendingMessage.Original,
+                    OriginalOnly = true,
+                    PendingTranslation = false,
+                    TranslationLanguage = pendingMessage.OriginalLanguage
+                });
+            }
             if (!session.IsCancellationRequested && dictation is not { Current: false })
             {
                 bool transient = ex is OperationCanceledException or

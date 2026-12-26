@@ -8,10 +8,11 @@ using System.Text.RegularExpressions;
 
 namespace Wayu;
 
-public sealed class HubException(string message, int? status = null, string? reason = null) : Exception(message)
+public sealed class HubException(string message, int? status = null, string? reason = null, string? providerCode = null) : Exception(message)
 {
     public int? Status { get; } = status;
     internal string? Reason { get; } = reason;
+    internal string? ProviderCode { get; } = providerCode;
 }
 
 // Optional language and context hints passed only on protocols that support them.
@@ -105,16 +106,42 @@ internal sealed partial class ModelClient
         ModelUsage usage = default;
         try
         {
-            var data = await ReadResponseAsync(received, payload != null, ct).ConfigureAwait(false);
+            var data = await ReadResponseAsync(received, payload != null, key, ct).ConfigureAwait(false);
             if (diagnostics != null) usage = ModelUsage.Read(data.RootElement);
             return data;
         }
         finally { diagnostics?.Received((int)received.StatusCode, elapsed, usage); }
     }
 
-    static async Task<string> ReadErrorReasonAsync(HttpResponseMessage response, CancellationToken ct)
+    static readonly System.Buffers.SearchValues<char> ProviderCodeChars =
+        System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
+
+    static string? ErrorCodeField(JsonElement obj, string name)
     {
-        if (response.Content == null) return "http_error";
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var value)) return null;
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Number => value.TryGetInt64(out long number)
+                ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : null,
+            _ => null
+        };
+    }
+
+    static string? SanitizeProviderCode(string? raw, string key)
+    {
+        string? trimmed = raw?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || trimmed.Length > 64 ||
+            trimmed.AsSpan().ContainsAnyExcept(ProviderCodeChars) ||
+            Providers.LooksLikeSecret(trimmed) || Providers.ContainsKey(trimmed, key))
+            return null;
+        return trimmed;
+    }
+
+    static async Task<(string Reason, string? ProviderCode)> ReadErrorReasonAsync(HttpResponseMessage response, string key, CancellationToken ct)
+    {
+        if (response.Content == null) return ("http_error", null);
         try
         {
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -127,28 +154,37 @@ internal sealed partial class ModelClient
                 if (read == 0) break;
                 total += read;
             }
-            if (total == 0 || total > limit) return "http_error";
+            if (total == 0 || total > limit) return ("http_error", null);
             using var doc = JsonDocument.Parse(buffer.AsMemory(0, total));
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return "http_error";
-            string? raw = Field(doc.RootElement, "code");
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return ("http_error", null);
+            string? raw = ErrorCodeField(doc.RootElement, "code");
             if (string.IsNullOrWhiteSpace(raw) &&
                 doc.RootElement.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.Object)
-                raw = Field(err, "code") ?? Field(err, "type");
-            if (string.IsNullOrWhiteSpace(raw)) return "http_error";
-            return MapErrorCode(raw.Trim());
+                raw = ErrorCodeField(err, "code") ?? ErrorCodeField(err, "type");
+            if (string.IsNullOrWhiteSpace(raw)) return ("http_error", null);
+            string trimmed = raw.Trim();
+            return (MapErrorCode(trimmed), SanitizeProviderCode(trimmed, key));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch { return "http_error"; }
+        catch { return ("http_error", null); }
     }
 
     static string MapErrorCode(string code)
     {
-        if (code.StartsWith("Throttling.", StringComparison.OrdinalIgnoreCase)) return "rate_limited";
-        if (code.StartsWith("InvalidFile.", StringComparison.OrdinalIgnoreCase)) return "invalid_audio";
-        return code.ToLowerInvariant() switch
+        string lower = code.ToLowerInvariant();
+        if (lower.StartsWith("throttling.", StringComparison.Ordinal)) return "rate_limited";
+        if (lower.StartsWith("invalidfile.", StringComparison.Ordinal) ||
+            lower.StartsWith("invalidaudio.", StringComparison.Ordinal) ||
+            lower.StartsWith("audio.", StringComparison.Ordinal)) return "invalid_audio";
+        if (lower.StartsWith("invalidparameter.", StringComparison.Ordinal) ||
+            lower.StartsWith("invalidrequest.", StringComparison.Ordinal)) return "invalid_parameter";
+        if (lower.EndsWith(".datainspectionfailed", StringComparison.Ordinal) ||
+            lower.EndsWith(".data_inspection_failed", StringComparison.Ordinal) ||
+            lower.EndsWith(".content_filter", StringComparison.Ordinal)) return "data_inspection";
+        return lower switch
         {
             "datainspectionfailed" or "data_inspection_failed" or "content_filter" => "data_inspection",
-            "invalidfile" or "audiodecodingfailed" or "invalidaudio" => "invalid_audio",
+            "invalidfile" or "audiodecodingfailed" or "invalidaudio" or "nospeech" or "no_speech" or "emptyaudio" or "empty_audio" => "invalid_audio",
             "invalidparameter" or "invalid_parameter" or "invalid_request_error" => "invalid_parameter",
             "throttling" or "rate_limit_exceeded" => "rate_limited",
             "arrearage" or "quotaexhausted" or "insufficient_quota" => "quota_exceeded",
@@ -157,13 +193,13 @@ internal sealed partial class ModelClient
         };
     }
 
-    static async Task<JsonDocument> ReadResponseAsync(HttpResponseMessage response, bool hasPayload, CancellationToken ct)
+    static async Task<JsonDocument> ReadResponseAsync(HttpResponseMessage response, bool hasPayload, string key, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         int code = (int)response.StatusCode;
         if (!response.IsSuccessStatusCode)
         {
-            string reason = await ReadErrorReasonAsync(response, ct).ConfigureAwait(false);
+            var (reason, providerCode) = await ReadErrorReasonAsync(response, key, ct).ConfigureAwait(false);
             string message = code == 400 && reason == "data_inspection"
                 ? "服务审核未通过，已跳过本次内容（400）。"
                 : code switch
@@ -174,7 +210,7 @@ internal sealed partial class ModelClient
                     429 => "请求限流或额度不足。",
                     _ => $"服务请求未成功（{code}）。"
                 };
-            throw new HubException(message, code, reason);
+            throw new HubException(message, code, reason, providerCode);
         }
         var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         if (hasPayload && bytes.Length > 256 * 1024)

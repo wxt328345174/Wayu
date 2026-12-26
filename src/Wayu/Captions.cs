@@ -195,7 +195,8 @@ public sealed class CaptionBoard : Border
 
         public void Update(ReplyPhase phase, Message? reply)
         {
-            if (phase != ReplyPhase.Idle) reply = null;
+            bool pendingReply = phase == ReplyPhase.Translating && reply?.PendingTranslation == true;
+            if (phase != ReplyPhase.Idle && !pendingReply) reply = null;
             if (displayed != reply) View.ScrollToTop();
             displayed = reply;
             Container.Visibility = phase == ReplyPhase.Idle && reply == null ? Visibility.Hidden : Visibility.Visible;
@@ -298,6 +299,8 @@ public sealed class CaptionBoard : Border
             var pair = new StackPanel();
             var primary = Text(row.Primary, fontSize, Brushes.White, row.PrimaryLanguage);
             primary.FontWeight = FontWeights.SemiBold;
+            if (m.PendingTranslation && row.Latest)
+                primary.MinHeight = fontSize * 1.4;
             pair.Children.Add(primary);
             if (row.Secondary is { } secondary)
             {
@@ -395,7 +398,7 @@ public sealed class Overlay : Window
     internal event Action? DragCompleted;
     readonly System.Windows.Threading.DispatcherTimer scrollTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
     long scrollStarted, replyStarted;
-    long? scrollingReply;
+    (long Id, bool Pending)? scrollingReply;
     internal void ScrollOverflow(long now)
     {
         // A locked overlay is click-through. Expose all lines without capturing the wheel.
@@ -590,9 +593,10 @@ public sealed class Overlay : Window
 
     void RefreshScrolling()
     {
-        if (scrollingReply != Board.Reply?.Id)
+        (long Id, bool Pending)? currentReply = Board.Reply is { } reply ? (reply.Id, reply.PendingTranslation) : null;
+        if (scrollingReply != currentReply)
         {
-            scrollingReply = Board.Reply?.Id;
+            scrollingReply = currentReply;
             replyStarted = Environment.TickCount64;
         }
         scrollTimer.IsEnabled = Board.Viewports.Any(v => v.ScrollableHeight > 0);

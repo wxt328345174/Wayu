@@ -1124,8 +1124,18 @@ public partial class MainWindow : Window
     }
     internal void SetReplyPhase(ReplyPhase phase, bool render = true)
     {
-        if (Preview.Phase == phase) return;
-        if (phase is ReplyPhase.Preparing or ReplyPhase.Recording) SetReply(null);
+        if (Preview.Phase == phase)
+        {
+            if (phase == ReplyPhase.Idle && Preview.Reply?.PendingTranslation == true)
+            {
+                SetReply(null);
+                if (render) UpdateReply();
+            }
+            return;
+        }
+        if (phase is ReplyPhase.Preparing or ReplyPhase.Recording ||
+            phase == ReplyPhase.Idle && Preview.Reply?.PendingTranslation == true)
+            SetReply(null);
         Preview.Phase = phase;
         if (overlay != null) overlay.Board.Phase = phase;
         if (render) UpdateReply();
@@ -1138,17 +1148,25 @@ public partial class MainWindow : Window
             $" self={author.Name == "我"} channel={LogScope.Channel(author.CurrentRoute?.Channel)} previewVisible={Preview.IsVisible}" +
             (slot >= 0 ? "" : timeline.Contains(author.Id) ? " reason=history" : " reason=not_listed"));
     }
-    internal int DisplayMessage(Message message)
+    internal int DisplayMessage(Message message, bool preview = false)
     {
-        ClearSessionWarning();
+        if (!preview) ClearSessionWarning();
         if (message.Source == Source.Dictation)
         {
+            if (message.PendingTranslation)
+            {
+                if (historyOpen || Preview.Phase != ReplyPhase.Translating) return -1;
+                SetReply(message);
+                UpdateReply();
+                live?.CaptionRendered(message, 0, overlay?.IsVisible == true, previewVisible: Preview.IsVisible, partial: true);
+                return 0;
+            }
             if (historyOpen)
             {
                 live?.CaptionRendered(message, -1, overlay?.IsVisible == true, previewVisible: Preview.IsVisible);
                 return -1;
             }
-            bool duplicate = Preview.Reply?.Id == message.Id;
+            bool duplicate = Preview.Reply?.Id == message.Id && !Preview.Reply.PendingTranslation;
             SetReplyPhase(ReplyPhase.Idle, render: false);
             SetReply(message);
             UpdateReply();
@@ -1159,12 +1177,14 @@ public partial class MainWindow : Window
             live?.CaptionRendered(message, 0, overlay?.IsVisible == true, duplicate, Preview.IsVisible);
             return 0;
         }
+        bool pendingBefore = timeline.IsPending(message.Id);
         bool known = timeline.Contains(message.Id);
+        bool duplicateRow = known && !pendingBefore;
         var captions = timeline.Add(message, VisibleCount);
         int slot = Array.FindIndex(captions, row => row.Message.Id == message.Id);
         if (slot >= 0 || known) Render(captions);
-        live?.CaptionRendered(message, slot, overlay?.IsVisible == true, known, Preview.IsVisible,
-            inHistory: slot < 0 && timeline.Contains(message.Id));
+        live?.CaptionRendered(message, slot, overlay?.IsVisible == true, duplicateRow, Preview.IsVisible,
+            inHistory: slot < 0 && timeline.Contains(message.Id), partial: preview);
         return slot;
     }
     void ShowOverlay(bool readsChat)
@@ -1350,6 +1370,7 @@ public partial class MainWindow : Window
             })
         };
         session.Translator.TransientWarning = s => Update(() => ShowSessionWarning(s));
+        session.Translator.ShowPending = m => PostCaption(m.Id, m.Source, () => DisplayMessage(m, preview: true));
         diagnostics = session.Translator.Diagnostics;
         return session;
     }

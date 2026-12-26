@@ -217,4 +217,22 @@ public class LanguageRoutingTests
         });
         Assert.DoesNotContain("等我", api.Prompts[1]);
     }
+
+    [Fact]
+    public async Task ChineseFilterKeepsPureNumbersAndSymbolsInChat()
+    {
+        using var api = new OfflineChatStub();
+        List<Message> shown = [];
+        var translator = new Translator(api.Services, shown.Add, Assert.Fail, default)
+            { Plan = new(new Options { ChatChineseFilter = true }) };
+        await translator.ChatAsync(new("队伍", "队友", "？"), 0);
+        await translator.ChatAsync(new("队伍", "队友", "???"), 1);
+        await translator.ChatAsync(new("队伍", "队友", "120"), 2);
+        await translator.ChatAsync(new("队伍", "队友", "A 80"), 3);
+        await translator.ChatAsync(new("队伍", "队友", "纯中文消息"), 4);
+        await translator.ChatAsync(new("队伍", "队友", "先别 peek"), 5);
+        Assert.Equal(new[] { "？", "???", "120", "A 80" }, shown.Select(m => m.Original));
+        Assert.All(shown, m => Assert.True(m.OriginalOnly));
+        Assert.Empty(api.Prompts);
+    }
 }

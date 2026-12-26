@@ -320,4 +320,327 @@ public class AudioDiagnosticsTests(ITestOutputHelper output)
         Assert.True(allocated < frames, $"Allocated {allocated} bytes for {frames} frames");
         Assert.Contains($"measuredMs={(detailed ? (128 + frames) * 32 : 0)} ", gate.Snapshot.Levels.Fields);
     }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    [InlineData(false, 3)]
+    [InlineData(true, 3)]
+    public void AdaptiveAdvisorConsumerThreadDoesNotAllocatePerFrame(bool detailed, int advisorKind)
+    {
+        ITeamPauseAdvisor advisor = advisorKind switch
+        {
+            0 => new NoiseAdaptiveAdvisor(new NoiseAdaptiveConfig("AllocCheck", MinPauseFrames: 10)),
+            1 => new ShadowPauseAdvisor(new NoiseAdaptiveAdvisor(new NoiseAdaptiveConfig("AllocCheck", MinPauseFrames: 10))),
+            2 => new TeamPauseShadow(),
+            _ => new TeamPauseAdaptive()
+        };
+
+        long consumerAllocated = -1;
+        long before = 0;
+        int seen = 0;
+        const int warmup = 64;
+        const int measureFrames = 2048;
+
+        var detector = new MeasuringDetector(
+            onFrame: () =>
+            {
+                seen++;
+                if (seen == warmup) before = GC.GetAllocatedBytesForCurrentThread();
+                else if (seen == warmup + measureFrames) consumerAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            });
+
+        var gate = new VoiceGate(detector, _ => Assert.Fail(), () => Permit.Capture,
+            detailed: detailed, buffered: true, bufferMs: 512, pauseAdvisor: advisor);
+        try
+        {
+            var data = new byte[Utterances.Frame * 2];
+            int total = warmup + measureFrames;
+            for (int i = 0; i < total; i++)
+            {
+                // 交替低噪与高噪以覆盖滑窗 P75 更新与突发保护分支
+                short amp = (i % 97 is 0 or 1) ? (short)2000 : (short)30;
+                var samples = MemoryMarshal.Cast<byte, short>(data.AsSpan());
+                samples[0] = amp;
+                samples[^1] = amp;
+                gate.Samples(data, 0, 0, 0);
+                if (i % 8 == 7) gate.Drain();
+            }
+            gate.Drain();
+        }
+        finally { gate.Discard(); }
+
+        output.WriteLine($"detailed={detailed} advisorKind={advisorKind} frames={measureFrames} consumerAllocated={consumerAllocated}");
+        Assert.True(consumerAllocated >= 0 && consumerAllocated < measureFrames,
+            $"Consumer allocated {consumerAllocated} bytes across {measureFrames} frames");
+    }
+
+    [Fact]
+    public void SegmentBoundaryLogWhitelistAcceptsExperimentalMetadataAndRejectsInvalidValues()
+    {
+        var folder = Directory.CreateTempSubdirectory("WayuPauseLogWhitelist-");
+        try
+        {
+            using var writer = new LogWriter(folder.FullName) { Detailed = false };
+            var log = writer.NewSession();
+            var counter = new SegmentCounter();
+
+            // 1. 默认无策略：原日志格式不变，不含 pauseMs / pauseMode / gapSource / shadowMs
+            var fixedClips = new List<Clip>();
+            var uFixed = new Utterances(new PositiveOnceDetector(), fixedClips.Add, counter: counter);
+            uFixed.Gate(true);
+            uFixed.Feed(Enumerable.Repeat((short)2100, 64 * 16).ToArray(), 64);
+            uFixed.Feed(new short[416 * 16], 480);
+            Assert.Single(fixedClips).LogSegment(log);
+
+            // 2. 启用影子顾问：实际生效 416ms fixed 与影子建议 320ms quiet 严格分列
+            var shadowClips = new List<Clip>();
+            var shadow = new ShadowPauseAdvisor(new NoiseAdaptiveAdvisor(new NoiseAdaptiveConfig("WL", MinPauseFrames: 10)));
+            var uShadow = new Utterances(new PositiveOnceDetector(), shadowClips.Add, counter: counter, pauseAdvisor: shadow);
+            uShadow.Gate(true);
+            uShadow.Feed(Enumerable.Repeat((short)10, 60 * 32 * 16).ToArray(), 1920);
+            uShadow.Feed(Enumerable.Repeat((short)2100, 64 * 16).ToArray(), 1984);
+            uShadow.Feed(Enumerable.Repeat((short)10, 416 * 16).ToArray(), 2400);
+            Assert.Single(shadowClips).LogSegment(log);
+
+            // 3. 停包 Poll 路径记录 gapSource=poll
+            var pollClips = new List<Clip>();
+            var uPoll = new Utterances(new PositiveOnceDetector(), pollClips.Add, counter: counter,
+                pauseAdvisor: new FixedThresholdAdvisor(10));
+            uPoll.Gate(true);
+            uPoll.FeedPacket(Enumerable.Repeat((short)2100, 64 * 16).ToArray(), 100, 0, 0);
+            uPoll.PollAt(100 + Utterances.PauseMs + Utterances.DeliveryGraceMs);
+            Assert.Single(pollClips).LogSegment(log);
+
+            var entries = writer.Recent();
+            Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
+            Assert.Equal(3, entries.Length);
+
+            Assert.DoesNotContain("pauseMs=", entries[0].Fields);
+            Assert.DoesNotContain("pauseMode=", entries[0].Fields);
+            Assert.DoesNotContain("gapSource=", entries[0].Fields);
+
+            Assert.True(entries[1].Matches("pauseMs=416") && entries[1].Matches("pauseMode=fixed")
+                && entries[1].Matches("shadowMs=320") && entries[1].Matches("shadowMode=quiet"));
+            Assert.Contains("noiseRms=", entries[1].Fields);
+
+            Assert.True(entries[2].Matches("reason=no_packets") && entries[2].Matches("pauseMs=416")
+                && entries[2].Matches("pauseMode=fixed") && entries[2].Matches("gapSource=poll"));
+
+            // 4. 生产 TeamPauseShadow 8/9/10 三档独立计数与摘要日志白名单校验
+            // 构造：60 帧安静预热 -> 2 帧语音 -> 9 帧句中停顿（应仅让 8/9 档复声，10 档不触发）-> 2 帧语音 -> 13 帧句尾
+            var prodShadow = new TeamPauseShadow();
+            var prodClips = new List<Clip>();
+            var uProd = new Utterances(new PositiveOnceDetector(), prodClips.Add, counter: counter, pauseAdvisor: prodShadow);
+            uProd.Gate(true);
+            uProd.Feed(Enumerable.Repeat((short)10, 60 * 32 * 16).ToArray(), 1920);
+            uProd.Feed(Enumerable.Repeat((short)2100, 64 * 16).ToArray(), 1984);
+            uProd.Feed(Enumerable.Repeat((short)10, 9 * 32 * 16).ToArray(), 1984 + 288);
+            uProd.Feed(Enumerable.Repeat((short)2100, 64 * 16).ToArray(), 1984 + 288 + 64);
+            uProd.Feed(Enumerable.Repeat((short)10, 416 * 16).ToArray(), 1984 + 288 + 64 + 416);
+            Assert.Single(prodClips).LogSegment(log);
+            Assert.True(prodShadow.HasData);
+            Assert.Equal((1, 0, 1, 96L * 16), (prodShadow.Triggers, prodShadow.Resumed, prodShadow.Confirmed, prodShadow.SavedSamples));
+            Assert.Equal((2, 1, 1, 128L * 16), (prodShadow.Triggers9, prodShadow.Resumed9, prodShadow.Confirmed9, prodShadow.SavedSamples9));
+            Assert.Equal((2, 1, 1, 160L * 16), (prodShadow.Triggers8, prodShadow.Resumed8, prodShadow.Confirmed8, prodShadow.SavedSamples8));
+            log.Info("audio.shadow", $"input=cable source=Voice {prodShadow.SummaryFields}");
+
+            var allEntries = writer.Recent();
+            Assert.DoesNotContain(allEntries, e => e.Code == "log.invalid");
+            var shadowEvent = Assert.Single(allEntries, e => e.Code == "audio.shadow");
+            Assert.True(shadowEvent.Matches("shadowTriggers=1") && shadowEvent.Matches("shadowResumed=0")
+                && shadowEvent.Matches("shadowConfirmed=1") && shadowEvent.Matches("shadowSavedMs=96")
+                && shadowEvent.Matches("shadow9Triggers=2") && shadowEvent.Matches("shadow9Resumed=1")
+                && shadowEvent.Matches("shadow9Confirmed=1") && shadowEvent.Matches("shadow9SavedMs=128")
+                && shadowEvent.Matches("shadow8Triggers=2") && shadowEvent.Matches("shadow8Resumed=1")
+                && shadowEvent.Matches("shadow8Confirmed=1") && shadowEvent.Matches("shadow8SavedMs=160"));
+
+            // 5. 非法元数据值必须被白名单拦截为 log.invalid
+            foreach (string invalid in new[]
+            {
+                "pauseMode=ptt",
+                "pauseMode=unknown",
+                "shadowMode=duration",
+                "gapSource=clock",
+                "pauseMs=-1",
+                "noiseRms=-5",
+                "shadowMs=abc"
+            })
+            {
+                var rejected = LogEntry.Create("run1", 1, "INFO", "audio.segment", invalid);
+                Assert.Equal("log.invalid", rejected.Code);
+            }
+        }
+        finally
+        {
+            foreach (var f in folder.GetFiles("wayu*.log")) f.Delete();
+            folder.Delete();
+        }
+    }
+
+    sealed class ScriptedProbDetector : IVoiceDetector
+    {
+        public float Probability(ReadOnlySpan<short> frame) => frame[0] switch
+        {
+            2100 => 0.85f,
+            700 => 0.40f,
+            _ => 0.05f
+        };
+        public void Reset() { }
+    }
+
+    [Fact]
+    public void TeamPauseAdaptiveCutsAtEightFramesWhenQuietAndGuardsWeakBurstAndLimit()
+    {
+        var folder = Directory.CreateTempSubdirectory("WayuAdaptive8-");
+        try
+        {
+            using var writer = new LogWriter(folder.FullName) { Detailed = false };
+            var log = writer.NewSession();
+            var counter = new SegmentCounter();
+            var adaptive = new TeamPauseAdaptive();
+            var clips = new List<Clip>();
+            var u = new Utterances(new ScriptedProbDetector(), clips.Add, counter: counter, pauseAdvisor: adaptive);
+            u.Gate(true);
+
+            long t = 0;
+            void FeedFrames(int count, short amp)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    t += 32;
+                    u.Feed(Enumerable.Repeat(amp, Utterances.Frame).ToArray(), t);
+                }
+            }
+
+            // 1. 安静预热 60 帧，进入 8 帧（256 ms）自适应档
+            FeedFrames(60, 10);
+            FeedFrames(6, 2100);
+            FeedFrames(7, 10);
+            Assert.Empty(clips);
+            FeedFrames(1, 10); // 第 8 帧静音触发早切
+            var early = Assert.Single(clips);
+            Assert.Equal(256, early.Boundary.Pause!.Value.PauseMs);
+            Assert.Equal(PauseMode.Quiet, early.Boundary.Pause!.Value.Mode);
+            Assert.Equal(1, adaptive.EarlyCuts);
+            Assert.Equal(160L * 16, adaptive.SavedSamples);
+            early.LogSegment(log);
+
+            // 2. 弱音（0.40）否决：必须等到第 13 帧（416 ms）
+            FeedFrames(6, 2100);
+            FeedFrames(2, 10);
+            FeedFrames(1, 700); // 弱音否决
+            FeedFrames(9, 10);  // 共 12 帧静音，尚不能切
+            Assert.Single(clips);
+            FeedFrames(1, 10);  // 第 13 帧静音切段
+            Assert.Equal(2, clips.Count);
+            Assert.Equal(416, clips[1].Boundary.Pause!.Value.PauseMs);
+            Assert.Equal(PauseMode.Guarded, clips[1].Boundary.Pause!.Value.Mode);
+            Assert.Equal(1, adaptive.WeakVetoes);
+            clips[1].LogSegment(log);
+
+            // 3. 连续 2 帧突发高噪（RMS >= 0.035）：锁回 13 帧 Burst
+            FeedFrames(6, 2100);
+            FeedFrames(2, 10);
+            FeedFrames(2, 2000); // 连续 2 帧低概率突发高噪（~0.061 RMS）
+            FeedFrames(8, 10);   // 共 12 帧静音，尚不能切
+            Assert.Equal(2, clips.Count);
+            FeedFrames(1, 10);   // 第 13 帧静音切段
+            Assert.Equal(3, clips.Count);
+            Assert.Equal(416, clips[2].Boundary.Pause!.Value.PauseMs);
+            Assert.Equal(PauseMode.Burst, clips[2].Boundary.Pause!.Value.Mode);
+            Assert.Equal(1, adaptive.BurstEvents);
+            clips[2].LogSegment(log);
+
+            log.Info("audio.adaptive", $"input=cable source=Voice {adaptive.SummaryFields} shortDropped=0");
+            var entries = writer.Recent();
+            Assert.DoesNotContain(entries, e => e.Code == "log.invalid");
+            var summary = Assert.Single(entries, e => e.Code == "audio.adaptive");
+            Assert.True(summary.Matches("earlyCuts=1") && summary.Matches("savedMs=160")
+                && summary.Matches("weakVetoes=1") && summary.Matches("burstEvents=1") && summary.Matches("shortDropped=0"));
+        }
+        finally
+        {
+            foreach (var f in folder.GetFiles("wayu*.log")) f.Delete();
+            folder.Delete();
+        }
+    }
+
+    [Fact]
+    public void MinTeamSpeechFilterDropsIsolatedSub150msBurstsButPreservesShortCalloutsLimitTailAndDictation()
+    {
+        var clips = new List<Clip>();
+        var u = new Utterances(new ScriptedProbDetector(), clips.Add, pauseAdvisor: new TeamPauseAdaptive(),
+            minTeamSpeechMs: Utterances.MinTeamSpeechMs);
+        u.Gate(true);
+
+        long t = 0;
+        void FeedFrames(int count, short amp)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                t += 32;
+                u.Feed(Enumerable.Repeat(amp, Utterances.Frame).ToArray(), t);
+            }
+        }
+
+        // 安静预热
+        FeedFrames(60, 10);
+
+        // 2、3、4 帧（64/96/128 ms）孤立短脉冲全部被过滤
+        foreach (int voiced in new[] { 2, 3, 4 })
+        {
+            FeedFrames(voiced, 2100);
+            FeedFrames(13, 10);
+        }
+        Assert.Empty(clips);
+        Assert.Equal(3, u.ShortDropped);
+
+        // 5 帧（160 ms）短报点正常提交
+        FeedFrames(5, 2100);
+        FeedFrames(13, 10);
+        Assert.Single(clips);
+        Assert.Equal(3, u.ShortDropped);
+
+        // 6 秒上限硬切后的 2 帧续接尾音绝不能被短语音过滤误删
+        FeedFrames(187, 2100); // 187 * 32 = 5984 ms 达到上限切分
+        Assert.Equal(2, clips.Count);
+        Assert.Equal(SegmentEnd.Limit, clips[1].Boundary.End);
+        FeedFrames(2, 2100);   // 续接仅 64 ms
+        FeedFrames(13, 10);
+        Assert.Equal(3, clips.Count);
+        Assert.Equal(SegmentEnd.Silence, clips[2].Boundary.End);
+        Assert.Equal(416, clips[2].Boundary.Pause!.Value.PauseMs);
+        Assert.Equal(3, u.ShortDropped);
+
+        // 按键翻译（onRelease: true）绝不受 minTeamSpeechMs 过滤影响
+        var micClips = new List<Clip>();
+        var mic = new Utterances(new ScriptedProbDetector(), micClips.Add, onRelease: true,
+            minTeamSpeechMs: Utterances.MinTeamSpeechMs);
+        mic.Gate(true);
+        mic.Feed(Enumerable.Repeat((short)2100, 3 * Utterances.Frame).ToArray(), 96);
+        mic.Gate(false);
+        Assert.Single(micClips);
+        Assert.Equal(0, mic.ShortDropped);
+    }
+
+    sealed class MeasuringDetector(Action onFrame) : IVoiceDetector
+    {
+        public float Probability(ReadOnlySpan<short> frame)
+        {
+            onFrame();
+            return 0.1f;
+        }
+        public void Reset() { }
+    }
+
+    sealed class PositiveOnceDetector : IVoiceDetector
+    {
+        public float Probability(ReadOnlySpan<short> frame) => frame[0] == 2100 ? 0.9f : 0.05f;
+        public void Reset() { }
+    }
 }

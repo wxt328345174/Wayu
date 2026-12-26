@@ -77,14 +77,13 @@ internal sealed class LanguagePack
             throw new InvalidDataException();
         var rows = new List<string[]>();
         while (reader.ReadLine() is { } line) rows.Add(line.Split('\t'));
-        static string Instruction(string from, string to) =>
-            $"Translate this VALORANT call from {from} to {to}. Keep negations, locations and numbers. " +
-            "Distinguish damage from remaining HP. Use fitting terms. Return just the translation.";
+        static string Incoming(string from) =>
+            $"Translate the full VALORANT {from} message into concise, natural Simplified Chinese. Always use matching suggested terms verbatim. Keep subjects, numbers, negation, and damage vs HP. Output only the translation.";
+        static string Outgoing(string to) =>
+            $"Translate Chinese VALORANT comms into brief, {to} (use short callout phrases when natural, without dropping who/whom or changing meaning). Always use matching suggested terms verbatim. Keep numbers, negation, and damage vs HP. Output only the translation.";
         return new(new LanguageData(1, LanguageBaseline.Revision, LanguageBaseline.Feishu,
             ["Transcribe Chinese and English team chat.", "Transcribe Japanese and English team chat.", "Transcribe the Chinese player."],
-            [Instruction("English or mixed Chinese and English", "Simplified Chinese"),
-             Instruction("Japanese and English", "Simplified Chinese"),
-             Instruction("Chinese", "English"), Instruction("Chinese", "Japanese")],
+            [Incoming("EN/ZH"), Incoming("JP/EN"), Outgoing("natural in-game English"), Outgoing("casual in-game Japanese")],
             rows.ToArray()));
     }
 
