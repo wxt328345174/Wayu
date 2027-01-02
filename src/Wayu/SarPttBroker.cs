@@ -44,7 +44,7 @@ internal sealed class SarPttBroker : IPttKeyHolder,IDisposable
     }
     public async Task<IAsyncDisposable> AcquireAsync(int key,int preDelayMs,int postDelayMs,CancellationToken ct,Action? watchdog=null)
     {
-        if(closed||!TalkKey.ValidPtt(key)||!GameVoiceFocus.IsActive())throw new IOException("Game PTT not authorized.");
+        if(closed||!TalkKey.ValidPtt(key))throw new IOException("Game PTT not authorized.");
         await gate.WaitAsync(ct);
         try
         {

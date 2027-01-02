@@ -13,7 +13,10 @@ internal interface IAudioRecorder : IAsyncDisposable
     void Stop();
 }
 
-internal sealed class WasapiInput : IAudioRecorder
+internal sealed class WasapiInput(string id,bool microphone,int rate=16000)
+    : SharedCapture(id,rate,endpoint=>microphone&&SarWindowsIdentity.Physical(endpoint,DataFlow.Capture));
+
+internal abstract class SharedCapture : IAudioRecorder
 {
     readonly MMDevice endpoint;
     readonly object sync = new();
@@ -22,14 +25,14 @@ internal sealed class WasapiInput : IAudioRecorder
     volatile bool stopping;
     Task? disposal;
 
-    internal WasapiInput(string id, bool microphone, int rate=16000)
+    protected SharedCapture(string id,int rate,Func<MMDevice,bool> validate)
     {
         using var devices = new MMDeviceEnumerator();
         sampleRate=rate;
         endpoint = RenderSetup.Endpoint(devices,id,DataFlow.Capture);
         try
         {
-            if (!microphone || !SarWindowsIdentity.Physical(endpoint, DataFlow.Capture)) throw new InvalidOperationException();
+            if (!validate(endpoint)) throw new InvalidOperationException();
         }
         catch { endpoint.Dispose(); throw; }
     }

@@ -76,7 +76,7 @@ public partial class MainWindow : Window
         appLog = log;
         InitializeComponent();
         Deactivated += (_, _) => EndRecording();
-        IsVisibleChanged += (_, _) => { if (!IsVisible) { EndRecording(); EndDialog(null); } };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) { CloseSelfTest(); EndRecording(); EndDialog(null); } };
         StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) EndDialog(null); };
         InitializeSarUi();
         WorkspaceTheme.Apply(this, settings.LightTheme);
@@ -219,6 +219,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        CloseSelfTest();
         FlushPlayback();
         EndDialog(null);
         HideUpdates();
@@ -239,6 +240,7 @@ public partial class MainWindow : Window
 
     internal void HideToTray(Action notify)
     {
+        CloseSelfTest();
         Motion.SetPulse(LightHalo, false);
         FlushPlayback();
         ResetVoiceClear();
@@ -271,6 +273,7 @@ public partial class MainWindow : Window
 
     void SessionEnding(object sender, SessionEndingCancelEventArgs e)
     {
+        CloseSelfTest();
         closing = true;
         confirmation?.Stop();
         running?.Cancel();
@@ -284,6 +287,8 @@ public partial class MainWindow : Window
         if (closing) return;
         FlushPlayback();
         closing = true;
+        CloseSelfTest();
+        await selfWork;
         languageDownloading?.Cancel();
         StopDeviceWatcher();
         EndDialog(null);
@@ -1018,6 +1023,7 @@ public partial class MainWindow : Window
     internal void ShowListenReport(TeamListenReport report, LogScope log)
     {
         teamListen = report;
+        ListenRepairButton.Visibility = report.Title == MicMuted ? Visibility.Visible : Visibility.Collapsed;
         ListenSoundButton.Visibility = (report.State == TeamListenState.EndpointMuted || report.Title == MonitorFailure) ? Visibility.Visible : Visibility.Collapsed;
         if (teamListen.Passed)
         {
@@ -1237,6 +1243,8 @@ public partial class MainWindow : Window
         if (sender == TeamVoiceToggle && settings.TeamVoiceEnabled)
             InferVirtualRole(receive: true);
         settings.DictationEnabled = DictationToggle.IsChecked == true;
+        if (settings.CanVoiceOutput && !settings.UsesCloudVoiceOutput && voiceModel.Status == TtsModelStatus.Missing)
+            voiceModel = InspectModel(false);
         if (sender == DictationToggle || sender == TeamVoiceToggle)
             TeamListenCard.Visibility = TeamListenPassHint.Visibility = Visibility.Collapsed;
         RefreshAudioOptions();
@@ -1393,7 +1401,7 @@ public partial class MainWindow : Window
         bool voice = settings.VoiceOutputEnabled;
         bool game = voice && Applied(settings).WantsGame;
         VoiceOutputKeyLabel.Visibility = VoiceOutputKeyButton.Visibility = voice ? Visibility.Visible : Visibility.Collapsed;
-        GamePttLabel.Visibility = GamePttButton.Visibility = game ? Visibility.Visible : Visibility.Collapsed;
+        GamePttLabel.Visibility = GamePttButton.Visibility = Visibility.Visible;
         DictationHint.Text = RecordingConflict(settings.DictationKey);
         VoiceOutputKeyHint.Text = voice ? RecordingConflict(settings.EffectiveVoiceOutputKey) : "";
         GamePttHint.Text = game ? GameKeyWarning() : "";
@@ -1722,7 +1730,7 @@ public partial class MainWindow : Window
 
     internal void TriggerAreaSelection()
     {
-        if (downloading != null) return;
+        if (BlockedBySelfTest() || downloading != null) return;
         if (closing || pickingArea || pendingDialog != null || running != null && !CaptionsActive) return;
         _ = PickAreaAsync(fromHotkey: true);
     }

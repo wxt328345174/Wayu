@@ -2,12 +2,12 @@
 
 瓦语为 VALORANT 提供中文字幕。在主页选「英语输出」或「日语输出」，决定按键翻译和播报用哪种语言。英语输出时可勾选「同时识别日语」，让文字聊天和队友语音同时识别英语和日语。日语输出时这项自动开启。英语可本地或云端播报，日语使用云端播报。
 
-**[下载安装版](https://github.com/wxt328345174/Wayu/releases/download/v0.7.5/Wayu-0.7.5-Setup.exe)**　·　[下载 ZIP](https://github.com/wxt328345174/Wayu/releases/download/v0.7.5/Wayu-0.7.5-win-x64.zip)　｜　**[使用说明](#使用说明)**　·　[安装和配置 API](docs/start.md)　·　[常见问题](docs/faq.md)　·　[更新记录](CHANGELOG.md)
+**[下载安装版](https://github.com/wxt328345174/Wayu/releases/download/v0.7.6/Wayu-0.7.6-Setup.exe)**　·　[下载 ZIP](https://github.com/wxt328345174/Wayu/releases/download/v0.7.6/Wayu-0.7.6-win-x64.zip)　｜　**[使用说明](#使用说明)**　·　[安装和配置 API](docs/start.md)　·　[常见问题](docs/faq.md)　·　[更新记录](CHANGELOG.md)
 
 **QQ 交流群** `1109370057`（[入群二维码](support/codes/qq.png)）　｜　**抖音号** `84130924263`（瓦语 Wayu）
 
 <a id="从旧版升级"></a>
-[从旧版升级或迁移语音设备](docs/faq.md#怎么更新或回退) · 瓦语 0.7.5 已内置语言包 r28。
+[从旧版升级或迁移语音设备](docs/faq.md#怎么更新或回退) · 瓦语 0.7.6 已内置语言包 r28。
 
 安装版只在缺少运行库时从微软官方下载，校验 SHA-256 后安装。已满足要求的电脑会跳过下载。ZIP 不含运行库。无法联网时，可先用飞书教程中的离线运行库包 `Wayu-Runtime-Setup.exe` 或微软官方安装程序补齐。
 
@@ -22,6 +22,8 @@
 1. 在 Windows 10（2004 及以上）或 Windows 11 x64 上运行[安装版](docs/start.md#下载和打开)，从开始菜单打开瓦语。
 2. 初次使用默认英语输出，只勾选「文字聊天」。点主页底部「去填写」，在「翻译」卡片点[「获取密钥」](docs/start.md#连接-deepseek)，填入 DeepSeek API 密钥并保存。无需麦克风或虚拟声卡。
 3. 点「开始翻译」，等按钮变成「暂停翻译」。让游戏左下角的聊天记录露出来，等一条新英文消息。位置不对时[重新框选](docs/chat.md#手动框选)。
+
+进游戏前可点「开局自检」，按提示检查已开启的功能。云端测试使用内置短句，可能计费。通过后点「立即开始翻译」可复用连接检测结果。
 
 想听队友或说中文，暂停后勾选对应功能，按主页「还差一步」或「还差 N 步」提示补齐配置。两种输出语言均支持文字聊天、队友语音、按键翻译与语音输出。升级沿用已有选择。
 
@@ -61,7 +63,7 @@ dotnet restore Wayu.slnx --locked-mode
 dotnet test Wayu.slnx -c Release --no-restore
 ```
 
-源码内含[中英日游戏词表](https://github.com/wxt328345174/Wayu/blob/v0.7.5/src/Wayu/Assets/Glossary.tsv)。每行一个概念，别名用顿号分隔。自行编译时使用这份词表和基础指令。官方安装版和 ZIP 内置签名语言资源，词表相同，识别和翻译指令经过单独调整，输出可能有差异。
+源码内含[中英日游戏词表](https://github.com/wxt328345174/Wayu/blob/v0.7.6/src/Wayu/Assets/Glossary.tsv)。每行一个概念，别名用顿号分隔。自行编译时使用这份词表和基础指令。官方安装版和 ZIP 内置签名语言资源，词表相同，识别和翻译指令经过单独调整，输出可能有差异。
 
 ---
 

@@ -1,6 +1,6 @@
 namespace Wayu;
 
-internal enum VoiceBranchState { NotSelected, Ready, Waiting, NotForeground, Unavailable, Completed, Failed, Canceled }
+internal enum VoiceBranchState { NotSelected, Ready, Waiting, Unavailable, Completed, Failed, Canceled }
 internal readonly record struct VoiceBranchResult(VoiceBranchState State,long FirstMs=-1,long DoneMs=-1)
 {
     internal bool Complete=>State==VoiceBranchState.Completed;
@@ -18,7 +18,6 @@ internal readonly record struct VoiceDeliveryResult(VoiceBranchResult Local,Voic
         (VoiceBranchState.Canceled,_) or (_,VoiceBranchState.Canceled)=>VoiceOutputResult.Canceled,
         (VoiceBranchState.Failed,_) or (_,VoiceBranchState.Failed)=>VoiceOutputResult.Failed,
         (VoiceBranchState.NotSelected,VoiceBranchState.Waiting)=>VoiceOutputResult.GameWaiting,
-        (VoiceBranchState.NotSelected,VoiceBranchState.NotForeground)=>VoiceOutputResult.GameNotForeground,
         (VoiceBranchState.NotSelected,_)=>VoiceOutputResult.GameUnavailable,
         (_,VoiceBranchState.NotSelected)=>VoiceOutputResult.LocalUnavailable,
         _=>VoiceOutputResult.OutputUnavailable
@@ -30,7 +29,7 @@ internal readonly record struct VoiceDeliveryResult(VoiceBranchResult Local,Voic
 // Readiness is checked again immediately before playback, after the synthesis delay.
 internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer localPlayer,
     IVoiceOutputPlayer? gamePlayer,Func<VoiceBranchState> localState,Func<VoiceBranchState> gameState,
-    IPttKeyHolder? ptt,Options settings,Func<bool>? gameForeground=null,Func<int,bool>? held=null,Func<string>? gameEpoch=null)
+    IPttKeyHolder? ptt,Options settings,Func<int,bool>? held=null,Func<string>? gameEpoch=null)
 {
     readonly int gameKey = settings.GamePttKey;
     internal volatile VoicePlaybackParams Playback = new(settings.VoiceOutputSpeedPercent,
@@ -42,16 +41,10 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
         !prepared||automatic&&!validPtt?VoiceBranchState.Unavailable:
         active||automatic&&validPtt?VoiceBranchState.Ready:VoiceBranchState.Waiting;
 
-    bool Foreground()
-    {
-        try{return gameForeground?.Invoke()??true;}
-        catch{return false;}
-    }
     VoiceBranchState GameReadiness()
     {
         if(!selection.WantsGame)return VoiceBranchState.NotSelected;
-        var state=gameState();
-        return (state is VoiceBranchState.Ready or VoiceBranchState.Waiting)&&!Foreground()?VoiceBranchState.NotForeground:state;
+        return gameState();
     }
     internal (VoiceBranchState Local,VoiceBranchState Game) Readiness()=>(
         selection.WantsLocal?localState():VoiceBranchState.NotSelected,GameReadiness());
@@ -144,30 +137,25 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
                 if(state!=VoiceBranchState.Ready)return new(state);
                 var player=tx?gamePlayer:localPlayer;
                 if(player==null)return new(VoiceBranchState.Unavailable);
-                int lostFocus=0;
                 // A user-held key belongs to the user. Never inject a second down or release it.
                 bool manual=tx&&ptt!=null&&held?.Invoke(gameKey)==true;
                 bool StillHeld()=>!manual||held!(gameKey);
-                // A foreground loss cancels only Tx, even while waiting to acquire
-                // its capture flow or to finish the PTT tail. Never replay the old
-                // sentence after switching back; the next utterance is independent.
-                using var guarded=tx&&(gameForeground!=null||manual)?CancellationTokenSource.CreateLinkedTokenSource(ct):null;
+                using var guarded=manual?CancellationTokenSource.CreateLinkedTokenSource(ct):null;
                 var token=guarded?.Token??ct;
-                async Task WatchFocus()
+                async Task WatchManualKey()
                 {
                     if(guarded==null)return;
                     try
                     {
                         while(!token.IsCancellationRequested)
                         {
-                            if(!Foreground()){Interlocked.Exchange(ref lostFocus,1);guarded.Cancel();return;}
                             if(!StillHeld()){guarded.Cancel();return;}
                             await Task.Delay(20,token).ConfigureAwait(false);
                         }
                     }
                     catch(OperationCanceledException)when(token.IsCancellationRequested){}
                 }
-                var watching=WatchFocus();
+                var watching=WatchManualKey();
                 try
                 {
                     var r=new VoicePlaybackRequest(audio,tx?SarVoicePlayer.Target:selection.LocalOutput,
@@ -182,8 +170,6 @@ internal sealed class VoiceDelivery(AudioSelections selection,IVoiceOutputPlayer
                     return new(VoiceBranchState.Completed,Interlocked.Read(ref first),Environment.TickCount64-start);
                 }
                 catch(OperationCanceledException)when(ct.IsCancellationRequested){return new(VoiceBranchState.Canceled,Interlocked.Read(ref first));}
-                catch(Exception)when(tx&&(Volatile.Read(ref lostFocus)!=0||!Foreground()))
-                {return new(VoiceBranchState.NotForeground,Interlocked.Read(ref first),Environment.TickCount64-start);}
                 catch(OperationCanceledException)when(manual&&token.IsCancellationRequested)
                 {return new(VoiceBranchState.Canceled,Interlocked.Read(ref first));}
                 catch(TimeoutException)when(tx){return new(VoiceBranchState.Waiting,Interlocked.Read(ref first),Environment.TickCount64-start);}

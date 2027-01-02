@@ -29,16 +29,16 @@ public class SarPersistentTests
     }
 
     [Fact]
-    public async Task FocusLossAndCancellationDoNotReportBranchFailures()
+    public async Task PlaybackAndCancellationDoNotReportBranchFailures()
     {
         var mode=new AudioSelections(new(GameDeviceKind.SarRx),new(GameDeviceKind.SarTx),"mic","ear",
             EnglishDeliveryTarget.Both,"ear",60);
         var delivery=new VoiceDelivery(mode,new MockPlayer(_=>{}),new MockPlayer(_=>{}),
-            ()=>VoiceBranchState.Ready,()=>VoiceBranchState.Ready,null,new(),()=>false);
+            ()=>VoiceBranchState.Ready,()=>VoiceBranchState.Ready,null,new());
         int failures=0;
         Task<VoiceDeliveryResult> Play(CancellationToken ct)=>delivery.PlayAsync(new([.1f,.2f],24000),null,ct,
             onBranchFailed:(_,_)=>Interlocked.Increment(ref failures));
-        Assert.Equal(VoiceBranchState.NotForeground,(await Play(default)).Game.State);
+        Assert.Equal(VoiceBranchState.Completed,(await Play(default)).Game.State);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>Play(new CancellationToken(true)));
         Assert.Equal(0,failures);
     }
@@ -240,17 +240,17 @@ public class SarPersistentTests
         }
     }
     [Fact]
-    public async Task IndependentPttWorkerReleasesOnClientDeathAndFocusLoss()
+    public async Task IndependentPttWorkerReleasesOnClientDeathAndRevocation()
     {
         string name="Wayu.Ipc.MockPtt."+Guid.NewGuid().ToString("N");
-        var keys=new MockKeys();int focus=1;
-        var task=PttWorker.Run(name,Environment.ProcessId,keys,()=>Volatile.Read(ref focus)==1);
+        var keys=new MockKeys();int alive=1;
+        var task=PttWorker.Run(name,Environment.ProcessId,keys,()=>Volatile.Read(ref alive)==1);
         var client=SarIpc.Client(name);
         await client.ConnectAsync(3000);
         using var rpc=new SarRpcConnection(client);
         Assert.True((await rpc.Call(new("ptt"){Key='V'})).Ok);
         Assert.Equal(1,keys.Downs);Assert.Equal(0,keys.Releases);
-        Volatile.Write(ref focus,0);
+        Volatile.Write(ref alive,0);
         var sw=System.Diagnostics.Stopwatch.StartNew();
         while(keys.Releases==0&&sw.ElapsedMilliseconds<1000)await Task.Delay(5);
         Assert.Equal(1,keys.Releases);
@@ -259,7 +259,7 @@ public class SarPersistentTests
         Assert.Equal(1,keys.Releases);
         name="Wayu.Ipc.MockPtt."+Guid.NewGuid().ToString("N");
         keys=new MockKeys();
-        var second=PttWorker.Run(name,Environment.ProcessId,keys,()=>true);
+        var second=PttWorker.Run(name,Environment.ProcessId,keys);
         var client2=SarIpc.Client(name);await client2.ConnectAsync(3000);
         using var rpc2=new SarRpcConnection(client2);
         Assert.True((await rpc2.Call(new("ptt"){Key='V'})).Ok);

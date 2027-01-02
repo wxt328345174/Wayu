@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Wayu;
@@ -12,26 +11,6 @@ internal interface IAbortPttLease : IAsyncDisposable
 internal interface IPttKeyHolder
 {
     Task<IAsyncDisposable> AcquireAsync(int virtualKey, int preDelayMs, int postDelayMs, CancellationToken ct, Action? watchdog = null);
-}
-
-// Query only the foreground window owner. Never inspect game memory or settings;
-// game capture endpoints cannot prove which client consumes their audio.
-internal static class GameVoiceFocus
-{
-    [DllImport("user32.dll")] static extern nint GetForegroundWindow();
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint window,out uint pid);
-    internal static bool IsGameProcess(string? name)=>string.Equals(name,"VALORANT-Win64-Shipping",StringComparison.OrdinalIgnoreCase);
-    internal static bool IsActive()
-    {
-        try
-        {
-            nint window=GetForegroundWindow();
-            if(window==0||GetWindowThreadProcessId(window,out uint pid)==0||pid==0)return false;
-            using var process=Process.GetProcessById((int)pid);
-            return IsGameProcess(process.ProcessName)&&GetForegroundWindow()==window;
-        }
-        catch{return false;}
-    }
 }
 
 internal sealed class PttKeyHolder(Func<PttKeyHolder.Input[], uint> insert, Func<int, uint> map,
@@ -51,7 +30,7 @@ internal sealed class PttKeyHolder(Func<PttKeyHolder.Input[], uint> insert, Func
 
     internal static PttKeyHolder Windows { get; } = new(
         keys => SendInput((uint)keys.Length, keys, Marshal.SizeOf<Input>()), key => MapVirtualKeyW((uint)key, 0),
-        allowDown:key=>GameVoiceFocus.IsActive()&&!TalkKey.Held(key));
+        allowDown:key=>!TalkKey.Held(key));
 
     public async Task<IAsyncDisposable> AcquireAsync(int virtualKey, int preDelayMs, int postDelayMs, CancellationToken ct, Action? watchdog = null)
     {
@@ -60,7 +39,7 @@ internal sealed class PttKeyHolder(Func<PttKeyHolder.Input[], uint> insert, Func
         var lease = new Lease(() => insert([new(virtualKey, scan, true)]), postDelayMs, delay ?? Task.Delay, ct);
         ct.ThrowIfCancellationRequested();
         // Check again as close to key injection as possible; key-up must
-        // remain unconditional even if the foreground has subsequently changed.
+        // remain unconditional even if the key state has subsequently changed.
         if(allowDown!=null&&!allowDown(virtualKey))throw new InvalidOperationException("Game PTT not authorized.");
         if (insert([new(virtualKey, scan, false)]) != 1) throw new InvalidOperationException();
         try

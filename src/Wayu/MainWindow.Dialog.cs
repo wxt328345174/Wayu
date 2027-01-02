@@ -25,7 +25,7 @@ public partial class MainWindow
     async Task<object?> ShowDialogAsync(ConfirmPrompt prompt, object[]? choices, object? selected,
         CancellationToken ct, Func<CancellationToken, Task<object?>>? handler)
     {
-        if (closing || ct.IsCancellationRequested || pendingDialog != null || UpdateLayer.Visibility == Visibility.Visible ||
+        if (closing || SelfTestOpen || ct.IsCancellationRequested || pendingDialog != null || UpdateLayer.Visibility == Visibility.Visible ||
             handler == null && (!IsVisible || WindowState == WindowState.Minimized)) return null;
         var source = pendingDialog = new(TaskCreationOptions.RunContinuationsAsynchronously);
         priorFocus = Keyboard.FocusedElement;

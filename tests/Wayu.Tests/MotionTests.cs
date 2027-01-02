@@ -28,11 +28,24 @@ public partial class WindowsTests
         }
     }
 
+    [Fact]
+    public Task MotionTests_VisibilityOverrideStaysOnUiThread() => ui.RunAsync(_ => WithMotion(() =>
+    {
+        // A second thread can build a disconnected caption while this test forces visibility.
+        bool? other = null;
+        var thread = new Thread(() => other = Motion.OverrideVisibleForTest);
+        thread.Start();
+        thread.Join();
+        Assert.Null(other);
+    }), 15);
+
     static Window MotionHost(FrameworkElement content)
     {
         var host = new Window
         {
             Opacity = 0, ShowActivated = false, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = SystemParameters.VirtualScreenLeft - 1000, Top = SystemParameters.VirtualScreenTop - 800,
             Width = 780, Height = 540, Content = content
         };
         host.Show();

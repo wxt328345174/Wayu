@@ -261,16 +261,17 @@ public partial class MainWindow
     {
         if(!TalkKey.CanDictate(config))return $"请选择有效的{config.DictationLabel}快捷键。";
         if (syntheticSar && MicProblemOverride != null) return MicProblemOverride(config);
-        if(syntheticSar)return sarCapture.Any(d=>d.Id==config.Microphone)?null:"请选择本人麦克风。";
+        if(string.IsNullOrEmpty(config.Microphone))return "请选择本人麦克风。";
+        if(syntheticSar)return AudioDeviceResolver.Microphone(config.Microphone,sarCapture)!=null?null:"本人麦克风已离线，请重新选择。";
         if(!TeamListenCheck.IsMicrophoneAccessAllowed())return MicDenied;
         try
         {
             using var e=new MMDeviceEnumerator();using var mic=e.GetDevice(config.Microphone);
-            if(!SarWindowsIdentity.Physical(mic,DataFlow.Capture))return "请选择本人麦克风。";
+            if(!SarWindowsIdentity.Physical(mic,DataFlow.Capture))return "本人麦克风已离线，请重新选择。";
             using var v=mic.AudioEndpointVolume;
             if(v.Mute||v.MasterVolumeLevelScalar<TeamListenCheck.MinVolume)return MicMuted;
         }
-        catch{return "请选择本人麦克风。";}
+        catch{return "本人麦克风不可用，请检查连接。";}
         return null;
     }
 
@@ -315,6 +316,29 @@ public partial class MainWindow
     // Saved device intent and actual control ownership are separate. Never
     // remove an existing virtual endpoint just because its physical consumer
     // changes or because the UI disconnects.
+    static string CurrentHostPath()=>Path.Combine(SarIpc.RuntimeDirectory(SarIpc.Root,SarHostClient.PackageSource),SarIpc.HostExe);
+
+    internal async Task<bool> RestartAudioHostAsync(CancellationToken ct=default)
+    {
+        if(sarHost is not { IsOutdated:true } host||closing||running!=null||routeChanging||VoiceBusy||
+            HasPendingSarChanges||ct.IsCancellationRequested)return false;
+        routeChanging=true;
+        try
+        {
+            RefreshLanguageControls();
+            await host.StopAsync(false);
+            // The shutdown reply can precede release of the single-instance mutex.
+            for(int i=0;i<60&&AudioHostStartup.Running();i++)await Task.Delay(50);
+            if(AudioHostStartup.Running())return false;
+        }
+        catch(Exception ex){appLog.Error("audio.setup_failed",ex);return false;}
+        finally{sarHost=null;routeChanging=false;RefreshLanguageControls();RefreshSarStatus();}
+        if(closing||running!=null)return false;
+        bool ok=await RebuildSarAsync(settings.AudioRouting,permitPrompt:true,savePlan:false);
+        RefreshSarStatus();
+        return ok&&sarHost is {Healthy:true,IsOutdated:false};
+    }
+
     async Task<bool> RebuildSarAsync(AudioRouting? plan,bool permitPrompt,bool savePlan,Options? applied=null)
     {
         if(routeChanging||closing||sarQuarantined)return false;
@@ -388,7 +412,7 @@ public partial class MainWindow
             {
                 try
                 {
-                    if(!await AudioHostStartup.RefreshAuthorizedTarget(h.Executable))
+                    if(!await AudioHostStartup.RefreshAuthorizedTarget(CurrentHostPath()))
                         Feedback.Text="登录恢复任务未核实，请重新设置。";
                 }
                 catch{Feedback.Text="登录恢复任务未核实，请重新设置。";}
@@ -402,7 +426,14 @@ public partial class MainWindow
         {
             if(saved&&!TrySave(prior))sarQuarantined=true;
             appLog.Error("audio.setup_failed",ex);
-            Feedback.Text="音频服务未就绪，请检查 SAR 驱动和设备后重新配置。";
+            Feedback.Text=ex.Data["sarError"] switch
+            {
+                "driver_not_ready"=>"SAR 驱动未就绪，请检查安装状态，必要时重启电脑。",
+                "endpoint_exists"=>"瓦语虚拟设备已存在，请退出其他瓦语实例后重新配置。",
+                "name_conflict"=>"已有同名声音设备，请修改虚拟设备名称后重新配置。",
+                "monitor_unavailable"=>"收听耳机不可用，请重新连接或选择在线耳机。",
+                _=>"音频服务未就绪，请检查 SAR 驱动和设备后重新配置。"
+            };
             return false;
         }
         finally{routeChanging=false; RefreshLanguageControls();}
@@ -468,14 +499,111 @@ public partial class MainWindow
         try{
             if(value&&(settings.AudioHostBackground!=true||sarHost?.Healthy!=true))
                 throw new InvalidOperationException();
-            if(!await AudioHostStartup.Set(value,sarHost?.Executable??""))throw new InvalidOperationException();
+            if(!await AudioHostStartup.Set(value,value?CurrentHostPath():""))throw new InvalidOperationException();
             if(!TrySave(settings with{AudioHostLogin=value}))
-            {await AudioHostStartup.Set(settings.AudioHostLogin,sarHost?.Executable??"");throw new IOException();}
+            {await AudioHostStartup.Set(settings.AudioHostLogin,settings.AudioHostLogin?CurrentHostPath():"");throw new IOException();}
             settings.AudioHostLogin=value;Feedback.Text=value?"登录时恢复音频服务。":"已关闭登录启动。";
         }
         catch{refreshing=true;LoginAudioHost.IsChecked=settings.AudioHostLogin;refreshing=false;Feedback.Text="请先配置声卡并允许后台通话。";}
     }
+    internal static bool NeedsPlaybackAlignment(AudioSelections s,bool wantsLocal)=>
+        s.WantsRx&&string.IsNullOrEmpty(s.ListenOutput)||wantsLocal&&s.WantsLocal&&string.IsNullOrEmpty(s.LocalOutput);
+
+    internal static AudioSelections AlignPlayback(AudioSelections s,string id,bool wantsLocal)=>s with {
+        ListenOutput=s.WantsRx&&string.IsNullOrEmpty(s.ListenOutput)?id:s.ListenOutput,
+        LocalOutput=wantsLocal&&s.WantsLocal&&string.IsNullOrEmpty(s.LocalOutput)?id:s.LocalOutput };
+
+    string AlignPlayback()
+    {
+        var choice=draft??Applied(settings);
+        if(!NeedsPlaybackAlignment(choice,settings.CanVoiceOutput))return "";
+        var fill=AudioDeviceResolver.Playback("",sarPlayback,true).Fill;
+        if(fill==null)return "";
+        draft=AlignPlayback(choice,fill.Id,settings.CanVoiceOutput);
+        refreshing=true;
+        try
+        {
+            if(draft.ListenOutput!=choice.ListenOutput)ListenOutput.SelectedItem=fill;
+            if(draft.LocalOutput!=choice.LocalOutput)
+                EnglishDestination.SelectedItem=EnglishDestination.Items.OfType<EnglishDeviceChoice>()
+                    .FirstOrDefault(x=>x.Target==choice.Destination&&x.LocalId==fill.Id);
+        }
+        finally{refreshing=false;}
+        return $"已选择播放耳机「{fill.Label}」";
+    }
+
     async void ConfigureSar()=>await ApplySarSelectionsAsync();
+
+    enum Repair { None, Defaults, Switch, Listen, Rx, Tx, Mic, UpgradeHost }
+    Repair checklistAction;
+    async void RepairAudio(object sender,RoutedEventArgs args)
+    {
+        if(closing||applyingSar||routeChanging||syntheticSar)return;
+        var action=sender==ListenRepairButton?Repair.Mic:checklistAction;
+        var host=sarHost;
+        var selected=Applied(settings);
+        try
+        {
+            if(action==Repair.Defaults&&host!=null)
+            {
+                await host.RepairDefaultsAsync(selected.ListenOutput,selected.Microphone);
+                Feedback.Text=host.Status.RxDefaultConflict||host.Status.TxDefaultConflict?
+                    "默认设备仍有冲突，请打开声音设置选择设备。":"已修复默认设备。";
+            }
+            else if(action==Repair.UpgradeHost)
+            {
+                if(running!=null||VoiceBusy||HasPendingSarChanges)
+                {Feedback.Text="请先暂停翻译、结束试听并处理待应用的设备选择。";return;}
+                if(!await ConfirmDialogAsync(new("更新音频服务","将重启虚拟声卡，通话会短暂中断。请在对局外操作，游戏已打开时可能需要重新选择语音设备。继续更新？")))return;
+                Feedback.Text=await RestartAudioHostAsync()?"音频服务已更新。":"更新失败，请从托盘退出瓦语后重新打开。";
+            }
+            else if(action==Repair.Switch)
+            {
+                if(HasPendingSarChanges||VoiceBusy){Feedback.Text="请先处理待应用的设备选择或结束试听。";return;}
+                if(!LoadDevices()||playbackFailed)return;
+                var target=AudioDeviceResolver.Playback(selected.ListenOutput,sarPlayback,false).Switch;
+                if(target==null)return;
+                draft=selected with{ListenOutput=target.Id};
+                if(await ApplySarSelectionsAsync(running!=null,running?.Token??default))
+                    Feedback.Text=$"已切到「{target.Label}」。";
+                else if(!closing)
+                {
+                    ResetSarDraft();
+                    LoadDevices();
+                }
+            }
+            else
+            {
+                string? id=action switch
+                {
+                    Repair.Mic=>AudioDeviceResolver.Microphone(selected.Microphone,sarCapture)?.Id,
+                    Repair.Listen=>selected.ListenOutput,
+                    Repair.Rx=>host?.Endpoints.Rx,
+                    Repair.Tx=>host?.Endpoints.Tx,
+                    _=>null
+                };
+                if(string.IsNullOrEmpty(id))return;
+                bool ok=await Task.Run(()=>
+                {
+                    using var e=new MMDeviceEnumerator();
+                    using var d=RenderSetup.Endpoint(e,id,action is Repair.Mic or Repair.Tx?DataFlow.Capture:DataFlow.Render);
+                    bool verified=action switch
+                    {
+                        Repair.Mic=>SarWindowsIdentity.Physical(d,DataFlow.Capture),
+                        Repair.Listen=>SarWindowsIdentity.Physical(d,DataFlow.Render),
+                        Repair.Rx=>SarWindowsIdentity.LogicalId(d)==SarWire.RxId,
+                        Repair.Tx=>SarWindowsIdentity.LogicalId(d)==SarWire.TxId,
+                        _=>false
+                    };
+                    return verified&&SarWindowsIdentity.TryUnmuteEndpoint(d,action is Repair.Mic or Repair.Listen ? 0.5f : 1f);
+                });
+                if(ok&&action==Repair.Mic)ShowListenReport(SarReport(null),appLog);
+                Feedback.Text=ok?"已解除静音。":"无法解除静音，请打开声音设置检查设备。";
+            }
+            RefreshSarStatus();
+        }
+        catch{Feedback.Text="设备状态已变化，请刷新设备后重试。";}
+    }
     bool applyingSar;
     internal Task<bool> ApplySarSelectionsAsync(CancellationToken ct = default) => ApplySarSelectionsAsync(false, ct);
 
@@ -499,6 +627,7 @@ public partial class MainWindow
     {
         if(sarQuarantined){Feedback.Text="虚拟设备尚未关闭，请先重启瓦语。";return false;}
         if (!LoadDevices() || playbackFailed) return false;
+        string aligned=starting?"":AlignPlayback();
         var choice=(draft??Applied(settings)) with{LocalVolume=Applied(settings).LocalVolume};
         bool listenReady=sarPlayback.Any(x=>x.Id==choice.ListenOutput);
         var old=settings.AudioRouting;
@@ -532,7 +661,7 @@ public partial class MainWindow
                 if(!TrySave(pending))return false;
                 Applied(pending).CopyApplied(settings,pending);draft=null;
                 LoadDevices();RefreshVoiceDevices();RefreshSarStatus();RefreshCaptionHints();
-                Feedback.Text="SAR 待配置 · 独立功能仍可使用";
+                Feedback.Text=(aligned.Length>0?aligned+" · ":"")+"SAR 待配置 · 独立功能仍可使用";
                 return starting;
             }
         }
@@ -558,8 +687,8 @@ public partial class MainWindow
         {
             ResetSarDraft();
             LoadDevices();RefreshVoiceDevices();RefreshSarStatus();RefreshCaptionHints();
-            Confirm("配置完成。");
-            if(choice.WantsGame&&!choice.WantsTx)Feedback.Text="本机已配置 · 游戏输入待选择";
+            Confirm(aligned.Length==0?"配置完成。":aligned+"，配置完成。");
+            if(choice.WantsGame&&!choice.WantsTx)Feedback.Text=(aligned.Length>0?aligned+" · ":"")+"本机已配置 · 游戏输入待选择";
         }
         return ok;
     }
@@ -629,6 +758,7 @@ public partial class MainWindow
         if(AudioRouting.ShouldRestore(settings.AudioRouting,settings.JapanMode))
             parts.Add(CoversActual(host,settings.AudioRouting!,settings.JapanMode)?"声卡已准备":host?.Healthy==true?"部分声卡已准备":host?.Faulted==true?"音频服务待恢复":"声卡待配置");
         DisableSarButton.IsEnabled=CanDisableSar;
+        if(host?.Healthy==true&&host.IsOutdated)parts.Add("音频服务有新版");
         if(host?.Background==true)parts.Add("后台通话");
         CacheGameDevices();
         RefreshRouteExpansion();
@@ -659,8 +789,24 @@ public partial class MainWindow
         bool soundIssue = fault != 0 || status != null &&
             (selection.WantsRx && (status.RxDefaultConflict || status.RxMuted || status.ListenMuted) ||
              selection.WantsTx && (status.TxDefaultConflict || status.TxMuted || status.MicFaulted));
+        var replacement=AudioDeviceResolver.Playback(selection.ListenOutput,sarPlayback,false).Switch;
+        checklistAction=selection.WantsRx&&status?.RxDefaultConflict==true||selection.WantsTx&&status?.TxDefaultConflict==true?Repair.Defaults:
+            selection.WantsRx&&replacement!=null?Repair.Switch:
+            selection.WantsRx&&status?.ListenMuted==true?Repair.Listen:
+            selection.WantsRx&&status?.RxMuted==true?Repair.Rx:
+            selection.WantsTx&&status?.TxMuted==true?Repair.Tx:
+            running==null&&sarHost is {Healthy:true,IsOutdated:true}?Repair.UpgradeHost:Repair.None;
+        ChecklistRepairButton.Content=checklistAction switch
+        {
+            Repair.UpgradeHost=>"更新音频服务",
+            Repair.Defaults=>"一键修复默认设备",
+            Repair.Switch=>"切到当前耳机",
+            _=>"一键解除静音"
+        };
+        ChecklistRepairButton.Visibility=checklistAction==Repair.None?Visibility.Collapsed:Visibility.Visible;
+        soundIssue|=checklistAction is not (Repair.None or Repair.UpgradeHost);
         ChecklistSoundButton.Visibility = soundIssue ? Visibility.Visible : Visibility.Collapsed;
-        SetVisible(SarGameChecklistCard, rx || tx || soundIssue);
+        SetVisible(SarGameChecklistCard, rx || tx || soundIssue || checklistAction==Repair.UpgradeHost);
         DiscardSarDraftButton.Visibility = SarDraftHint.Visibility = HasPendingSarChanges ? Visibility.Visible : Visibility.Collapsed;
         SarRxRow.Visibility = rx ? Visibility.Visible : Visibility.Collapsed;
         SarTxRow.Visibility = tx ? Visibility.Visible : Visibility.Collapsed;
@@ -709,7 +855,7 @@ public partial class MainWindow
             return VoiceDelivery.GameRouteState(prepared,o.AutoGamePtt,ptt!=null,host?.TxFlowReady==true);
         }
         return new(s,VoicePlayer??VoiceOutputPlayer.Windows,host==null?null:new SarVoicePlayer(host,log),
-            LocalState,GameState,ptt,o,GameVoiceFocus.IsActive,TalkKey.Held,host==null?null:()=>host.RouteStamp);
+            LocalState,GameState,ptt,o,TalkKey.Held,host==null?null:()=>host.RouteStamp);
     }
 
     VoiceOutputReport EvaluateSarVoice(Options o,TtsModelInspection model,IReadOnlyList<VoiceOutputChoice> physical,bool cloudConfigured)

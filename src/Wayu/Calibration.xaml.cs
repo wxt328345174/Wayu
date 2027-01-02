@@ -53,8 +53,6 @@ public partial class Calibration : Window
     [DllImport("user32", SetLastError = true)]
     static extern bool SetWindowPos(nint handle, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32")]
-    static extern nint GetForegroundWindow();
-    [DllImport("user32")]
     static extern bool SetForegroundWindow(nint handle);
 
     readonly int width, height;
@@ -99,9 +97,6 @@ public partial class Calibration : Window
             return screens[ScreenIndex(screens.Select(s => s.DeviceName).ToArray(), options.ChatDisplay,
                 Screen.FromHandle(ownerHandle).DeviceName)];
         }
-        nint foreground = GetForegroundWindow();
-        if (foreground != 0 && (owner.IsVisible || foreground != ownerHandle))
-            return Screen.FromHandle(foreground);
         return Screen.FromPoint(System.Windows.Forms.Cursor.Position);
     }
 

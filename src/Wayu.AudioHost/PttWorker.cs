@@ -7,11 +7,10 @@ using Wayu;
 // inherits the explicitly opened UI's token; it never runs at startup.
 internal static class PttWorker
 {
-    internal static async Task Run(string name,int parent,IPttKeyHolder? holder=null,Func<bool>? foreground=null)
+    internal static async Task Run(string name,int parent,IPttKeyHolder? holder=null,Func<bool>? keepAlive=null)
     {
         using var life=new CancellationTokenSource();
         var keys=holder??PttKeyHolder.Windows;
-        var active=foreground??GameVoiceFocus.IsActive;
         await using var pipe=SarIpc.Server(name);
         using(var start=new CancellationTokenSource(5000))await pipe.WaitForConnectionAsync(start.Token);
         if(!SarIpc.PeerSession(pipe,true,out int peer)||peer!=parent)return;
@@ -25,9 +24,9 @@ internal static class PttWorker
             {
                 using var wait=new CancellationTokenSource(3000);
                 var read=SarIpc.Read<SarRequest>(pipe,wait.Token);
-                while(!read.IsCompleted)
+                while(keepAlive!=null&&lease!=null&&!read.IsCompleted)
                 {
-                    if(lease!=null&&!active())Revoke();
+                    if(lease!=null&&keepAlive?.Invoke()==false)Revoke();
                     await Task.WhenAny(read,Task.Delay(20,wait.Token));
                 }
                 var r=await read;
@@ -39,7 +38,7 @@ internal static class PttWorker
                     {
                         case "state":reply=reply with{Ticket=ticket,Failed=(lease as IAbortPttLease)?.Forced==true};break;
                         case "ptt":
-                            if(lease!=null||!TalkKey.ValidPtt(r.Key)||!active())throw new IOException();
+                            if(lease!=null||!TalkKey.ValidPtt(r.Key)||keepAlive?.Invoke()==false)throw new IOException();
                             keyLife=new CancellationTokenSource();
                             lease=await keys.AcquireAsync(r.Key,80,120,keyLife.Token);
                             reply=reply with{Ticket=++ticket};break;

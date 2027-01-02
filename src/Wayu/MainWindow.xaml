@@ -994,7 +994,10 @@
                         <Border Name="SarGameChecklistCard" BorderBrush="{DynamicResource Line}" BorderThickness="1" Visibility="Collapsed" Background="{DynamicResource SurfaceSubtle}" CornerRadius="6" Padding="10" Margin="0,8,0,0">
                           <StackPanel>
                             <TextBlock Text="去游戏核对语音设置（设置 → 音频 → 语音聊天）" Style="{StaticResource Label}"/>
-                            <Button Name="ChecklistSoundButton" Content="打开声音设置" Visibility="Collapsed" HorizontalAlignment="Left" Style="{StaticResource SubtleButton}" Click="OpenSystemSoundSettings"/>
+                            <WrapPanel>
+                              <Button Name="ChecklistRepairButton" Content="一键解除静音" Visibility="Collapsed" Margin="0,0,8,0" Click="RepairAudio"/>
+                              <Button Name="ChecklistSoundButton" Content="打开声音设置" Visibility="Collapsed" HorizontalAlignment="Left" Style="{StaticResource SubtleButton}" Click="OpenSystemSoundSettings"/>
+                            </WrapPanel>
                             <TextBlock Name="SarDraftHint" Text="设备选择已更改，点「一键配置」或「开始翻译」后生效" Style="{StaticResource Note}" Foreground="{DynamicResource WarningInk}"/>
                             <DockPanel Name="SarRxRow" Margin="0,6">
                               <Border DockPanel.Dock="Right" CornerRadius="8" Padding="8,2" Background="{DynamicResource AccentSoft}">
@@ -1044,7 +1047,10 @@
                               </Border>
                               <TextBlock Name="TeamListenTitle" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                             </DockPanel>
-                            <Button Name="ListenSoundButton" Content="打开声音设置" Visibility="Collapsed" HorizontalAlignment="Left" Style="{StaticResource SubtleButton}" Click="OpenSystemSoundSettings"/>
+                            <WrapPanel>
+                              <Button Name="ListenRepairButton" Content="一键解除静音" Visibility="Collapsed" Margin="0,0,8,0" Click="RepairAudio"/>
+                              <Button Name="ListenSoundButton" Content="打开声音设置" Visibility="Collapsed" HorizontalAlignment="Left" Style="{StaticResource SubtleButton}" Click="OpenSystemSoundSettings"/>
+                            </WrapPanel>
                             <TextBlock Name="TeamListenGuide" Style="{StaticResource Note}" FontSize="12" LineHeight="18" Margin="0,5,0,0"/>
                             <Button Name="OpenMicPrivacyButton" Visibility="Collapsed" Content="打开麦克风权限" Style="{StaticResource SubtleButton}"
                                     BorderBrush="{DynamicResource WarningBorder}" Background="{DynamicResource Surface}" Foreground="{DynamicResource WarningInk}"
@@ -1139,11 +1145,179 @@
                 </Grid>
               </DockPanel>
             </Grid>
-            <Button Name="StartButton" Grid.Column="1" VerticalAlignment="Center" Margin="16,0,0,0"
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+              <Button Name="SelfTestButton" Content="开局自检" Style="{StaticResource Primary}"
+                      VerticalAlignment="Center" Tag="&#xE73E;" MinHeight="44" MinWidth="120"
+                      BorderThickness="1" BorderBrush="Transparent" Padding="15,7" FontSize="14"
+                      Margin="0,0,8,0" Click="OpenSelfTest" ToolTip="将播放测试音并检测已启用的模型，云端请求可能计费。请在对局外使用。"/>
+              <Button Name="StartButton" VerticalAlignment="Center"
                     Content="开始翻译" Style="{StaticResource StartAction}" Click="StartOrStop"/>
+            </StackPanel>
           </Grid>
         </Border>
       </Grid>
+
+      <Border Name="SelfTestLayer" Visibility="Collapsed" Background="#AE030911" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="SelfTestKeyDown">
+        <Border Name="SelfTestCard" Style="{StaticResource Card}" Margin="20" Padding="20" MaxWidth="720" MaxHeight="760" CornerRadius="12">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Top">
+              <TextBlock Text="开局自检" FontSize="19" FontWeight="SemiBold"/>
+              <TextBlock Name="SelfTestScopeText" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,6,0,12"
+                         Text="仅检测已开启的功能；模型检测可能产生极少费用，通过后开局自动复用。环路测试会播放声音，请在对局外使用。"/>
+            </StackPanel>
+            <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Name="SelfTestRerunButton" Content="重新自检" Click="RerunSelfTest" ToolTip="重新请求云端模型，可能计费"/>
+                <Button Name="SelfTestCloseButton" Content="关闭" Margin="8,0" Click="CloseSelfTestClick"/>
+                <Button Name="SelfTestStartButton" Content="立即开始翻译" Style="{StaticResource Primary}" Click="StartAfterSelfTest" IsEnabled="False"/>
+              </StackPanel>
+              <TextBlock Name="SelfTestSummaryText" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            </DockPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Name="SelfTestScroll">
+              <StackPanel Margin="0,0,10,0">
+                <StackPanel.Resources>
+                  <Style x:Key="SelfTestBadge" TargetType="Border">
+                    <Setter Property="CornerRadius" Value="4"/>
+                    <Setter Property="VerticalAlignment" Value="Center"/>
+                    <Setter Property="Background" Value="{DynamicResource SurfacePressed}"/>
+                    <Setter Property="TextElement.Foreground" Value="{DynamicResource Muted}"/>
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding Tone}" Value="Success">
+                        <Setter Property="Background" Value="{DynamicResource SuccessBg}"/>
+                        <Setter Property="TextElement.Foreground" Value="{DynamicResource SuccessInk}"/>
+                      </DataTrigger>
+                      <DataTrigger Binding="{Binding Tone}" Value="Warning">
+                        <Setter Property="Background" Value="{DynamicResource WarningBg}"/>
+                        <Setter Property="TextElement.Foreground" Value="{DynamicResource WarningInk}"/>
+                      </DataTrigger>
+                      <DataTrigger Binding="{Binding Tone}" Value="Error">
+                        <Setter Property="Background" Value="{DynamicResource ErrorBg}"/>
+                        <Setter Property="TextElement.Foreground" Value="{DynamicResource ErrorInk}"/>
+                      </DataTrigger>
+                      <DataTrigger Binding="{Binding Tone}" Value="Active">
+                        <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
+                        <Setter Property="TextElement.Foreground" Value="{DynamicResource AccentInk}"/>
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </StackPanel.Resources>
+                <DockPanel Margin="0,0,0,6">
+                  <Button DockPanel.Dock="Right" Name="SelfTestToggleAllButton" Style="{StaticResource JumpLink}" Click="ToggleAllSelfTests" Content="展开全部"/>
+                  <TextBlock Text="自动检测" Style="{StaticResource SmallLabel}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <ItemsControl Name="SelfTestGroupsList">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Background="{DynamicResource SurfaceSubtle}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Margin="0,0,0,8">
+                        <Expander IsExpanded="{Binding IsExpanded, Mode=TwoWay}" HorizontalContentAlignment="Stretch">
+                          <Expander.Header>
+                            <DockPanel>
+                              <Border DockPanel.Dock="Right" Style="{StaticResource SelfTestBadge}" Padding="8,2" Margin="8,0,0,0">
+                                <TextBlock Style="{x:Null}" Text="{Binding Summary}" FontSize="12" FontWeight="SemiBold"/>
+                              </Border>
+                              <Border Style="{StaticResource IconBadge}" Width="24" Height="24" Margin="0,0,8,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Glyph}" FontFamily="{StaticResource Symbols}" FontSize="12" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                              </Border>
+                              <StackPanel>
+                                <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="{DynamicResource Muted}"/>
+                              </StackPanel>
+                            </DockPanel>
+                          </Expander.Header>
+                          <Border BorderBrush="{DynamicResource LineSubtle}" BorderThickness="0,1,0,0" Padding="12,4,12,8">
+                            <ItemsControl ItemsSource="{Binding Rows}">
+                              <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                  <Grid Margin="0,5">
+                                    <Grid.ColumnDefinitions>
+                                      <ColumnDefinition Width="Auto"/>
+                                      <ColumnDefinition Width="108"/>
+                                      <ColumnDefinition Width="*"/>
+                                      <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Style="{StaticResource SelfTestBadge}" MinWidth="52" Padding="6,1.5">
+                                      <TextBlock Style="{x:Null}" Text="{Binding State}" FontSize="11.5" FontWeight="SemiBold" TextAlignment="Center"/>
+                                    </Border>
+                                    <TextBlock Grid.Column="1" Text="{Binding Label}" FontSize="13" Margin="10,0,8,0" Foreground="{DynamicResource Ink}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding Message}" Style="{StaticResource Note}" FontSize="12" TextWrapping="Wrap" Visibility="{Binding ShowMessage}" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="3" Style="{StaticResource SubtleButton}" Visibility="{Binding ShowAction}" Content="{Binding ActionLabel}"
+                                            IsEnabled="{Binding IsEnabled, ElementName=SelfTestRerunButton}" MinHeight="26" Padding="10,2" FontSize="12" Margin="8,0,0,0"
+                                            Background="{DynamicResource Surface}" BorderBrush="{DynamicResource LineControl}" Foreground="{DynamicResource Ink}" Click="SelfTestFix"/>
+                                  </Grid>
+                                </DataTemplate>
+                              </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                          </Border>
+                        </Expander>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <StackPanel Name="SelfTestMicSection">
+                  <TextBlock Text="手动实测（可选）" Style="{StaticResource SmallLabel}" FontWeight="SemiBold" Margin="0,6,0,6"/>
+                  <Border Name="SelfTestMicCard" Background="{DynamicResource SurfaceSubtle}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="12">
+                    <Border.Resources>
+                      <Style x:Key="LiveMeter" TargetType="ProgressBar">
+                        <Setter Property="Height" Value="8"/>
+                        <Setter Property="Template">
+                          <Setter.Value>
+                            <ControlTemplate TargetType="ProgressBar">
+                              <Grid>
+                                <Border x:Name="PART_Track" Background="{DynamicResource Line}" CornerRadius="4"/>
+                                <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{DynamicResource Accent}" CornerRadius="4"/>
+                              </Grid>
+                            </ControlTemplate>
+                          </Setter.Value>
+                        </Setter>
+                      </Style>
+                    </Border.Resources>
+                    <StackPanel>
+                      <DockPanel>
+                        <Border Style="{StaticResource IconBadge}" Width="24" Height="24" Margin="0,0,8,0">
+                          <TextBlock Text="&#xE767;" FontFamily="{StaticResource Symbols}" FontSize="12" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock Text="说话实测" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                      </DockPanel>
+                      <TextBlock Text="录音仅留在内存中，点「发送到模型试译」才会上传，可能计费。已开启的原声直通仍然有效。" Style="{StaticResource Note}" TextWrapping="Wrap"/>
+                      <TextBlock Text="点击下方按钮后对着麦克风说话，即可看到实时音量条。" Style="{StaticResource Note}" TextWrapping="Wrap"/>
+                      <DockPanel Margin="0,8">
+                        <TextBlock Text="实体麦克风" Width="100"/>
+                        <TextBlock Name="SelfTestMicMeterText" DockPanel.Dock="Right" Width="84" TextAlignment="Right" Text="待测"/>
+                        <ProgressBar Name="SelfTestMicMeter" Maximum="100" Style="{StaticResource LiveMeter}" local:Motion.ProgressMotion="False"/>
+                      </DockPanel>
+                      <DockPanel Name="SelfTestTxRow" Margin="0,0,0,8">
+                        <TextBlock Text="虚拟麦克风" Width="100"/>
+                        <TextBlock Name="SelfTestTxMeterText" DockPanel.Dock="Right" Width="84" TextAlignment="Right" Text="待测"/>
+                        <ProgressBar Name="SelfTestTxMeter" Maximum="100" Style="{StaticResource LiveMeter}" local:Motion.ProgressMotion="False"/>
+                      </DockPanel>
+                      <WrapPanel>
+                        <Button Name="SelfTestMicRecordButton" Content="开始说话实测（5 秒）" Click="RecordSelfTest"/>
+                        <Button Name="SelfTestMicReplayButton" Content="回放刚录声音" Margin="6,0" Click="ReplaySelfTest"/>
+                        <Button Name="SelfTestMicTranslateButton" Content="发送到模型试译" Click="TranslateSelfTest"/>
+                      </WrapPanel>
+                      <TextBlock Name="SelfTestMicResult" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+                <StackPanel Name="SelfTestChecklistSection">
+                  <TextBlock Text="进游戏前核对" Style="{StaticResource SmallLabel}" FontWeight="SemiBold" Margin="0,10,0,6"/>
+                  <Border Name="SelfTestChecklistCard" Background="{DynamicResource SurfaceSubtle}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Padding="12">
+                    <StackPanel>
+                      <DockPanel>
+                        <Border Style="{StaticResource IconBadge}" Width="24" Height="24" Margin="0,0,8,0">
+                          <TextBlock Text="&#xE73E;" FontFamily="{StaticResource Symbols}" FontSize="12" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock Text="游戏内语音与聊天设置" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                      </DockPanel>
+                      <TextBlock Name="SelfTestChecklistText" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </StackPanel>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+      </Border>
 
       <Border Name="DialogLayer" Visibility="Collapsed" Background="#AE030911" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="DialogKeyDown">
         <Border Name="DialogCard" Style="{StaticResource Card}" CornerRadius="12" Width="450" Padding="24" VerticalAlignment="Center">

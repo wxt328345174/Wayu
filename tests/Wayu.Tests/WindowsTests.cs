@@ -173,7 +173,8 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             Assert.Equal(Visibility.Visible, w.SpeechCard.Visibility);
             ClickUi(w.NavSettings);
             RenderPanel(w.ShortcutCard, 780, 280, "RecordShortcut");
-            Assert.Equal(Visibility.Collapsed, w.GamePttButton.Visibility);
+            Assert.Equal(Visibility.Visible, w.GamePttLabel.Visibility);
+            Assert.Equal(Visibility.Visible, w.GamePttButton.Visibility);
             Assert.Equal(Visibility.Visible, w.VoiceOutputKeyButton.Visibility);
             Assert.InRange(w.VoiceOutputKeyButton.ActualWidth, 84, 110);
             ClickUi(w.RecordDictation);
@@ -233,6 +234,11 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             w.NavSettings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
             RenderPanel(w.ShortcutCard,780,280,"GamePttShortcut");
             Assert.Equal(1.1,w.VoiceOutputSpeedSlider.Value/100);
+            w.VoiceOutputToggle.IsChecked = false;
+            ClickUi(w.VoiceOutputToggle);
+            Assert.False(o.VoiceOutputEnabled);
+            Assert.Equal(Visibility.Visible, w.GamePttLabel.Visibility);
+            Assert.Equal(Visibility.Visible, w.GamePttButton.Visibility);
         }finally{w.Close();}
     },10);
 
@@ -1095,73 +1101,86 @@ public partial class WindowsTests(WindowsTests.UiHost ui) : IClassFixture<Window
             window.UpdateLayout();
             return window;
         }
-        var overlay = Open(preset);
         double width = SystemParameters.PrimaryScreenWidth, height = SystemParameters.PrimaryScreenHeight;
+        var overlay = Open(preset);
         var initial = overlay.RestoreBounds;
-        Assert.Equal(4, initial.Left, 2);
-        Assert.InRange(Math.Abs(initial.Top - CaptionPlacement.DefaultTop(height)), 0, 0.5);
-        overlay.Lock(false);
-        DragOverlay(overlay, () =>
+        try
         {
-            overlay.Left = width - overlay.ActualWidth + 25;
-            overlay.Top = height - overlay.ActualHeight + 25;
-        });
-        void CheckLowerRight()
-        {
-            Rect bounds = overlay.RestoreBounds;
-            Assert.InRange(width - bounds.Right, 3.99, 4.01);
-            Assert.InRange(height - bounds.Bottom, 3.99, 4.01);
-            Assert.Equal(bounds.Left, overlay.Left, 3);
-            Assert.Equal(bounds.Top, overlay.Top, 3);
-        }
-        CheckLowerRight();
-        overlay.Lock(true);
-        var longRows = Enumerable.Range(1, 8).Select(id => new Caption(new(id, id, Source.Voice, "队友",
-            "Watch the flank", "等大家都到了以后再一起走，先别着急，注意身后的动静。"), id == 8)).ToArray();
-        overlay.Render(longRows[^3..], 24, false);
-        overlay.UpdateLayout();
-        Assert.InRange(overlay.ActualHeight, 127, 129);
-        var recent = Assert.Single(overlay.Board.Viewports);
-        Assert.True(recent.ScrollableHeight > 0);
-        Assert.Equal(0, recent.VerticalOffset);
-        var start = Environment.TickCount64;
-        long cycle = (long)Math.Ceiling(1000 * (recent.ScrollableHeight / 36 + 2));
-        foreach (var elapsed in new[] { cycle, cycle * 2, cycle * 3 })
-        {
-            overlay.ScrollOverflow(start + elapsed);
+            Assert.Equal(4, initial.Left, 2);
+            Assert.InRange(Math.Abs(initial.Top - CaptionPlacement.DefaultTop(height)), 0, 0.5);
+            overlay.Lock(false);
+            DragOverlay(overlay, () =>
+            {
+                overlay.Left = width - overlay.ActualWidth + 25;
+                overlay.Top = height - overlay.ActualHeight + 25;
+            });
+            void CheckLowerRight()
+            {
+                Rect bounds = overlay.RestoreBounds;
+                Assert.InRange(width - bounds.Right, 3.99, 4.01);
+                Assert.InRange(height - bounds.Bottom, 3.99, 4.01);
+                Assert.Equal(bounds.Left, overlay.Left, 3);
+                Assert.Equal(bounds.Top, overlay.Top, 3);
+            }
+            CheckLowerRight();
+            var originalAnchor = overlay.CaptionPosition;
+            overlay.Lock(true);
+            var longRows = Enumerable.Range(1, 8).Select(id => new Caption(new(id, id, Source.Voice, "队友",
+                "Watch the flank", "等大家都到了以后再一起走，先别着急，注意身后的动静。"), id == 8)).ToArray();
+            overlay.Render(longRows[^3..], 24, false);
             overlay.UpdateLayout();
-            Assert.Equal(recent.ScrollableHeight, recent.VerticalOffset, 3);
+            Assert.InRange(overlay.ActualHeight, 127, 129);
+            var recent = Assert.Single(overlay.Board.Viewports);
+            Assert.True(recent.ScrollableHeight > 0);
+            Assert.Equal(0, recent.VerticalOffset);
+            var start = Environment.TickCount64;
+            long cycle = (long)Math.Ceiling(1000 * (recent.ScrollableHeight / 36 + 2));
+            foreach (var elapsed in new[] { cycle, cycle * 2, cycle * 3 })
+            {
+                overlay.ScrollOverflow(start + elapsed);
+                overlay.UpdateLayout();
+                Assert.Equal(recent.ScrollableHeight, recent.VerticalOffset, 3);
+            }
+            CheckLowerRight();
+            Assert.Equal(originalAnchor, overlay.CaptionPosition);
+            overlay.Render(longRows, 24, true);
+            CheckLowerRight();
+            Assert.Equal(originalAnchor, overlay.CaptionPosition);
+            Assert.Equal(0, overlay.Board.Viewports.Last().VerticalOffset);
+            overlay.Render(longRows[^3..], 24, false);
+            CheckLowerRight();
+            overlay.Lock(false);
+            DragOverlay(overlay, () =>
+            {
+                overlay.Left = -25;
+                overlay.Top = -25;
+            });
+            Assert.Equal(new Point(4, 4), overlay.RestoreBounds.TopLeft);
+            overlay.Render(longRows, 24, true);
+            Assert.True(overlay.RestoreBounds.Top >= 4);
+            Assert.True(overlay.IsExcludedFromDuplication);
         }
-        CheckLowerRight();
-        double normalTop = overlay.Top;
-        overlay.Render(longRows, 24, true);
-        CheckLowerRight();
-        Assert.Equal(normalTop, overlay.CaptionPosition.Y, 3);
-        Assert.Equal(0, overlay.Board.Viewports.Last().VerticalOffset);
-        overlay.Render(longRows[^3..], 24, false);
-        CheckLowerRight();
-        overlay.Lock(false);
-        DragOverlay(overlay, () =>
-        {
-            overlay.Left = -25;
-            overlay.Top = -25;
-        });
-        Assert.Equal(new Point(4, 4), overlay.RestoreBounds.TopLeft);
-        overlay.Render(longRows, 24, true);
-        Assert.True(overlay.RestoreBounds.Top >= 4);
-        Assert.True(overlay.IsExcludedFromDuplication);
-        overlay.Close();
+        finally { overlay.Close(); }
 
         var partial = Open(preset with { Left = width - initial.Width + 10, Top = height - initial.Height + 10 });
-        Assert.Equal(width - 4, partial.RestoreBounds.Right, 3);
-        Assert.Equal(height - 4, partial.RestoreBounds.Bottom, 3);
-        partial.Close();
+        try
+        {
+            Assert.Equal(width - 4, partial.RestoreBounds.Right, 3);
+            Assert.Equal(height - 4, partial.RestoreBounds.Bottom, 3);
+        }
+        finally { partial.Close(); }
         var detached = Open(preset with { Left = 100000, Top = 100000 });
-        Assert.Equal(initial, detached.RestoreBounds);
-        detached.Close();
+        try
+        {
+            Assert.Equal(initial, detached.RestoreBounds);
+        }
+        finally { detached.Close(); }
         var saved = Open(preset with { Left = 120, Top = 80 });
-        Assert.Equal(new Point(120, 80), saved.RestoreBounds.TopLeft);
-        saved.Close();
+        try
+        {
+            Assert.Equal(new Point(120, 80), saved.RestoreBounds.TopLeft);
+        }
+        finally { saved.Close(); }
     }
 
     static void CheckCaptionReset()

@@ -36,7 +36,7 @@ public partial class MainWindow
 
     async void ShowUpdates(object sender, RoutedEventArgs e)
     {
-        if (pendingDialog != null) return;
+        if (pendingDialog != null || BlockedBySelfTest()) return;
         Motion.ShowDialog(UpdateLayer, UpdateCard);
         Workspace.IsEnabled = false;
         DismissUpdates.Focus();
@@ -122,6 +122,7 @@ public partial class MainWindow
 
     internal async Task InstallUpdateAsync()
     {
+        if (BlockedBySelfTest()) return;
         if (closing || checking || VoiceBusy || downloading != null || languageDownloading != null || pickingArea || available?.Package is not { } package) return;
         if (TranslationCard.Changed || SpeechCard.Changed)
         {
@@ -230,6 +231,7 @@ public partial class MainWindow
 
     void RefreshUpdateActions()
     {
+        RefreshSelfTest();
         InstallUpdate.IsEnabled = !VoiceBusy && downloading == null && languageDownloading == null && !checking;
         RetryLanguageUpdate.IsEnabled = !checkingLanguage && languageDownloading == null;
         InstallLanguageUpdate.IsEnabled = !VoiceBusy && LanguageCanInstall && !checkingLanguage && languageDownloading == null && downloading == null;
@@ -294,6 +296,7 @@ public partial class MainWindow
 
     internal async Task InstallLanguageUpdateAsync()
     {
+        if (BlockedBySelfTest()) return;
         if (closing || VoiceBusy || checkingLanguage || languageDownloading != null || downloading != null ||
             !LanguageCanInstall || languageOffer is not { } offer) return;
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token);
@@ -380,6 +383,7 @@ public partial class MainWindow
         downloading?.Cancel();
         if (UpdateLayer.Visibility != Visibility.Visible) return;
         UpdateLayer.Visibility = Visibility.Collapsed;
+        RefreshSelfTest();
         Workspace.IsEnabled = true;
         UpdateButton.Focus();
     }

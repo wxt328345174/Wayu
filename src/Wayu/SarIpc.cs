@@ -28,6 +28,7 @@ internal sealed record SarHostStatus(bool Healthy, bool CanReceive,bool CanSend,
     bool RxDefaultConflict=false,bool TxDefaultConflict=false,int MonitorError=0,bool MonitorCompat=false);
 internal sealed record SarRequest(string Op)
 {
+    internal const string RepairDefaults="repairDefaults";
     public int Protocol {get;init;}=SarIpc.Protocol;
     public SarHostIntent? Intent {get;init;}
     public bool Shared {get;init;}
@@ -107,7 +108,7 @@ internal static class SarIpc
         byte[] bytes=new byte[n];await pipe.ReadExactlyAsync(bytes,ct).ConfigureAwait(false);
         return JsonSerializer.Deserialize<T>(bytes)??throw new InvalidDataException("Audio IPC value");
     }
-    internal static string RuntimeDirectory(string root,string source)
+    static string PackageHash(string source)
     {
         string hash;
         using(var h=IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
@@ -121,7 +122,18 @@ internal static class SarIpc
             }
             hash=Convert.ToHexString(h.GetHashAndReset());
         }
-        string dest=Path.Combine(root,"bin-"+hash);
+        return hash;
+    }
+
+    internal static string ExpectedExecutable(string root,string source)
+    {
+        try{return Path.Combine(root,"bin-"+PackageHash(source),HostExe);}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return "";}
+    }
+
+    internal static string RuntimeDirectory(string root,string source)
+    {
+        string dest=Path.Combine(root,"bin-"+PackageHash(source));
         Directory.CreateDirectory(root);
         if(File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))throw new IOException("Audio host profile link.");
         Directory.CreateDirectory(dest);

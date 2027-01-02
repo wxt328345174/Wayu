@@ -7,7 +7,7 @@ public partial class MainWindow
 {
     internal static string TeamStartNotice(int error,bool blocked)=>error!=0?MonitorFailure:
         blocked?"所选功能均未就绪，请配置设备。":"队友语音待配置";
-    readonly StartupConnections connections = new();
+    internal readonly StartupConnections connections = new();
     internal Func<LiveSession, LiveSession.PreparedInputs> PrepareSession { get; init; } = session => session.PrepareInputs();
     internal Func<LiveSession, LiveSession.PreparedInputs, CancellationToken, Task> RunSession { get; init; } =
         (session, inputs, _) => session.RunAsync(inputs);
@@ -20,7 +20,7 @@ public partial class MainWindow
 
     void ToggleTranslation(bool explicitStart)
     {
-        if (closing || pickingArea) return;
+        if (closing || pickingArea || BlockedBySelfTest()) return;
         if (running == null && (applyingSar || routeChanging || driverInstalling))
         {
             Feedback.Text = "正在配置语音设备，请稍后开始翻译。";
@@ -59,7 +59,7 @@ public partial class MainWindow
             BlockStart(log, "reason=unsaved", NavHome, Feedback.Text);
             return;
         }
-        worker = CheckAndRunAsync(log);
+        worker = CheckAndRunAsync(log,explicitStart);
     }
 
     ModelServices? GetServices(LogScope log, bool audio)
@@ -118,7 +118,7 @@ public partial class MainWindow
         if (!IsVisible || WindowState == WindowState.Minimized) tray?.ReportBlocked(page.Content.ToString()!);
     }
 
-    async Task CheckAndRunAsync(LogScope log)
+    async Task CheckAndRunAsync(LogScope log,bool explicitStart)
     {
         using var attempt = running = new CancellationTokenSource();
         var ct = attempt.Token;
@@ -134,6 +134,9 @@ public partial class MainWindow
         try
         {
             // Apply before taking the session snapshot, including shortcut and calibration starts.
+            var planned=draft??Applied(settings);
+            string aligned=explicitStart&&NeedsPlaybackAlignment(planned,settings.CanVoiceOutput)&&
+                LoadDevices()&&!playbackFailed?AlignPlayback():"";
             if(HasPendingSarChanges)
             {
                 Feedback.Text="正在应用语音设备…";
@@ -232,6 +235,7 @@ public partial class MainWindow
             }
 
             WorkspaceHeader.IsEnabled = WorkspaceBody.IsEnabled = true;
+            if(aligned.Length>0)notice=aligned+(notice.Length>0?" · "+notice:"");
             BeginTranslation(session, config, log, ct, notice);
             await Task.Run(() => RunSession(session, inputs, ct), ct);
         }

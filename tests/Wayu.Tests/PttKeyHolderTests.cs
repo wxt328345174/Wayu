@@ -54,7 +54,7 @@ public class PttKeyHolderTests
     }
 
     [Fact]
-    public async Task PttDownRefusesUnexpectedForegroundAndUpStillReleasesAfterFocusLoss()
+    public async Task PttDownChecksPermissionButUpAlwaysReleases()
     {
         bool permitted=false;
         var holder=new PttKeyHolder(Insert,_=>47,(_,_)=>Task.CompletedTask,allowDown:_=>permitted);
@@ -65,10 +65,6 @@ public class PttKeyHolderTests
         permitted=false;
         await lease.DisposeAsync();
         Assert.Equal(new[]{0u,2u},keys.Select(k=>k.Flags));
-        Assert.True(GameVoiceFocus.IsGameProcess("VALORANT-Win64-Shipping"));
-        Assert.False(GameVoiceFocus.IsGameProcess("VALORANT"));
-        Assert.False(GameVoiceFocus.IsGameProcess("RiotClientServices"));
-        Assert.False(GameVoiceFocus.IsGameProcess(null));
     }
 
     [Fact]

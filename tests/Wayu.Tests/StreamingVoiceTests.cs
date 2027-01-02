@@ -315,13 +315,13 @@ public class StreamingVoiceTests
     [InlineData(EnglishDeliveryTarget.Both,"ok")]
     [InlineData(EnglishDeliveryTarget.Both,"local")]
     [InlineData(EnglishDeliveryTarget.Both,"underrun")]
-    [InlineData(EnglishDeliveryTarget.Both,"focus")]
+    [InlineData(EnglishDeliveryTarget.Both,"held")]
     public async Task DeliveryStreamSharesProducerAndIsolatesFailures(EnglishDeliveryTarget target,string fault)
     {
         var mode=new AudioSelections(new(GameDeviceKind.SarRx),new(GameDeviceKind.SarTx),"mic","ear",target,"ear",60);
         using var deadline=new CancellationTokenSource(5000);
         var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int started=0,focus=1;
+        int started=0,held=1;
         var cache=new VoiceSynthesisCache();
         using var synth=new FakeSynth(async(append,ct)=>{
             await append(Pcm(5000),ct);
@@ -342,9 +342,9 @@ public class StreamingVoiceTests
                 Assert.False(stream.Fault.IsCompleted);
             }
             if(Interlocked.Increment(ref started)==(target==EnglishDeliveryTarget.Both?2:1))ready.TrySetResult();
-            if(game&&fault=="focus")
+            if(game&&fault=="held")
             {
-                Volatile.Write(ref focus,0);
+                Volatile.Write(ref held,0);
                 await Task.Delay(Timeout.Infinite,ct);
             }
             if(reader.Failed||!game&&fault=="local")throw new IOException();
@@ -353,7 +353,7 @@ public class StreamingVoiceTests
             Assert.True(reader.Finished);
         });
         var delivery=new VoiceDelivery(mode,Player(false),Player(true),()=>VoiceBranchState.Ready,
-            ()=>VoiceBranchState.Ready,null,new(),()=>Volatile.Read(ref focus)!=0);
+            ()=>VoiceBranchState.Ready,new PttKeyHolder(_=>throw new Exception(),_=>1),new(){GameVoiceKey=86},_=>Volatile.Read(ref held)!=0);
         Assert.False(StreamingVoicePlayback.ValidatedByDefault(TestKey.ModelId));
         Assert.False(delivery.CanStream(null,TestKey,synth));
         Assert.True(delivery.CanStream(true,TestKey,synth));
@@ -362,8 +362,8 @@ public class StreamingVoiceTests
         Assert.Equal(1,synth.Calls);
         Assert.True(cache.TryGet(TestKey,out _));
         Assert.Equal(mode.WantsLocal&&fault!="local",result.Local.Complete);
-        Assert.Equal(mode.WantsGame&&fault is not ("underrun" or "focus"),result.Game.Complete);
-        if(fault=="focus")Assert.Equal(VoiceBranchState.NotForeground,result.Game.State);
+        if(fault=="held")Assert.Equal(VoiceBranchState.Canceled,result.Game.State);
+        Assert.Equal(mode.WantsGame&&fault is not ("underrun" or "held"),result.Game.Complete);
     }
 
     [Fact]

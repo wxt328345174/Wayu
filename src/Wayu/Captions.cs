@@ -728,7 +728,8 @@ public sealed class Overlay : Window
         // Before Show, ActualHeight is still 0; use the measured height and pre-size the HWND.
         double aboveHeight = Board.Above == null ? 0 :
             Board.Above.ActualHeight > 0 ? Board.Above.ActualHeight : Board.Above.DesiredSize.Height;
-        double targetTop = position - aboveHeight;
+        double targetTop = Math.Clamp(position - aboveHeight, topEdge,
+            Math.Max(topEdge, bottomEdge - (ActualHeight > 0 ? ActualHeight : Board.MinHeight)));
         Place(left, targetTop, dpi);
         if (!IsVisible)
         {

@@ -6,6 +6,24 @@ using Wayu;
 
 internal sealed class AudioServer(string? fixture)
 {
+    internal sealed class SpeechReservations
+    {
+        internal int Count { get; private set; }
+        internal void Reserve(Action reserve)
+        {
+            // One isolation lease for the capture probe and one for the player.
+            if(Count>=2)throw new InvalidOperationException();
+            reserve();
+            Count++;
+        }
+        internal void Release(Action release)
+        {
+            if(Count==0)throw new InvalidOperationException();
+            release();
+            Count--;
+        }
+    }
+
     readonly bool test=fixture!=null;
     readonly string root=SarIpc.Root;
     SarAudioHost? host;
@@ -66,7 +84,7 @@ internal sealed class AudioServer(string? fixture)
         if(!keep)
         {
             StopHost();
-            host=SarAudioHost.Open(route,next.Japan);generation++;
+            host=SarAudioHost.Open(route,next.Japan,next.MicId);generation++;
         }
         else if(host!.HasRx&&host.Route.PhysicalPlayback!=route.PhysicalPlayback)
             host.ChangeMonitor(route.PhysicalPlayback);
@@ -161,8 +179,8 @@ internal sealed class AudioServer(string? fixture)
         SarAudioHost? bound=null;
         SarAudioHost.SendJob? send=null;
         CancellationTokenSource? sendLife=null;
-        Task? focus=null;
-        int reserves=0,guard=0,other=0;
+        var reserves=new SpeechReservations();
+        int guard=0,other=0;
         long sequence=0,ticket=0;
         void CancelSend()
         {
@@ -174,13 +192,13 @@ internal sealed class AudioServer(string? fixture)
         }
         void Reset()
         {
-            bool wasSending=send!=null||reserves>0;
+            bool wasSending=send!=null||reserves.Count>0;
             CancelSend();Unsubscribe();rings?.StopRx();
             if(bound!=null)
             {
                 bound.DisconnectedMute(guard,other,wasSending);
                 bound.TranslationGuard(null);
-                while(reserves>0){bound.ReleaseSpeech();reserves--;}
+                while(reserves.Count>0)reserves.Release(bound.ReleaseSpeech);
             }
             guard=other=0;bound=null;
         }
@@ -203,7 +221,6 @@ internal sealed class AudioServer(string? fixture)
                 var read=SarIpc.Read<SarRequest>(pipe,deadline.Token);
                 while(!read.IsCompleted)
                 {
-                    if(send!=null&&!test&&!GameVoiceFocus.IsActive())CancelSend();
                     if(bound!=null&&!bound.Healthy)Reset();
                     Recover();
                     await Task.WhenAny(read,Task.Delay(50,deadline.Token));
@@ -220,6 +237,9 @@ internal sealed class AudioServer(string? fixture)
                             reply=new(rings!=null){Mapping=rings?.Id,Epoch=rings?.Epoch??0};
                             break;
                         case "state": reply=reply with{Status=State()};break;
+                        case SarRequest.RepairDefaults:
+                            Current().RepairDefaults();
+                            reply=reply with{Status=State()};break;
                         case "apply":
                             if(r.Intent is not {Valid:true} proposed)throw new InvalidDataException();
                             var prior=intent;Reset();
@@ -240,13 +260,11 @@ internal sealed class AudioServer(string? fixture)
                             Volatile.Write(ref guard,r.Key);Volatile.Write(ref other,r.OtherKey);break;
                         case "reserve":
                             var h=Current();
-                            if(reserves>=2)throw new InvalidOperationException();
-                            h.ReserveSpeech();reserves++;
+                            reserves.Reserve(h.ReserveSpeech);
                             // Finish the cycle which may have begun before the mute.
                             await Task.Delay(10,ct);break;
                         case "release":
-                            if(reserves<=0)throw new InvalidOperationException();
-                            Current().ReleaseSpeech();reserves--;break;
+                            reserves.Release(Current().ReleaseSpeech);break;
                         case "subscribe":
                             if(rx!=null)throw new InvalidOperationException();
                             rx=Current().Subscribe();
@@ -265,8 +283,7 @@ internal sealed class AudioServer(string? fixture)
                         case "beginSendStream":
                         case "send":
                             var b=Current();
-                            if(reserves<=0||send!=null||!b.CanSend||b.TxMuted||
-                                !test&&!GameVoiceFocus.IsActive()||
+                            if(reserves.Count==0||send!=null||!b.CanSend||b.TxMuted||
                                 !r.RequireActive&&!test&&(intent?.GameKey??0)==0)throw new InvalidOperationException();
                             bool streaming=r.Op=="beginSendStream";
                             short[] pcm=[];
@@ -287,19 +304,6 @@ internal sealed class AudioServer(string? fixture)
                             try{send=b.BeginSend(pcm,sendLife.Token,r.RequireActive,streaming?rings:null,ticket);}
                             catch{if(streaming)rings!.End(ticket,false);CancelSend();throw;}
                             sendLife.Token.Register(static state=>((SarAudioHost.SendJob)state!).Fail(),send);
-                            if(!test)
-                            {
-                                var lease=sendLife;
-                                focus=Task.Run(async()=>{
-                                    try{
-                                        while(!lease.IsCancellationRequested)
-                                        {
-                                            if(!GameVoiceFocus.IsActive()){lease.Cancel();return;}
-                                            await Task.Delay(20,lease.Token);
-                                        }
-                                    }catch(OperationCanceledException){}catch(ObjectDisposedException){}
-                                });
-                            }
                             reply=reply with{Ticket=ticket};break;
                         case "sendStatus":
                             if(r.Ticket!=ticket||send==null)throw new InvalidOperationException();
@@ -324,12 +328,12 @@ internal sealed class AudioServer(string? fixture)
                 }
                 catch(Exception ex)when(ex is not OperationCanceledException)
                 {
-                    reply=new(false){Error=ex is TimeoutException?"timeout":"unavailable",Status=State()};
+                    reply=new(false){Error=ex is SarSetupException setup?setup.Code:r.Op=="apply"?"setup_failed":ex is TimeoutException?"timeout":"unavailable",Status=State()};
                 }
                 await SarIpc.Write(pipe,reply,ct);
             }
         }
         catch(Exception ex)when(ex is IOException or OperationCanceledException or InvalidDataException or System.Text.Json.JsonException){}
-        finally{Reset();rings?.Dispose();if(focus!=null)try{await focus.WaitAsync(TimeSpan.FromMilliseconds(500));}catch{}}
+        finally{Reset();rings?.Dispose();}
     }
 }

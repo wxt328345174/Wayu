@@ -5,7 +5,18 @@ namespace Wayu;
 
 internal static class ConnectionTest
 {
-    static byte[] VoiceSample(bool japan)
+    internal static async Task<(string Text,long Ms)> RunOutboundAsync(ModelClient service,bool japan,CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var timer=Stopwatch.StartNew();
+        var text=await service.TranslateAsync("中路两个，小心绕后",ct,source:Source.Dictation,
+            plan:new(new Options{JapanMode=japan}));
+        ct.ThrowIfCancellationRequested();
+        if(string.IsNullOrWhiteSpace(text))throw new HubException("出站翻译没有返回测试结果。");
+        return (text,timer.ElapsedMilliseconds);
+    }
+
+    internal static byte[] VoiceSample(bool japan)
     {
         string name = japan ? "Wayu.TestJa.wav" : "Wayu.TestEn.wav";
         using var sample = typeof(ConnectionTest).Assembly.GetManifestResourceStream(name)
@@ -51,7 +62,37 @@ internal sealed class StartupConnections(TimeSpan? timeout = null)
             Speech == null ? Translation : Translation + "\n" + Speech);
     }
     sealed record Passed(bool Japan, ModelProfile Profile, string Stamp);
-    Passed? translation, speech, synthesis;
+    Passed? translation, outbound, speech, synthesis;
+
+    static Passed Identity(bool japan,(ModelProfile Profile,string Stamp) key)=>new(japan,key.Profile,key.Stamp);
+    internal bool IsTranslationPassed(ModelClient service,bool japan)=>translation==Identity(japan,service.ConnectionIdentity);
+    internal void RecordTranslationPassed(ModelClient service,bool japan,CancellationToken ct)
+    {
+        var key=Identity(japan,service.ConnectionIdentity);
+        ct.ThrowIfCancellationRequested();
+        translation=key;
+    }
+    internal bool IsOutboundTranslationPassed(ModelClient service,bool japan)=>outbound==Identity(japan,service.ConnectionIdentity);
+    internal void RecordOutboundTranslationPassed(ModelClient service,bool japan,CancellationToken ct)
+    {
+        var key=Identity(japan,service.ConnectionIdentity);
+        ct.ThrowIfCancellationRequested();
+        outbound=key;
+    }
+    internal bool IsSpeechPassed(ModelClient service,bool japan)=>speech==Identity(japan,service.ConnectionIdentity);
+    internal void RecordSpeechPassed(ModelClient service,bool japan,CancellationToken ct)
+    {
+        var key=Identity(japan,service.ConnectionIdentity);
+        ct.ThrowIfCancellationRequested();
+        speech=key;
+    }
+    internal bool IsTtsPassed(ICloudSpeechSynthesizer service,bool japan)=>synthesis==Identity(japan,service.ConnectionIdentity);
+    internal void RecordTtsPassed(ICloudSpeechSynthesizer service,bool japan,CancellationToken ct)
+    {
+        var key=Identity(japan,service.ConnectionIdentity);
+        ct.ThrowIfCancellationRequested();
+        synthesis=key;
+    }
     internal bool HasPassed { get; private set; }
 
     internal Task<Failure?> CheckAsync(ModelServices services, bool japan,
@@ -125,6 +166,13 @@ internal sealed class StartupConnections(TimeSpan? timeout = null)
                 service.ValidateCredential();
                 var (profile, stamp) = service.ConnectionIdentity;
                 var current = new Passed(service.Voice ? languages.Speech : languages.Translation, profile, stamp);
+                // An outbound-only session already exercised its only translation direction.
+                if (!service.Voice && config is { ReadsChat:false, TeamVoiceEnabled:false, DictationEnabled:true } &&
+                    IsOutboundTranslationPassed(service,config.OutgoingJapanese))
+                {
+                    log.Info("connection.reused", stage);
+                    return (previous, null);
+                }
                 if (previous == current)
                 {
                     log.Info("connection.reused", stage);

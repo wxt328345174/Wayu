@@ -38,6 +38,7 @@ public partial class MainWindow
 
     void RefreshLanguageControls()
     {
+        RefreshSelfTest();
         ModePicker.IsEnabled = running == null && !pickingArea && !VoiceBusy && !routeChanging && !applyingSar && !driverInstalling;
         IncomingJapaneseToggle.IsEnabled = ModePicker.IsEnabled && !settings.OutgoingJapanese;
     }

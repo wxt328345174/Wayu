@@ -47,3 +47,18 @@ public class ChatAreaTests
         Assert.True(resize.At(1000, 20, 1280, 720).Within(1280, 720));
     }
 }
+
+public partial class WindowsTests
+{
+    [Fact]
+    public Task HotkeyCalibrationUsesCursorDisplay()=>ui.RunAsync(_=>
+    {
+        var owner=new System.Windows.Window();
+        try
+        {
+            var expected=System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            Assert.Equal(expected.DeviceName,Calibration.ResolveScreen(owner,new(){ChatDisplay="missing"},true).DeviceName);
+        }
+        finally{owner.Close();}
+    },15);
+}

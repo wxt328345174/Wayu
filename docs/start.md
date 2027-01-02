@@ -6,7 +6,7 @@
 
 瓦语适用于 **Windows 10（2004 及以上）/ Windows 11 x64**。在[下载页](https://github.com/wxt328345174/Wayu/releases/latest)的 **Assets** 下选一个文件即可。第一次用，推荐安装版。
 
-运行 [Wayu-0.7.5-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.7.5/Wayu-0.7.5-Setup.exe)。程序未签名，若显示「未知发布者」，请先[核对文件](faq.md#怎么核对下载的文件)。确认后按提示授予管理员权限，安装完成后从开始菜单打开「瓦语」。
+运行 [Wayu-0.7.6-Setup.exe](https://github.com/wxt328345174/Wayu/releases/download/v0.7.6/Wayu-0.7.6-Setup.exe)。程序未签名，若显示「未知发布者」，请先[核对文件](faq.md#怎么核对下载的文件)。确认后按提示授予管理员权限，安装完成后从开始菜单打开「瓦语」。
 
 安装版只在缺少运行库时从微软官方下载，校验 SHA-256 后安装。已满足要求的电脑会跳过下载。ZIP 不含运行库。无法联网时，可先用飞书教程中的离线运行库包 `Wayu-Runtime-Setup.exe` 或微软官方安装程序补齐。安装版和 ZIP 均自带可选的 SAR 驱动。只看文字可跳过 SAR，首次使用不会弹出安装引导。每次打开瓦语时翻译都处于暂停状态。
 
@@ -15,7 +15,7 @@
 
 ### 用 ZIP 解压运行
 
-想把程序放在自己的文件夹里，可以选 [Wayu-0.7.5-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.7.5/Wayu-0.7.5-win-x64.zip)。
+想把程序放在自己的文件夹里，可以选 [Wayu-0.7.6-win-x64.zip](https://github.com/wxt328345174/Wayu/releases/download/v0.7.6/Wayu-0.7.6-win-x64.zip)。
 
 1. 右击 ZIP，选「全部解压」。压缩包里没有 `runtimes/` 文件夹。
 2. 确认已安装 .NET 10 桌面运行时 x64 和 Visual C++ v14 x64 运行库。缺少时，先用微软官方安装程序或飞书教程中的 `Wayu-Runtime-Setup.exe` 补装。

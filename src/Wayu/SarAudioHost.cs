@@ -75,6 +75,7 @@ internal sealed class SarAudioHost : IDisposable
     internal int MicPeak=>Volatile.Read(ref micPeak);
     internal void ConfigureMicrophone(string? id, Action<long,int,long>? meter=null,Action<Exception>? error=null)
     {
+        preferredMic=id;
         bridge.ConfigureDevice(send&&transmitEnabled&&Healthy?id:null,(samples,peak,ms)=>{
             Interlocked.Add(ref micFrames,samples);Interlocked.Exchange(ref micLastMs,ms);
             Volatile.Write(ref micPeak,peak);Interlocked.Increment(ref micReports);meter?.Invoke(samples,peak,ms);
@@ -95,6 +96,13 @@ internal sealed class SarAudioHost : IDisposable
     internal bool HasTx=>send;
     internal void ChangeMonitor(string id)
     {
+        try
+        {
+            using var e=new MMDeviceEnumerator();
+            using var d=e.GetDevice(id);
+            if(!SarWindowsIdentity.Physical(d,DataFlow.Render))throw new IOException();
+        }
+        catch(Exception ex){throw new SarSetupException("monitor_unavailable",ex);}
         lock(monitorLock)
         {
             if(id==route.PhysicalPlayback)return;
@@ -141,17 +149,62 @@ internal sealed class SarAudioHost : IDisposable
     internal bool RxAudible=>rxActive&&Environment.TickCount64-Interlocked.Read(ref lastRx)<2000;
     internal bool TxAudible=>TxFlowReady&&Environment.TickCount64-Interlocked.Read(ref lastTx)<2000;
     internal volatile bool RxMuted,TxMuted,ListenMuted;
-    static bool Muted(MMDeviceEnumerator e,string? id)
+    static bool Muted(MMDeviceEnumerator e,string? id)=>
+        SarWindowsIdentity.ReadVolumeState(e,id) is EndpointVolumeState.Muted or EndpointVolumeState.LowVolume;
+
+    readonly SarDefaultRestorer restorer;
+    volatile string? preferredMic;
+    internal static bool Restore(SarDefaultRestorer restorer,MMDeviceEnumerator e,SarBoundEndpoints endpoints,
+        string playback,string? mic,bool bypass=false,bool useOtherRoles=true)
     {
-        if(string.IsNullOrEmpty(id))return false;
-        try
+        bool Available(string id,DataFlow flow,bool physical=false)
         {
-            using var endpoint=e.GetDevice(id);
-            using var volume=endpoint.AudioEndpointVolume;
-            return volume.Mute||volume.MasterVolumeLevelScalar<SarWire.MinVolume;
+            try
+            {
+                using var d=RenderSetup.Endpoint(e,id,flow);
+                return physical?SarWindowsIdentity.Physical(d,flow):
+                    d.State==DeviceState.Active&&d.DataFlow==flow&&SarWindowsIdentity.LogicalId(d) is not (SarWire.RxId or SarWire.TxId);
+            }
+            catch{return false;}
         }
-        catch{return false;} // unavailable volume controls do not imply mute
+        string? Unique(DataFlow flow)
+        {
+            string? found=null;
+            foreach(var d in e.EnumerateAudioEndPoints(flow,DeviceState.Active))
+                using(d)if(SarWindowsIdentity.Physical(d,flow))
+                {
+                    if(found!=null)return null;
+                    found=d.ID;
+                }
+            return found;
+        }
+        var roles=SarWindowsIdentity.ReadDefaults(e);
+        restorer.Observe(roles,endpoints);
+        if(!SarWindowsIdentity.OwnsDefault(roles,endpoints))return false;
+        return restorer.TryRestoreConflicts(endpoints,()=>SarWindowsIdentity.ReadDefaults(e),
+            (id,flow)=>Available(id,flow),Unique,
+            playback.Length>0&&Available(playback,DataFlow.Render,true)?playback:null,
+            !string.IsNullOrEmpty(mic)&&Available(mic,DataFlow.Capture,true)?mic:null,
+            WindowsDefaultAudioPolicy.Instance,Environment.TickCount64,bypass,useOtherRoles);
     }
+
+    void RefreshRoles(MMDeviceEnumerator e,bool bypass=false)
+    {
+        lock(restorer)
+        {
+            if(!Healthy)return;
+            try{Restore(restorer,e,Endpoints,route.PhysicalPlayback,preferredMic,bypass);}
+            catch{ /* Keep the guard authoritative when Windows cannot resolve a target. */ }
+            finally{watch.RefreshDefaults(e);}
+        }
+    }
+
+    internal void RepairDefaults()
+    {
+        using var e=new MMDeviceEnumerator();
+        RefreshRoles(e,true);
+    }
+
     internal bool TxFlowReady=>CanSend&&Interlocked.Read(ref txReadyGeneration)>=0;
     internal SarBoundEndpoints Endpoints{get;}
     internal AudioRouting Route=>route;
@@ -171,7 +224,7 @@ internal sealed class SarAudioHost : IDisposable
     internal CancellationToken Token=>lifetime.Token;
 
     // Slow PnP and device operations happen before the clock starts.
-    internal static SarAudioHost Open(AudioRouting route,bool japan)
+    internal static SarAudioHost Open(AudioRouting route,bool japan,string? preferredMicId=null)
     {
         if(!route.Valid||!route.Receive(japan)&&!route.Send(japan))throw new InvalidOperationException("No virtual route.");
         var devices=new MMDeviceEnumerator();
@@ -185,11 +238,17 @@ internal sealed class SarAudioHost : IDisposable
             // device name collision may be accepted as a new endpoint.
             SarWindowsIdentity.CheckNames(devices,route.Receive(japan)?route.RxName:null,route.Send(japan)?route.TxName:null);
             watch=new(devices);
-            control=new(route.Receive(japan)?route.RxName:null,route.Send(japan)?route.TxName:null);
+            var restorer=new SarDefaultRestorer();
+            restorer.CaptureBaseline(SarWindowsIdentity.ReadDefaults(devices));
+            try{control=new(route.Receive(japan)?route.RxName:null,route.Send(japan)?route.TxName:null);}
+            catch(Exception ex){throw new SarSetupException("driver_not_ready",ex);}
             var bound=SarWindowsIdentity.ReadBound(devices,route.Receive(japan)?route.RxName:null,route.Send(japan)?route.TxName:null,control.InstanceId);
+            if(bound.Rx!=null)SarWindowsIdentity.TryUnmuteEndpoint(bound.Rx,1f);
+            try{Restore(restorer,devices,bound,route.PhysicalPlayback,preferredMicId);}
+            catch{ /* Arm still verifies every role and blocks conflicts. */ }
             watch.Arm(bound,devices,route.Receive(japan)?route.PhysicalPlayback:"");
             if(watch.Revoked)throw new IOException("Virtual endpoint changed before arm.");
-            var host=new SarAudioHost(route,japan,control,bound,watch,devices);
+            var host=new SarAudioHost(route,japan,control,bound,watch,devices,restorer,preferredMicId);
             control=null;watch=null;
             try{host.ready.Task.WaitAsync(TimeSpan.FromSeconds(6)).GetAwaiter().GetResult();return host;}
             catch{host.Dispose();throw;}
@@ -197,10 +256,13 @@ internal sealed class SarAudioHost : IDisposable
         catch {control?.Dispose();watch?.Dispose();devices.Dispose();throw;}
     }
 
-    SarAudioHost(AudioRouting route,bool japan,SarControl control,SarBoundEndpoints bound,SarDefaultWatch watch,MMDeviceEnumerator devices)
+    SarAudioHost(AudioRouting route,bool japan,SarControl control,SarBoundEndpoints bound,SarDefaultWatch watch,MMDeviceEnumerator devices,SarDefaultRestorer restorer,string? preferredMicId)
     {
+        this.restorer=restorer;preferredMic=preferredMicId;
         this.route=route;this.control=control;Endpoints=bound;this.watch=watch;this.devices=devices;
         receive=route.Receive(japan);send=route.Send(japan);transmitEnabled=send;
+        TxMuted=send&&Muted(devices,bound.Tx);
+        RxMuted=receive&&Muted(devices,bound.Rx);
         healthy=true;
         bridge=new(MicReady,TryMic,EndMic,id=>new WasapiInput(id,true,48000));
         micWorker=send?Task.Run(()=>bridge.RunAsync(lifetime.Token)):Task.CompletedTask;
@@ -288,8 +350,20 @@ internal sealed class SarAudioHost : IDisposable
             long drops=MonitorDrops;
             int under=MonitorUnderflows,bad=0,check=0;
             var observed=monitorSamples;
+            long start=Environment.TickCount64,nextCheck=start,nextDense=start+150;
             while(!lifetime.IsCancellationRequested)
             {
+                long now=Environment.TickCount64;
+                if(now<nextCheck)
+                {
+                    long due=now-start<3000?Math.Min(nextCheck,nextDense):nextCheck;
+                    if(due>now){await Task.Delay((int)(due-now),lifetime.Token).ConfigureAwait(false);continue;}
+                    nextDense=now+150;
+                    RefreshRoles(e);
+                    continue;
+                }
+                nextCheck=now+250;
+                if(now>=nextDense)nextDense=now+150;
                 lock(monitorLock)if(receive&&watch.MonitorRevoked)RevokeMonitor();
                 if(++check>=4)
                 {
@@ -314,10 +388,9 @@ internal sealed class SarAudioHost : IDisposable
                         }
                     }
                 }
-                watch.RefreshDefaults(e);
+                RefreshRoles(e);
                 if(watch.Revoked)
                 {Revoke();break;}
-                await Task.Delay(250,lifetime.Token).ConfigureAwait(false);
             }
         }
         catch(OperationCanceledException)when(lifetime.IsCancellationRequested){}

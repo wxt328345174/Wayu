@@ -46,6 +46,32 @@ internal sealed class SarHostClient : IDisposable
     internal SarBoundEndpoints Endpoints=>new(state.Rx,state.Tx);
     internal long RxFrames=>state.RxFrames;
     internal long Skipped=>state.Skipped;
+    internal event Action<SarHostStatus>? StatusObserved;
+    void Observe(SarHostStatus status)
+    {
+        try{StatusObserved?.Invoke(status);}catch{ /* Observers cannot fail the audio connection. */ }
+    }
+    readonly Lazy<string> expected=new(()=>SarIpc.ExpectedExecutable(SarIpc.Root,PackageSource));
+    internal static bool IsOutdatedExecutable(string runningExe,string? expectedExe)=>
+        !string.IsNullOrWhiteSpace(expectedExe)&&
+        !string.Equals(Path.GetFullPath(runningExe),Path.GetFullPath(expectedExe),StringComparison.OrdinalIgnoreCase);
+    internal bool IsOutdated=>IsOutdatedExecutable(Executable,expected.Value);
+
+    internal static bool TryRepairDefaultsLocal(SarBoundEndpoints endpoints,string preferredPlayback,string? preferredMic)
+    {
+        using var devices=new MMDeviceEnumerator();
+        return SarAudioHost.Restore(new(),devices,endpoints,preferredPlayback,preferredMic,bypass:true,useOtherRoles:false);
+    }
+
+    internal async Task RepairDefaultsAsync(string preferredPlayback="",string? preferredMic=null)
+    {
+        try{await Call(new(SarRequest.RepairDefaults));}
+        catch(IOException ex) when(ex.Data["sarError"] is "unavailable" && IsOutdated)
+        {
+            await Task.Run(()=>TryRepairDefaultsLocal(Endpoints,preferredPlayback,preferredMic));
+            await Refresh();
+        }
+    }
     internal SarHostStatus Status=>state;
     internal long MonitorDrops=>state.MonitorDrops;
     internal int MonitorUnderflows=>state.MonitorUnderflows;
@@ -94,13 +120,13 @@ internal sealed class SarHostClient : IDisposable
         var r=await connection.Call(request,ct,timeout).ConfigureAwait(false);
         if(r.Status is { } next&&ReferenceEquals(connection,rpc))
         {
-            var before=state;state=next;
+            var before=state;state=next;Observe(next);
             if(next.Generation==before.Generation&&next.MicReports>before.MicReports)
                 Diagnostics.Info("sar.mic",$"samples={next.MicFrames-before.MicFrames} peak={next.MicPeak} heldMs={next.MicLastMs}");
             if(next.Generation==before.Generation&&next.MicErrors>before.MicErrors)
                 Diagnostics.Error("sar.mic_failed",new IOException("Audio host microphone unavailable."));
         }
-        if(!r.Ok)throw new IOException("Audio service rejected request.");
+        if(!r.Ok)throw new IOException("Audio service rejected request."){Data={["sarError"]=r.Error}};
         return r;
     }
     async Task Refresh()=>await Call(new("state"),life.Token).ConfigureAwait(false);
@@ -129,10 +155,12 @@ internal sealed class SarHostClient : IDisposable
                             var opened=await OpenConnection(true);candidate=opened.Connection;
                             var reply=await candidate.Call(new("state"),life.Token);
                             if(!reply.Ok||reply.Status==null)throw new IOException();
+                            Observe(reply.Status);
                             if(!reply.Status.Faulted)
                             {
                                 reply=await candidate.Call(new("apply"){Intent=desired},life.Token,20000);
                                 if(!reply.Ok||reply.Status==null)throw new IOException();
+                                Observe(reply.Status);
                                 if(reply.Status.CanSend)
                                 {
                                     var guard=await candidate.Call(new("guard"){Key=Volatile.Read(ref guardKey),OtherKey=Volatile.Read(ref guardOther)},life.Token);
@@ -193,7 +221,7 @@ internal sealed class SarHostClient : IDisposable
         CallOn(connection,new("reserve")).GetAwaiter().GetResult();
         return new(this,connection);
     }
-    internal async Task FeedSpeechAsync(VoiceGate gate,CancellationToken ct,Action observe,LogScope log)
+    internal async Task FeedSpeechAsync(VoiceGate gate,CancellationToken ct,Action observe,LogScope log,Action? onSubscribed=null)
     {
         var connection=rpc;bool subscribed=false;
         long reportAt=Environment.TickCount64+10000,frames=RxFrames,skipped=Skipped;
@@ -207,6 +235,7 @@ internal sealed class SarHostClient : IDisposable
         {
             using var shared=connection.Acquire();
             var reply=await CallOn(connection,new("subscribe"){Shared=shared?.Valid==true});subscribed=true;
+            onSubscribed?.Invoke();
             if(shared!=null&&reply.Epoch==shared.Epoch)
             {
                 await Task.Factory.StartNew(()=>{

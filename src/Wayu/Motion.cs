@@ -27,8 +27,8 @@ internal static class Motion
     internal static readonly BackEase SwitchSpring = Frozen(new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = .08 });
     internal static readonly SineEase AmbientSine = Frozen(new SineEase { EasingMode = EasingMode.EaseInOut });
 
-    static bool? OverrideEnabled;
-    internal static bool? OverrideVisibleForTest { get; set; }
+    [ThreadStatic] static bool? OverrideEnabled;
+    [field: ThreadStatic] internal static bool? OverrideVisibleForTest { get; set; }
     internal static bool Enabled => OverrideEnabled ?? (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast);
 
     static Motion()
@@ -109,8 +109,6 @@ internal static class Motion
         public void Finish(bool complete)
         {
             var map = generations.GetOrCreateValue(target);
-            if (map[property] != token) return;
-            map[property]++;
             lock (active) active.RemoveAll(w => !w.TryGetTarget(out var r) || r == this);
             if (host is UIElement ui) ui.IsVisibleChanged -= VisibilityChanged;
             if (host is FrameworkElement fe) fe.Unloaded -= Unloaded;
@@ -119,6 +117,8 @@ internal static class Motion
                 window.StateChanged -= WindowChanged;
                 windowOpacity.RemoveValueChanged(window, WindowChanged);
             }
+            if (map[property] != token) return;
+            map[property]++;
             ((IAnimatable)target).BeginAnimation(property, null);
             if (complete) done?.Invoke();
         }

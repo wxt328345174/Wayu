@@ -476,7 +476,7 @@ public partial class MainWindow
         TestVoiceOutputButton.IsEnabled = voicePreview != null || running == null && !VoiceCloudChanged &&
             (CachedVoiceModelReady() || !settings.HasSupportedVoiceBackendForMode) && voiceModelDownloading == null;
         RefreshVoiceDownload();
-        GamePttHint.Text = GamePttButton.Visibility == Visibility.Visible ? GameKeyWarning() : "";
+        GamePttHint.Text = settings.VoiceOutputEnabled && Applied(settings).WantsGame ? GameKeyWarning() : "";
         VoiceOutputGuideCard.Visibility=report.Passed?Visibility.Collapsed:Visibility.Visible;
         return report;
     }
@@ -522,6 +522,7 @@ public partial class MainWindow
 
     async void TestVoiceOutput(object sender, RoutedEventArgs e)
     {
+        if (BlockedBySelfTest()) return;
         if (voicePreview != null) { voicePreview.Cancel(); return; }
         if (VoiceCloudChanged || running != null || downloading != null || voiceModelDownloading != null) return;
         if (!settings.HasSupportedVoiceBackendForMode)
@@ -590,6 +591,7 @@ public partial class MainWindow
 
     internal Task DownloadVoiceModelAsync()
     {
+        if (BlockedBySelfTest()) return Task.CompletedTask;
         if (voiceModelDownloading != null) { voiceModelDownloading.Cancel(); return voiceDownloadWork; }
         return voiceDownloadWork = RunVoiceDownloadAsync();
     }

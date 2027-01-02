@@ -172,7 +172,6 @@ public sealed class IndependentVoiceDeliveryTests
     }
     [Theory]
     [InlineData(EnglishDeliveryTarget.Earphones,VoiceBranchState.Ready,VoiceBranchState.Ready,1,0,VoiceOutputResult.Played)]
-    [InlineData(EnglishDeliveryTarget.Game,VoiceBranchState.Ready,VoiceBranchState.NotForeground,0,0,VoiceOutputResult.GameNotForeground)]
     [InlineData(EnglishDeliveryTarget.Game,VoiceBranchState.Ready,VoiceBranchState.Ready,0,1,VoiceOutputResult.GamePlayed)]
     [InlineData(EnglishDeliveryTarget.Both,VoiceBranchState.Ready,VoiceBranchState.Unavailable,1,0,VoiceOutputResult.LocalPlayedGameUnavailable)]
     [InlineData(EnglishDeliveryTarget.Both,VoiceBranchState.Unavailable,VoiceBranchState.Ready,0,1,VoiceOutputResult.GamePlayedLocalUnavailable)]
@@ -217,47 +216,18 @@ public sealed class IndependentVoiceDeliveryTests
         =>Assert.Equal((VoiceBranchState)expected,VoiceDelivery.GameRouteState(prepared,automatic,ptt,active));
 
     [Fact]
-    public async Task NoForegroundNeverStartsGamePlayerOrKeysButLocalIndependent()
+    public async Task ManualKeyPlaysBothWithoutInjection()
     {
         int injected=0,game=0,local=0;var o=new Options{GameVoiceKey='V'};
         var ptt=new PttKeyHolder(keys=>{injected++;return (uint)keys.Length;},_=>1);
         var delivery=new VoiceDelivery(Select(EnglishDeliveryTarget.Both),new Player((_,_)=>{local++;return Task.CompletedTask;}),
-            new Player((_,_)=>{game++;return Task.CompletedTask;}),()=>VoiceBranchState.Ready,()=>VoiceBranchState.Ready,ptt,o,()=>false);
+            new Player((_,_)=>{game++;return Task.CompletedTask;}),()=>VoiceBranchState.Ready,()=>VoiceBranchState.Ready,ptt,o,_=>true);
         Assert.True(delivery.CanDeliver);
-        Assert.Equal(VoiceBranchState.NotForeground,delivery.Readiness().Game);
+        Assert.Equal(VoiceBranchState.Ready,delivery.Readiness().Game);
         var result=await delivery.PlayAsync(Audio,null,default);
-        Assert.Equal(VoiceBranchState.NotForeground,result.Game.State);
+        Assert.Equal(VoiceBranchState.Completed,result.Game.State);
         Assert.Equal(VoiceBranchState.Completed,result.Local.State);
-        Assert.Equal((0,0,1),(injected,game,local));
-    }
-
-    [Fact]
-    public async Task ForegroundLostWhileTtsPttHeldReleasesOnceNeverReplaysAndLocalCompletes()
-    {
-        var keys=new System.Collections.Concurrent.ConcurrentQueue<uint>();
-        var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var completeLocal=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int focus=1,gameCalls=0,localCalls=0;
-        var ptt=new PttKeyHolder(inputs=>{keys.Enqueue(inputs[0].Flags);return 1;},_=>1, (_,_)=>Task.CompletedTask);
-        var delivery=new VoiceDelivery(Select(EnglishDeliveryTarget.Both),new Player(async(_,ct)=>{localCalls++;await completeLocal.Task.WaitAsync(ct);}),
-            new Player(async(_,ct)=>{gameCalls++;entered.SetResult();await Task.Delay(Timeout.Infinite,ct);}),
-            ()=>VoiceBranchState.Ready,()=>VoiceBranchState.Ready,ptt,new(){GameVoiceKey='V'},()=>Volatile.Read(ref focus)!=0);
-        var playing=delivery.PlayAsync(Audio,null,default);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Equal(new[]{0u},keys);
-        Interlocked.Exchange(ref focus,0);
-        try
-        {
-            await Task.Run(async()=>{while(keys.Count<2)await Task.Delay(5);}).WaitAsync(TimeSpan.FromSeconds(2));
-            Interlocked.Exchange(ref focus,1);
-            Assert.False(playing.IsCompleted);
-        }
-        finally{completeLocal.TrySetResult();}
-        var result=await playing.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Equal(new[]{0u,2u},keys);
-        Assert.Equal(VoiceBranchState.NotForeground,result.Game.State);
-        Assert.Equal(VoiceBranchState.Completed,result.Local.State);
-        Assert.Equal((1,1),(gameCalls,localCalls));
+        Assert.Equal((0,1,1),(injected,game,local));
     }
 
     [Fact]
@@ -269,7 +239,7 @@ public sealed class IndependentVoiceDeliveryTests
         var game=new Player(async(_,ct)=>{entered.SetResult();await Task.Delay(Timeout.Infinite,ct);});
         var delivery=new VoiceDelivery(Select(EnglishDeliveryTarget.Game),game,game,
             ()=>VoiceBranchState.Ready,()=>VoiceBranchState.Ready,ptt,new(){GameVoiceKey='V'},
-            ()=>true,key=>key=='V'&&Volatile.Read(ref down)!=0);
+            key=>key=='V'&&Volatile.Read(ref down)!=0);
         var playing=delivery.PlayAsync(Audio,null,default);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Volatile.Write(ref down,0);
@@ -286,7 +256,7 @@ public sealed class IndependentVoiceDeliveryTests
         var o=new Options{GameVoiceKey='V'};
         var delivery=new VoiceDelivery(Select(EnglishDeliveryTarget.Game),new Player((_,_)=>throw new Exception("unexpected local")),
             new Player((_,_)=>{Assert.Equal(new[]{0u},keys);throw new TimeoutException();}),
-            ()=>VoiceBranchState.Ready,()=>VoiceDelivery.GameRouteState(true,true,true,false),ptt,o,()=>true);
+            ()=>VoiceBranchState.Ready,()=>VoiceDelivery.GameRouteState(true,true,true,false),ptt,o);
         Assert.True(delivery.CanDeliver);
         var result=await delivery.PlayAsync(Audio,null,default);
         Assert.Equal(VoiceBranchState.Waiting,result.Game.State);
